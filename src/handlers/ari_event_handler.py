@@ -142,13 +142,14 @@ async def handle_stasis_start(event: Dict[str, Any]) -> bool:
         log.info("=" * 80)
 
         # ========== LIFECYCLE LOG: Call Start ==========
-        try:
-            from ..services.call_lifecycle_logger import get_call_lifecycle_logger
-            lifecycle_logger = get_call_lifecycle_logger()
-            if lifecycle_logger:
-                lifecycle_logger.log_call_start(call_id, caller_number, dnid)
-        except Exception as e:
-            log.warning(f"[ARI] Error logging call start: {e}")
+        # Note: call_lifecycle_logger service not available yet, skipping
+        # try:
+        #     from ..services.call_lifecycle_logger import get_call_lifecycle_logger
+        #     lifecycle_logger = get_call_lifecycle_logger()
+        #     if lifecycle_logger:
+        #         lifecycle_logger.log_call_start(call_id, caller_number, dnid)
+        # except Exception as e:
+        #     log.warning(f"[ARI] Error logging call start: {e}")
 
         # ========== STEP 1: Initialize call session and media ==========
         log.info(f"[CALL-HANDLING] Initializing call session for {call_id}")
@@ -197,13 +198,14 @@ async def handle_stasis_start(event: Dict[str, Any]) -> bool:
         log.info(f"[CALL-HANDLING] Bridge configuration: mixing (bidirectional audio)")
 
         # ========== LIFECYCLE LOG: Bridge Ready ==========
-        try:
-            from ..services.call_lifecycle_logger import get_call_lifecycle_logger
-            lifecycle_logger = get_call_lifecycle_logger()
-            if lifecycle_logger:
-                lifecycle_logger.log_bridge_ready(call_id, bridge_id)
-        except Exception as e:
-            log.warning(f"[ARI] Error logging bridge ready: {e}")
+        # Note: call_lifecycle_logger service not available yet, skipping
+        # try:
+        #     from ..services.call_lifecycle_logger import get_call_lifecycle_logger
+        #     lifecycle_logger = get_call_lifecycle_logger()
+        #     if lifecycle_logger:
+        #         lifecycle_logger.log_bridge_ready(call_id, bridge_id)
+        # except Exception as e:
+        #     log.warning(f"[ARI] Error logging bridge ready: {e}")
 
         # ========== STEP 3: Add original caller channel to bridge ==========
         added_caller = await add_channel_to_bridge(bridge_id, call_id)
@@ -255,15 +257,15 @@ async def handle_stasis_start(event: Dict[str, Any]) -> bool:
         log.info(f"[ARI-ORCHESTRATION] RTP Reception Point: 180.150.251.61:{allocated_rtp_port}")
         log.info(f"[ARI-ORCHESTRATION] Asterisk will now mix caller ↔ ExternalMedia bidirectionally")
 
-        # Initialize customer requirement collection
-        try:
-            from ..services.customer_requirement_service import get_customer_requirement_service
-            req_service = get_customer_requirement_service()
-            if req_service:
-                await req_service.initialize_call(call_id)
-                log.info(f"[ARI] Requirement collection initialized: {call_id}")
-        except Exception as e:
-            log.warning(f"[ARI] Failed to initialize requirements: {e}")
+        # Initialize customer requirement collection (service not available yet, skipping)
+        # try:
+        #     from ..services.customer_requirement_service import get_customer_requirement_service
+        #     req_service = get_customer_requirement_service()
+        #     if req_service:
+        #         await req_service.initialize_call(call_id)
+        #         log.info(f"[ARI] Requirement collection initialized: {call_id}")
+        # except Exception as e:
+        #     log.warning(f"[ARI] Failed to initialize requirements: {e}")
         
         
         # ========== STEP 6: Play INITIAL language selection message ==========
@@ -382,13 +384,14 @@ async def handle_stasis_end(event: Dict[str, Any]) -> bool:
         log.info(f"[ASTERISK-CALL] CALL_TERMINATED: CHANNEL={call_id}")
 
         # ========== LIFECYCLE LOG: Call End ==========
-        try:
-            from ..services.call_lifecycle_logger import get_call_lifecycle_logger
-            lifecycle_logger = get_call_lifecycle_logger()
-            if lifecycle_logger:
-                stats = lifecycle_logger.log_call_end(call_id, reason="StasisEnd")
-        except Exception as e:
-            log.debug(f"[ARI] Error logging call end: {e}")
+        # Note: call_lifecycle_logger service not available yet, skipping
+        # try:
+        #     from ..services.call_lifecycle_logger import get_call_lifecycle_logger
+        #     lifecycle_logger = get_call_lifecycle_logger()
+        #     if lifecycle_logger:
+        #         stats = lifecycle_logger.log_call_end(call_id, reason="StasisEnd")
+        # except Exception as e:
+        #     log.debug(f"[ARI] Error logging call end: {e}")
 
         # Stop listening
         from ..services.audio_service import get_audio_service
@@ -537,13 +540,14 @@ async def handle_channel_dtmf_received(event: Dict[str, Any]) -> bool:
             log.warning(f"[DTMF] Error updating session language: {e}")
 
         # ========== LIFECYCLE LOG: Language Selected ==========
-        try:
-            from ..services.call_lifecycle_logger import get_call_lifecycle_logger
-            lifecycle_logger = get_call_lifecycle_logger()
-            if lifecycle_logger:
-                lifecycle_logger.log_language_selected(call_id, selected_language, digit)
-        except Exception as e:
-            log.debug(f"[DTMF] Error logging language selection: {e}")
+        # Note: call_lifecycle_logger service not available yet, skipping
+        # try:
+        #     from ..services.call_lifecycle_logger import get_call_lifecycle_logger
+        #     lifecycle_logger = get_call_lifecycle_logger()
+        #     if lifecycle_logger:
+        #         lifecycle_logger.log_language_selected(call_id, selected_language, digit)
+        # except Exception as e:
+        #     log.debug(f"[DTMF] Error logging language selection: {e}")
 
         log.info(f"[DTMF] ✅✅✅ DTMF LANGUAGE SELECTION COMPLETE")
         log.info(f"[DTMF]    ├─ Call ID: {call_id}")
