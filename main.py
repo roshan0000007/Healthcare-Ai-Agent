@@ -243,7 +243,77 @@ for service, status in checks.items():
     logger.info(f"    {icon} {service}: {'OK' if status else 'ISSUES'}")
 
 # ============================================================
-# STEP 6: START FLASK SERVER
+# STEP 6: INITIALIZE ASTERISK ARI WEBSOCKET (Persistent Background Thread)
+# ============================================================
+logger.info("\n" + "=" * 80)
+logger.info("⭐ INITIALIZING ASTERISK ARI WEBSOCKET")
+logger.info("=" * 80)
+
+try:
+    import threading
+    import asyncio
+    from src.transport.asterisk import init_ari_session, init_ari_websocket, is_ari_websocket_connected
+    
+    logger.info("\n📡 Starting ARI WebSocket in persistent background thread...")
+    
+    # Flag to prevent duplicate initialization (Flask debug reloader)
+    is_werkzeug_reloader = os.environ.get("WERKZEUG_RUN_MAIN") != "true"
+    
+    if is_werkzeug_reloader:
+        logger.info("   (Flask debug reloader detected - WebSocket will start in main thread only)")
+    
+    def run_ari_websocket():
+        """Run ARI WebSocket event loop in a daemon thread"""
+        try:
+            logger.info("[ARI-THREAD] 🚀 Starting ARI thread event loop...")
+            
+            # Create new asyncio event loop for this thread
+            ari_loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(ari_loop)
+            
+            logger.info("[ARI-THREAD] 🔄 Initializing ARI HTTP session...")
+            ari_loop.run_until_complete(init_ari_session())
+            
+            logger.info("[ARI-THREAD] 📡 Starting WebSocket listener...")
+            ari_loop.run_until_complete(init_ari_websocket())
+            
+        except KeyboardInterrupt:
+            logger.info("[ARI-THREAD] 🛑 ARI thread interrupted")
+        except Exception as e:
+            logger.error(f"[ARI-THREAD] ❌ ARI thread error: {e}", exc_info=True)
+        finally:
+            logger.info("[ARI-THREAD] ⚠️  ARI thread ended")
+    
+    # Start ARI WebSocket in daemon thread
+    if not is_werkzeug_reloader:
+        ari_thread = threading.Thread(target=run_ari_websocket, daemon=True, name="ARI-WebSocket")
+        ari_thread.start()
+        
+        # Wait for connection with timeout
+        import time
+        wait_time = 0
+        max_wait = 15  # seconds
+        while wait_time < max_wait and not is_ari_websocket_connected():
+            time.sleep(0.5)
+            wait_time += 0.5
+            if wait_time % 2 == 0:
+                logger.info(f"[ARI-THREAD] ⏳ Waiting for WebSocket connection... ({wait_time}s)")
+        
+        if is_ari_websocket_connected():
+            logger.info(f"[ARI-THREAD] ✅ WebSocket connected successfully")
+        else:
+            logger.warning(f"[ARI-THREAD] ⚠️  WebSocket connection timeout after {max_wait}s (will retry)")
+    else:
+        logger.info("   (Skipping in debug reloader - will start in main process)")
+    
+    logger.info("✅ ARI WebSocket initialization complete")
+    
+except Exception as e:
+    logger.warning(f"⚠️  ARI WebSocket initialization: {e}")
+    logger.info("   App will continue but ARI will not be active")
+
+# ============================================================
+# STEP 7: START FLASK SERVER
 # ============================================================
 logger.info("\n" + "=" * 80)
 logger.info("🚀 STARTING FLASK SERVER")
