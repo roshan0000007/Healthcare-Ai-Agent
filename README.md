@@ -478,6 +478,28 @@ booking = Booking.query.filter_by(booking_ref='BK123').first()
 print(booking.status, booking.total)
 ```
 
+
+
+🎯 KEY POINTS
+✅ STT End (Input):
+
+Receives: PCMU µ-law @ 8kHz (from Asterisk)
+Sends to Sarvam: PCM WAV @ 16kHz
+Model: saaras:v3
+✅ TTS End (Output):
+
+Receives from Sarvam: PCM WAV @ 16kHz
+Sends to Asterisk: PCMU µ-law @ 8kHz
+Voice: Priya (warm female)
+✅ Codec Conversions:
+
+Input path: µ-law → PCM (8-bit to 16-bit) + Resample 8→16kHz
+Output path: Downsample 16→8kHz + PCM → µ-law (16-bit to 8-bit)
+✅ Compression:
+
+PCMU compression ratio: 2:1 (telephony standard)
+G.711 µ-law: Industry standard for PSTN/SIP
+
 ## License
 
 Internal Apollo Healthcare Project
