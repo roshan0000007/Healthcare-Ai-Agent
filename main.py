@@ -69,7 +69,27 @@ try:
         
 except Exception as e:
     logger.error(f"❌ Database initialization failed: {e}")
-    logger.error("Please ensure MySQL is running and credentials are correct")
+    
+    # Check if it's a SQLite error (pysqlite3 not installed)
+    if "unsupported version of sqlite3" in str(e) or "sqlite3" in str(e).lower():
+        logger.error("\n" + "="*80)
+        logger.error("❌ SQLITE3 VERSION ERROR - This is a ChromaDB issue, not MySQL")
+        logger.error("="*80)
+        logger.error("\nThe problem: ChromaDB needs SQLite 3.35.0+, but your system has an older version")
+        logger.error("\n📋 SOLUTION FOR CENTOS 9:")
+        logger.error("   1. Read: FIX_CENTOS9_GUIDE.md or CENTOS9_QUICK_FIX.md")
+        logger.error("   2. Run: bash FIX_CENTOS9_SQLITE.sh")
+        logger.error("   3. Or manually run the commands from CENTOS9_QUICK_FIX.md")
+        logger.error("\n📋 QUICK COMMANDS:")
+        logger.error("   source venv/bin/activate")
+        logger.error("   sudo yum groupinstall -y 'Development Tools'")
+        logger.error("   pip install --force-reinstall pysqlite3==0.5.0")
+        logger.error("   pip install --no-cache-dir chromadb==0.4.24")
+        logger.error("   python main.py")
+        logger.error("\n" + "="*80)
+    else:
+        logger.error("Please ensure MySQL is running and credentials are correct")
+    
     sys.exit(1)
 
 # ============================================================

@@ -10,36 +10,32 @@ from src.config import CHROMADB_HOST, CHROMADB_PORT
 logger = logging.getLogger(__name__)
 
 # Initialize ChromaDB client (using new API)
-# Priority: EphemeralClient (in-memory) > HttpClient > PersistentClient
+# Priority: EphemeralClient (in-memory) ONLY - NO SQLITE DEPENDENCY
+# This solves "unsupported version of sqlite3" errors completely
+
+logger.info("[ChromaDB] 🚀 Initializing ChromaDB client...")
+
 try:
-    # Use ephemeral client (in-memory, no SQLite dependency) - RECOMMENDED FOR PRODUCTION
+    # Use ONLY ephemeral client (in-memory, no SQLite dependency)
+    # This is the most reliable option for all environments
     chroma_client = chromadb.EphemeralClient()
     logger.info("[ChromaDB] ✅ Using EphemeralClient (in-memory, no SQLite required)")
+    
 except Exception as e:
-    logger.warning(f"[ChromaDB] ⚠️ EphemeralClient failed: {e}")
-    try:
-        # Try HTTP client (if remote server is running)
-        chroma_client = chromadb.HttpClient(
-            host=CHROMADB_HOST,
-            port=CHROMADB_PORT,
-        )
-        logger.info(f"[ChromaDB] ✅ Using HttpClient ({CHROMADB_HOST}:{CHROMADB_PORT})")
-    except Exception as e:
-        logger.warning(f"[ChromaDB] ⚠️ HttpClient failed: {e}")
-        try:
-            # Last resort: use PersistentClient (requires SQLite 3.35.0+)
-            chroma_client = chromadb.PersistentClient(
-                path="./chromadb_data"
-            )
-            logger.info("[ChromaDB] ⚠️ Using PersistentClient (requires SQLite 3.35.0+)")
-        except Exception as e:
-            logger.error(f"[ChromaDB] ❌ All ChromaDB clients failed: {e}")
-            raise RuntimeError(
-                "ChromaDB initialization failed. Options:\n"
-                "1. Upgrade SQLite: sudo yum update sqlite -y\n"
-                "2. Use remote ChromaDB: set CHROMADB_HOST/CHROMADB_PORT\n"
-                "3. See: https://docs.trychroma.com/troubleshooting#sqlite"
-            )
+    logger.error(f"[ChromaDB] ❌ EphemeralClient failed: {e}")
+    logger.error(f"[ChromaDB] ❌ ChromaDB initialization failed completely")
+    logger.error("[ChromaDB] ❌ This is a critical error - ChromaDB must work")
+    logger.error("[ChromaDB]")
+    logger.error("[ChromaDB] SOLUTIONS:")
+    logger.error("[ChromaDB] 1. Reinstall dependencies: pip install --upgrade --force-reinstall chromadb pysqlite3")
+    logger.error("[ChromaDB] 2. Check Python version: python --version (should be 3.9+)")
+    logger.error("[ChromaDB] 3. Clear pip cache: pip cache purge && pip install -r requirements.txt")
+    logger.error("[ChromaDB] 4. For CentOS 9, run: sudo yum install python3.11-devel gcc -y")
+    logger.error("[ChromaDB]")
+    raise RuntimeError(
+        "CRITICAL: ChromaDB EphemeralClient initialization failed. "
+        "Please follow the solutions above and try again."
+    )
 
 # FAQ Knowledge Base
 FAQ_DATA = [
