@@ -107,30 +107,51 @@ class ReceptionistFlow:
     async def _play_greeting_sequence(self, greeting: str):
         """Play greeting + opening prompt smoothly (fire-and-forget)
         
+        🔇 LISTENING PAUSE DURING PLAYBACK:
+        - Greeting plays with listening paused
+        - Opening prompt plays with listening paused
+        - After both complete, listening resumes
+        
         This runs in background and doesn't block the call.
         Timing ensures natural conversation flow.
         """
         try:
+            logger.info(f"[ReceptionistFlow] 🎙️ Starting greeting sequence...")
+            
+            # ========== PHASE 1: GREETING ==========
             # 1. Synthesize greeting (cached if possible)
-            logger.info(f"[ReceptionistFlow] 🎙️ Synthesizing greeting...")
+            logger.info(f"[ReceptionistFlow] 🎙️ Synthesizing greeting (listening will be paused)...")
             await self._synthesize_and_send(greeting, "greeting")
             
-            # 2. Natural pause (let customer acknowledge)
-            await asyncio.sleep(self.timings['greeting_to_opening'])
+            # Note: _synthesize_and_send now handles:
+            # - Pausing listening before TTS
+            # - Waiting for TTS completion
+            # - Natural pause for acknowledgment
+            # - Resuming listening after pause
             
-            # 3. Send opening prompt
+            # ========== PHASE 2: OPENING PROMPT ==========
+            # 2. Send opening prompt (listening will be paused again)
             opening_prompt = self._get_opening_prompt()
-            logger.info(f"[ReceptionistFlow] 📢 Playing opening prompt...")
+            logger.info(f"[ReceptionistFlow] 📢 Playing opening prompt (listening will be paused)...")
             await self._synthesize_and_send(opening_prompt, "opening_prompt")
             
+            # Note: This also handles the pause/resume cycle
+            
             self.context.state = "INQUIRY_TYPE"
-            logger.info(f"[ReceptionistFlow] ✅ Greeting sequence complete, waiting for customer input")
+            logger.info(f"[ReceptionistFlow] ✅ Greeting sequence complete")
+            logger.info(f"[ReceptionistFlow] 🎤 Listening now ACTIVE - waiting for customer inquiry...")
             
         except Exception as e:
             logger.error(f"[ReceptionistFlow] Error in greeting sequence: {e}", exc_info=True)
     
     async def process_customer_response(self, response_text: str) -> Optional[str]:
         """Process customer input and generate contextual response (non-blocking)
+        
+        🔇 LISTENING PAUSE DURING TTS:
+        - Customer response is processed
+        - AI generates response
+        - Listening is paused while TTS plays
+        - After TTS complete + pause, listening resumes for next response
         
         Args:
             response_text: Customer's transcribed speech
@@ -147,6 +168,12 @@ class ReceptionistFlow:
             response = await self._generate_contextual_response(response_text)
             
             # Send response (fire-and-forget, non-blocking)
+            # _synthesize_and_send now handles:
+            # - Pausing listening before TTS
+            # - Playing TTS audio
+            # - Waiting for completion
+            # - Natural pause
+            # - Resuming listening
             if response:
                 asyncio.create_task(self._synthesize_and_send(response, "contextual"))
             
@@ -287,14 +314,29 @@ class ReceptionistFlow:
     async def _synthesize_and_send(self, text: str, purpose: str = "response"):
         """Synthesize text to speech and send to caller (non-blocking)
         
-        Uses pre-caching and parallel synthesis for zero delays.
+        🔇 PAUSE LISTENING DURING TTS PLAYBACK:
+        - Pause: Gate audio input before TTS starts
+        - Play: TTS audio streams to caller
+        - Wait: Wait for TTS to complete + natural pause
+        - Resume: Unlock audio input for next customer response
         """
+        audio_session = None
         try:
             if not text or not self.tts_service:
                 return
             
             logger.info(f"[ReceptionistFlow] 🎵 TTS: {purpose} ({len(text)} chars)")
             
+            # ========== STEP 1: PAUSE LISTENING (gate audio input) ==========
+            # Import here to avoid circular imports
+            from ..voice.audio_session import get_audio_session
+            
+            audio_session = await get_audio_session(self.call_id)
+            if audio_session and not audio_session.audio_input_gated:
+                audio_session.gate_audio_input()
+                logger.info(f"[ReceptionistFlow] 🔇 Listening PAUSED - gating audio input during TTS")
+            
+            # ========== STEP 2: SYNTHESIZE TTS ==========
             # Use pre-cached DTMF prompts if available
             # Otherwise, synthesize on-demand
             result = await self.tts_service.convert_response_to_speech(
@@ -306,12 +348,61 @@ class ReceptionistFlow:
             )
             
             if result.get('success'):
+                audio_duration_ms = result.get('duration_ms', len(text) * 15)
                 logger.info(f"[ReceptionistFlow] ✅ Audio sent: {result.get('audio_size_bytes', 0)} bytes")
+                logger.info(f"[ReceptionistFlow] 📊 TTS Duration: {audio_duration_ms}ms")
+                
+                # ========== STEP 3: WAIT FOR TTS COMPLETION ==========
+                # Wait for audio duration + 200ms buffer
+                tts_wait_time = (audio_duration_ms / 1000.0) + 0.2
+                logger.info(f"[ReceptionistFlow] ⏳ Waiting {tts_wait_time:.2f}s for TTS to complete...")
+                await asyncio.sleep(tts_wait_time)
+                
+                # ========== STEP 4: ADD NATURAL PAUSE (listening window) ==========
+                # Add timing delay based on response type (let caller acknowledge)
+                pause_duration = 0.0
+                
+                if purpose == "greeting":
+                    # After greeting, wait for customer acknowledgment
+                    pause_duration = self.timings['greeting_to_opening']
+                    logger.info(f"[ReceptionistFlow] ⏸️  Listening pause (greeting): {pause_duration}s for customer acknowledgment")
+                
+                elif purpose == "opening_prompt":
+                    # After opening, wait for response
+                    pause_duration = self.timings['between_prompts']
+                    logger.info(f"[ReceptionistFlow] ⏸️  Listening pause (opening): {pause_duration}s")
+                
+                elif purpose == "contextual":
+                    # After contextual response, quick pause before listening
+                    pause_duration = self.timings['thinking_pause']
+                    logger.info(f"[ReceptionistFlow] ⏸️  Listening pause (response): {pause_duration}s before resuming")
+                
+                else:
+                    # Default pause
+                    pause_duration = 0.3
+                    logger.info(f"[ReceptionistFlow] ⏸️  Listening pause (default): {pause_duration}s")
+                
+                await asyncio.sleep(pause_duration)
+                
+                # ========== STEP 5: RESUME LISTENING (unlock audio input) ==========
+                if audio_session:
+                    audio_session.unlock_audio_input()
+                    logger.info(f"[ReceptionistFlow] 🔊 Listening RESUMED - audio input unblocked")
+                    logger.info(f"[ReceptionistFlow] ✅ Ready for customer response (listening window: {self.timings['listening_window_ms']}ms)")
+            
             else:
                 logger.warning(f"[ReceptionistFlow] ⚠️ TTS failed: {result.get('error')}")
+                # Resume listening even if TTS failed
+                if audio_session:
+                    audio_session.unlock_audio_input()
+                    logger.info(f"[ReceptionistFlow] 🔊 Listening RESUMED after TTS failure")
         
         except Exception as e:
-            logger.error(f"[ReceptionistFlow] Error in TTS: {e}")
+            logger.error(f"[ReceptionistFlow] Error in TTS: {e}", exc_info=True)
+            # Resume listening on error
+            if audio_session:
+                audio_session.unlock_audio_input()
+                logger.info(f"[ReceptionistFlow] 🔊 Listening RESUMED after error")
     
     def get_context_snapshot(self) -> Dict[str, Any]:
         """Get current conversation context for logging/debugging"""
