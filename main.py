@@ -252,15 +252,23 @@ logger.info("=" * 80)
 try:
     import threading
     import asyncio
+    import time
     from src.transport.asterisk import init_ari_session, init_ari_websocket, is_ari_websocket_connected
     
     logger.info("\n📡 Starting ARI WebSocket in persistent background thread...")
     
-    # Flag to prevent duplicate initialization (Flask debug reloader)
-    is_werkzeug_reloader = os.environ.get("WERKZEUG_RUN_MAIN") != "true"
+    # Determine if we're in debug mode
+    debug_mode = os.getenv("FLASK_ENV", "production") == "development" or os.getenv("FLASK_DEBUG", "0") == "1"
     
-    if is_werkzeug_reloader:
-        logger.info("   (Flask debug reloader detected - WebSocket will start in main thread only)")
+    # Flag to prevent duplicate initialization (Flask debug reloader)
+    # is_werkzeug_reloader=True means we're in the reloader child process (should start ARI)
+    # is_werkzeug_reloader=False means we're in the parent reloader process (should skip)
+    is_werkzeug_reloader = debug_mode and os.environ.get("WERKZEUG_RUN_MAIN") != "true"
+    
+    if debug_mode and is_werkzeug_reloader:
+        logger.info("   (Flask debug reloader detected - WebSocket will start in reloader child process only)")
+    elif debug_mode:
+        logger.info("   (Flask debug mode: running in reloader parent - WebSocket will start when reloader runs)")
     
     def run_ari_websocket():
         """Run ARI WebSocket event loop in a daemon thread"""
@@ -275,7 +283,14 @@ try:
             ari_loop.run_until_complete(init_ari_session())
             
             logger.info("[ARI-THREAD] 📡 Starting WebSocket listener...")
-            ari_loop.run_until_complete(init_ari_websocket())
+            started = ari_loop.run_until_complete(init_ari_websocket())
+            
+            # Keep the event loop alive to maintain WebSocket connection
+            if started:
+                logger.info("[ARI-THREAD] 🔁 Keeping event loop alive for persistent WebSocket connection...")
+                ari_loop.run_forever()
+            else:
+                logger.warning("[ARI-THREAD] ⚠️  WebSocket initialization failed")
             
         except KeyboardInterrupt:
             logger.info("[ARI-THREAD] 🛑 ARI thread interrupted")
@@ -284,13 +299,12 @@ try:
         finally:
             logger.info("[ARI-THREAD] ⚠️  ARI thread ended")
     
-    # Start ARI WebSocket in daemon thread
-    if not is_werkzeug_reloader:
+    # Start ARI WebSocket in daemon thread (when not in debug reloader parent)
+    if not (debug_mode and not is_werkzeug_reloader):
         ari_thread = threading.Thread(target=run_ari_websocket, daemon=True, name="ARI-WebSocket")
         ari_thread.start()
         
         # Wait for connection with timeout
-        import time
         wait_time = 0
         max_wait = 15  # seconds
         while wait_time < max_wait and not is_ari_websocket_connected():
@@ -304,7 +318,7 @@ try:
         else:
             logger.warning(f"[ARI-THREAD] ⚠️  WebSocket connection timeout after {max_wait}s (will retry)")
     else:
-        logger.info("   (Skipping in debug reloader - will start in main process)")
+        logger.info("   (Skipping in debug reloader parent - WebSocket will start in reloader child)")
     
     logger.info("✅ ARI WebSocket initialization complete")
     
