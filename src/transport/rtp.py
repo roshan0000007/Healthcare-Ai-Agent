@@ -15,13 +15,16 @@ import wave
 import base64
 import audioop
 import math
+import logging
 from typing import Optional, Dict, Tuple
 from collections import deque
 
-from ..core.config import (
+from ..config import (
     RTP_FRAME_SIZE, RTP_HDR_FMT, RTP_SAMPLE_RATE,
-    RTP_COMFORT_NOISE_ULAW, log
+    RTP_COMFORT_NOISE_ULAW
 )
+
+log = logging.getLogger(__name__)
 
 def wav_bytes_to_pcm(wav_bytes: bytes) -> Optional[bytes]:
     """

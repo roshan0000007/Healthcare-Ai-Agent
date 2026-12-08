@@ -10,11 +10,14 @@ import time
 from typing import Optional, Dict, Any, Callable
 import aiohttp
 
-from ..core.config import (
+from ..config import (
     ARI_URL, ARI_USER, ARI_PASS, STASIS_APP, ASTERISK_IP,
-    RTP_START_PORT, RTP_END_PORT, log, MY_PC_IP, LOCAL_RTP_IP,
+    RTP_START_PORT, RTP_END_PORT, MY_PC_IP, LOCAL_RTP_IP,
     START_PORT, END_PORT
 )
+
+# Setup logging
+log = logging.getLogger(__name__)
 
 _ari_session: Optional[aiohttp.ClientSession] = None
 _ari_ws_session: Optional[aiohttp.ClientSession] = None

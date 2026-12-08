@@ -4,20 +4,17 @@ Handles call start and end events
 """
 
 import asyncio
+import logging
 from typing import Optional, Dict, Any
 from datetime import datetime
 
-from ..session.redis_session import get_call_session
-from ..core.database import execute_insert
-from ..core.config import log
-
-# ============================================================
 # INTEGRATION IMPORTS
-# ============================================================
 from src.llm.orchestrator import ConversationManager
 from src.services.conversation_service import ConversationService
-from src.redis import save_call_session, update_call_session, get_call_session as redis_get_session, delete_call_session, get_session_manager
+from src.redis import save_call_session, update_call_session, get_call_session, delete_call_session, get_session_manager
 from src.models import db
+
+log = logging.getLogger(__name__)
 
 # 🔥 CRITICAL: In-memory cache for ARI extracted caller numbers
 # This is ESSENTIAL - ensures we have the actual caller number even if session fails
@@ -440,7 +437,7 @@ class CallHandler:
 
             # FIX #5: Idempotency guard—on_call_end() may be called multiple times
             # (normal completion AND StasisEnd). This prevents double persistence and cleanup.
-            session_mgr = get_call_session()
+            session_mgr = get_session_manager()
             if not session_mgr:
                 log.error("[CallHandler] Session manager not available")
                 return False
@@ -478,7 +475,7 @@ class CallHandler:
             except Exception as e:
                 log.debug(f"[CallHandler] Error waiting for Gemini close: {e}")
 
-            session_mgr = get_call_session()
+            session_mgr = get_session_manager()
             if not session_mgr:
                 log.error("[CallHandler] Session manager not available")
                 return False
@@ -1237,7 +1234,7 @@ class CallHandler:
     async def get_call_status(self, call_id: str) -> Optional[Dict[str, Any]]:
         """Get current call status"""
         try:
-            session_mgr = get_call_session()
+            session_mgr = get_session_manager()
             if not session_mgr:
                 return None
 

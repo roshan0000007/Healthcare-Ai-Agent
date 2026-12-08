@@ -3,7 +3,9 @@ SIP (Session Initiation Protocol) Utilities
 SIP call state management and utilities
 """
 
-from ..core.config import log
+import logging
+
+log = logging.getLogger(__name__)
 
 class SIPCallState:
     """SIP call states"""

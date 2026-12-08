@@ -80,6 +80,10 @@ ASTERISK_IP = os.getenv('ASTERISK_IP', 'localhost')
 MY_PC_IP = os.getenv('MY_PC_IP', 'localhost')
 ARI_USER = os.getenv('ARI_USER', 'asterisk')
 ARI_PASS = os.getenv('ARI_PASS', '')
+
+# Build ARI URL from ASTERISK_IP (Asterisk ARI WebSocket endpoint)
+ARI_URL = f"ws://{ASTERISK_IP}:8088/ari/events"
+
 PUBLIC_RTP_IP = os.getenv('PUBLIC_RTP_IP', '0.0.0.0')
 STASIS_APP = os.getenv('STASIS_APP', 'Health_STS')
 AGENT_CONTEXT = os.getenv('AGENT_CONTEXT', 'from-internal')
@@ -223,6 +227,23 @@ GOOGLE_SHEETS_WEBHOOK_URL = os.getenv('GOOGLE_SHEETS_WEBHOOK_URL', '')
 PORT = int(os.getenv('PORT', APP_PORT))
 CONSOLE_PORT = int(os.getenv('CONSOLE_PORT', 5001))
 NODE_ENV = os.getenv('NODE_ENV', 'production')
+
+# ============================================================
+# RTP PROTOCOL CONSTANTS
+# ============================================================
+import struct
+
+# RTP frame size for ULAW codec (20ms at 8kHz = 160 samples per frame)
+RTP_FRAME_SIZE = 160
+
+# RTP header format (packed binary struct)
+RTP_HDR_FMT = struct.Struct('>BBHii')  # Fixed header format for RTP
+
+# Audio sample rate (8000 Hz for ULAW/PCMU - Asterisk standard)
+RTP_SAMPLE_RATE = 8000
+
+# ULAW comfort noise frame (all 0xFF for silence in ULAW)
+RTP_COMFORT_NOISE_ULAW = b'\xff' * RTP_FRAME_SIZE
 
 # ============================================================
 # DEMO MODE

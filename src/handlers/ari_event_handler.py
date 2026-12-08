@@ -5,16 +5,17 @@ Routes events to appropriate call handlers
 """
 
 import asyncio
+import logging
 from typing import Dict, Any, Optional
 from datetime import datetime
 import uuid
 
-from ..core.config import log
-from ..core.redis import set_session, get_session, delete_session
-from ..services.live_call_handler import get_live_call_handler
+from ..redis import set_session, get_session, delete_session
 from ..services.media_service import get_media_service
-from ..services.call_service import get_call_service
 from ..handlers.call_handler import get_call_handler
+
+# Setup logging
+log = logging.getLogger(__name__)
 
 def extract_dnid(channel: Dict[str, Any]) -> Optional[str]:
     """
@@ -504,7 +505,6 @@ async def handle_channel_dtmf_received(event: Dict[str, Any]) -> bool:
             # Don't fail - conversation can continue without greeting
 
         # 🔧 STEP 2: Save language selection to state (for call records)
-        from ..core.redis import set_session as redis_set_session
         try:
             language_state = {
                 "call_id": call_id,
@@ -513,7 +513,7 @@ async def handle_channel_dtmf_received(event: Dict[str, Any]) -> bool:
                 "language_locked": True,
                 "selected_at": datetime.utcnow().isoformat()
             }
-            await redis_set_session(
+            await set_session(
                 f"language_selection:{call_id}",
                 language_state,
                 ttl=3600  # Keep for 1 hour
@@ -525,7 +525,6 @@ async def handle_channel_dtmf_received(event: Dict[str, Any]) -> bool:
 
         # 🔧 STEP 3: Update call session language and lock it
         try:
-            from ..session.manager import get_session_manager
             session_mgr = get_session_manager()
             if session_mgr:
                 # Lock the language for the entire call
