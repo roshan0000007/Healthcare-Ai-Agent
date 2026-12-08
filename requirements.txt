@@ -13,6 +13,7 @@ SQLAlchemy==2.0.23
 SQLAlchemy[asyncio]==2.0.23
 PyMySQL==1.1.0
 mysql-connector-python==8.2.0
+pysqlite3==0.5.0  # Required for ChromaDB compatibility (fixes SQLite version issues)
 
 # ============================================================
 # VECTOR DATABASE
