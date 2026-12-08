@@ -200,6 +200,310 @@ CLIENT_GREETING = os.getenv('CLIENT_GREETING', 'Hello! Welcome to Apollo Healthc
 CLIENT_CLOSING_MESSAGE = os.getenv('CLIENT_CLOSING_MESSAGE', 'Thank you for your time! Our team will be in touch shortly.')
 
 # ============================================================
+# 🎙️ RECEPTIONIST CONVERSATION FLOW (Zero-Delay, Smooth)
+# ============================================================
+# Professional healthcare receptionist dialogue with:
+# - Natural pauses for listening
+# - Smooth transitions between topics
+# - Warm, friendly tone in female voice (Priya)
+# - No awkward silence or delays
+# - Progressive information gathering
+# ============================================================
+
+RECEPTIONIST_FLOW = {
+    'en': {
+        # Initial greeting (plays automatically after DTMF language selection)
+        'greeting': 'Hello! Welcome to Apollo Healthcare. I\'m Priya, your healthcare assistant. How can I help you today?',
+        
+        # Opening prompts for different customer needs
+        'opening_prompts': [
+            'Are you looking to book a health checkup, or do you have questions about our wellness packages?',
+            'Would you like to know about our available test packages, or would you prefer to book an appointment?',
+        ],
+        
+        # Test/Package Discovery
+        'package_inquiry': {
+            'intro': 'Great! We have comprehensive health packages tailored to your needs.',
+            'options': 'Would you like to hear about our basic wellness package, advanced health checkup, or preventive screening packages?',
+            'clarify': 'Could you tell me what specific health concerns you\'d like to address?',
+        },
+        
+        # Mobile Number Collection (smooth & natural)
+        'mobile_collection': {
+            'intro': 'Perfect! To help you better and send confirmation details, may I have your mobile number please?',
+            'validation': 'Thank you! I have your number as {phone_number}. Is that correct?',
+            'correction': 'Could you please repeat that number for me?',
+            'confirm': 'Great! I\'ve noted your number {phone_number}.',
+        },
+        
+        # Name Collection (warm greeting)
+        'name_collection': {
+            'intro': 'And what\'s your name, please?',
+            'confirm': 'Wonderful to meet you, {name}!',
+        },
+        
+        # Health History (empathetic approach)
+        'health_history': {
+            'intro': 'To recommend the right package, could you share any existing health conditions or concerns?',
+            'options': 'For example, do you have diabetes, hypertension, heart concerns, or just looking for preventive care?',
+            'flexible': 'No worries! Our preventive packages work great for general wellness.',
+        },
+        
+        # Age/Demographic Info (casual, non-intrusive)
+        'demographic': {
+            'intro': 'Roughly which age group are you in? This helps us tailor the package.',
+            'options': 'Under 30, 30-45, 45-60, or above 60?',
+        },
+        
+        # Preferred Test Center (location-based)
+        'location': {
+            'intro': 'Which city or area are you located in?',
+            'options': 'We have centers in Mumbai, Bangalore, Delhi, Hyderabad, and Chennai.',
+            'nearest': 'Your nearest center is at {location}. Does that work for you?',
+        },
+        
+        # Appointment Scheduling
+        'scheduling': {
+            'intro': 'Excellent! When would be convenient for you?',
+            'availability': 'We have morning slots from 7 AM to noon, and afternoon slots from 2 PM to 6 PM.',
+            'days': 'Which day works best for you? We\'re available Monday through Sunday.',
+            'confirm_time': 'Perfect! I have you scheduled for {date} at {time}. ',
+        },
+        
+        # Booking Confirmation (reassuring)
+        'booking_confirmation': {
+            'summary': 'Let me confirm your booking details:',
+            'details': 'Name: {name}, Package: {package}, Date: {date}, Time: {time}, Center: {location}, Contact: {phone}',
+            'confirmation': 'You\'ll receive a confirmation SMS and email shortly with all the details and preparation instructions.',
+            'final_message': 'Thank you for choosing Apollo Healthcare! We look forward to serving you. Take care!',
+        },
+        
+        # Follow-up options
+        'followup': {
+            'prompt': 'Is there anything else I can help you with today?',
+            'faq': 'You can also ask me about test preparations, pricing, or our special packages.',
+        },
+        
+        # Natural transitions (no awkward pauses)
+        'transitions': {
+            'thinking': 'Let me get that information for you...',
+            'processing': 'One moment please...',
+            'understanding': 'I understand, let me note that down.',
+            'connecting': 'Connecting you with our specialist now...',
+        },
+        
+        # Affirmations (builds confidence)
+        'affirmations': [
+            'That\'s great!',
+            'Wonderful choice!',
+            'Perfect!',
+            'Sounds good!',
+            'Got it!',
+            'Absolutely!',
+            'Excellent!',
+        ],
+        
+        # Closing messages
+        'closing': {
+            'thank_you': 'Thank you so much for your time today!',
+            'confirmation': 'Your booking is confirmed and details are on the way.',
+            'followup_message': 'Our team will give you a call 24 hours before your appointment to remind you.',
+            'preparation': 'Please check your email for fasting and preparation instructions if applicable.',
+            'final': 'Have a great day, and see you soon at Apollo Healthcare!',
+        },
+        
+        # Error handling (graceful)
+        'errors': {
+            'not_understood': 'I didn\'t quite catch that. Could you please repeat?',
+            'invalid_phone': 'That doesn\'t seem like a valid number. Could you please repeat your 10-digit number?',
+            'no_availability': 'Unfortunately, we don\'t have availability at that time. Would another time work?',
+            'repeat_request': 'Let me try that again. Could you please provide...',
+        },
+    },
+    
+    'hi': {
+        'greeting': 'नमस्ते! अपोलो हेल्थकेयर में आपका स्वागत है। मैं प्रिया हूँ, आपका स्वास्थ्य सहायक। आज मैं आपकी कैसे मदद कर सकती हूँ?',
+        'opening_prompts': [
+            'क्या आप एक स्वास्थ्य जाँच बुक करना चाहते हैं, या आपको हमारे वेलनेस पैकेजों के बारे में सवाल हैं?',
+            'क्या आप हमारे उपलब्ध टेस्ट पैकेजों के बारे में जानना चाहते हैं, या आप एक अपॉइंटमेंट बुक करना पसंद करेंगे?',
+        ],
+        'package_inquiry': {
+            'intro': 'शानदार! हमारे पास आपकी जरूरतों के अनुसार व्यापक स्वास्थ्य पैकेज हैं।',
+            'options': 'क्या आप हमारे बेसिक वेलनेस पैकेज, एडवांस्ड हेल्थ चेकअप, या प्रिवेंटिव स्क्रीनिंग पैकेजों के बारे में सुनना चाहते हैं?',
+        },
+        'mobile_collection': {
+            'intro': 'बहुत अच्छा! आपको बेहतर सेवा देने और पुष्टि विवरण भेजने के लिए, क्या मैं आपका मोबाइल नंबर ले सकती हूँ?',
+            'validation': 'धन्यवाद! मेरे पास आपका नंबर {phone_number} है। क्या यह सही है?',
+            'confirm': 'बहुत अच्छा! मैंने आपका नंबर {phone_number} नोट कर लिया है।',
+        },
+        'name_collection': {
+            'intro': 'और आपका नाम क्या है, कृपया?',
+            'confirm': 'आपसे मिलकर बहुत खुशी हुई, {name}!',
+        },
+        'booking_confirmation': {
+            'summary': 'आपकी बुकिंग की जानकारी की पुष्टि करने दीजिए:',
+            'details': 'नाम: {name}, पैकेज: {package}, तारीख: {date}, समय: {time}',
+            'confirmation': 'आपको शीघ्र ही एक पुष्टि एसएमएस और ईमेल मिलेगा।',
+            'final_message': 'अपोलो हेल्थकेयर चुनने के लिए धन्यवाद! हम आपकी सेवा के लिए उत्सुक हैं।',
+        },
+        'affirmations': [
+            'यह बहुत अच्छा है!',
+            'शानदार पसंद!',
+            'बिल्कुल सही!',
+            'बहुत अच्छा!',
+            'समझ गई!',
+        ],
+    },
+    
+    'bn': {
+        'greeting': 'স্বাগতম অ্যাপোলো হেলথকেয়ারে। আমি নিরা, আপনার স্বাস্থ্য সহায়ক। আজ আমি আপনাকে কীভাবে সাহায্য করতে পারি?',
+        'opening_prompts': [
+            'আপনি কি স্বাস্থ্য পরীক্ষা বুক করতে চান বা আমাদের ওয়েলনেস প্যাকেজ সম্পর্কে প্রশ্ন রয়েছে?',
+            'আপনি কি আমাদের উপলब্ধ পরীক্ষা প্যাকেজ সম্পর্কে জানতে চান বা অ্যাপয়েন্টমেন্ট বুক করতে পছন্দ করেন?',
+        ],
+        'package_inquiry': {
+            'intro': 'দুর্দান্ত! আমাদের কাছে আপনার চাহিদা অনুযায়ী ব্যাপক স্বাস্থ্য প্যাকেজ রয়েছে।',
+            'options': 'আপনি কি আমাদের বেসিক ওয়েলনেস প্যাকেজ, অ্যাডভান্সড হেলথ চেকআপ বা প্রিভেন্টিভ স্ক্রীনিং প্যাকেজ সম্পর্কে শুনতে চাইবেন?',
+        },
+        'mobile_collection': {
+            'intro': 'নিখুঁত! আপনাকে ভালোভাবে সেবা দিতে এবং নিশ্চিতকরণ বিবরণ পাঠাতে, আপনার মোবাইল নম্বর দিতে পারেন?',
+            'validation': 'ধন্যবাদ! আমার কাছে আপনার নম্বর {phone_number}। এটি সঠিক?',
+            'confirm': 'দুর্দান্ত! আমি আপনার নম্বর {phone_number} নোট করেছি।',
+        },
+        'affirmations': [
+            'এটি দুর্দান্ত!',
+            'অসাধারণ পছন্দ!',
+            'নিখুঁত!',
+            'খুবই ভালো!',
+            'বুঝেছি!',
+        ],
+    }
+}
+
+# ============================================================
+# 🎵 TTS VOICE SETTINGS FOR FEMALE RECEPTIONIST
+# ============================================================
+# Configured for Sarvam AI "Priya" - warm, professional female voice
+RECEPTIONIST_VOICE = {
+    'en': {
+        'voice': 'priya',      # Warm, friendly female voice
+        'pitch': 0.1,          # Slight pitch up for friendliness (-0.5 to 0.5)
+        'pace': 0.9,           # Natural speech speed (0.5-2.0, 0.9 = natural)
+        'loudness': 1.0,       # Normal volume (0.1-2.5)
+        'emotion': 'warm',     # Emotional tone
+    },
+    'hi': {
+        'voice': 'priya',      # Same warm voice in Hindi
+        'pitch': 0.1,
+        'pace': 0.9,
+        'loudness': 1.0,
+        'emotion': 'warm',
+    },
+    'bn': {
+        'voice': 'nira',       # Bengali-optimized female voice
+        'pitch': 0.1,
+        'pace': 0.9,
+        'loudness': 1.0,
+        'emotion': 'warm',
+    }
+}
+
+# ============================================================
+# ⏱️ TIMING CONFIGURATION (Zero-Delay Smooth Flow)
+# ============================================================
+# These timings ensure no awkward silence and smooth transitions
+CONVERSATION_TIMINGS = {
+    'greeting_to_opening': 1.5,        # 1.5s pause after greeting for listening
+    'between_prompts': 0.8,            # 0.8s natural pause between questions
+    'thinking_pause': 0.4,             # Quick thinking pause
+    'confirmation_delay': 0.5,         # Brief pause before confirmation
+    'transition_pause': 0.6,           # Natural transition pause
+    'listening_window_ms': 15000,      # 15s timeout for customer response
+    'tts_synthesis_max_ms': 2000,      # Max 2s for TTS synthesis (pre-cached if possible)
+}
+
+# ============================================================
+# 📋 CONVERSATION STATE MACHINE
+# ============================================================
+# Tracks customer journey without delays
+CONVERSATION_STATES = {
+    'START': 'Initial greeting - waiting for customer response',
+    'INQUIRY_TYPE': 'Determine if booking, information, or general query',
+    'PACKAGE_SELECTION': 'Help customer choose right health package',
+    'PERSONAL_INFO': 'Collect name, age, health history',
+    'CONTACT_INFO': 'Collect mobile number and email',
+    'LOCATION_PREFERENCE': 'Identify preferred test center',
+    'APPOINTMENT_BOOKING': 'Schedule date and time',
+    'CONFIRMATION': 'Confirm all details and send booking',
+    'FOLLOWUP': 'Offer additional help or close call',
+    'TRANSFER': 'Transfer to human agent if needed',
+    'CLOSING': 'Thank you and goodbye',
+}
+
+# ============================================================
+# 🎯 QUICK RESPONSE LIBRARY (Pre-cached for zero-delay)
+# ============================================================
+# Short, natural responses that play instantly
+QUICK_RESPONSES = {
+    'en': {
+        'acknowledge': [
+            'Got it!',
+            'Understood!',
+            'Noted!',
+            'Perfect!',
+            'Thanks!',
+            'Great!',
+        ],
+        'transition': [
+            'Let me help with that...',
+            'I\'ll get that for you...',
+            'One moment...',
+            'Let me check...',
+            'Absolutely!',
+            'Of course!',
+        ],
+        'confirmation': [
+            'So I have that as...',
+            'Just to confirm...',
+            'That\'s {info}, correct?',
+            'You mentioned...',
+            'If I understood correctly...',
+        ],
+    },
+    'hi': {
+        'acknowledge': [
+            'समझ गई!',
+            'ठीक है!',
+            'बिल्कुल!',
+            'शुक्रिया!',
+            'बहुत अच्छा!',
+        ],
+        'transition': [
+            'मैं मदद करती हूँ...',
+            'एक पल...',
+            'मैं जाँच करती हूँ...',
+            'बिल्कुल!',
+            'निश्चित!',
+        ],
+    },
+    'bn': {
+        'acknowledge': [
+            'বুঝেছি!',
+            'ঠিক আছে!',
+            'নিখুঁত!',
+            'ধন্যবাদ!',
+            'দুর্দান্ত!',
+        ],
+        'transition': [
+            'আমি সাহায্য করছি...',
+            'এক মুহূর্ত...',
+            'আমি চেক করছি...',
+            'অবশ্যই!',
+        ],
+    }
+}
+
+# ============================================================
 # LEAD STORAGE CONFIGURATION
 # ============================================================
 LEAD_STORAGE_PROVIDER = os.getenv('LEAD_STORAGE_PROVIDER', 'mysql')
