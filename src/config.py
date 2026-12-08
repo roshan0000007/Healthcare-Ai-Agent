@@ -1,6 +1,5 @@
 import os
 from dotenv import load_dotenv
-from urllib.parse import quote_plus
 from sqlalchemy import URL
 
 load_dotenv()
@@ -14,39 +13,39 @@ APP_PORT = int(os.getenv('APP_PORT', 8118))
 LOG_LEVEL = os.getenv('LOG_LEVEL', 'INFO')
 
 # ============================================================
-# DATABASE CONFIGURATION - SECURE URL ENCODING
+# DATABASE CONFIGURATION - PASSWORD ALREADY ENCODED IN .ENV
 # ============================================================
 DB_HOST = os.getenv('DB_HOST', 'localhost')
 DB_PORT = int(os.getenv('DB_PORT', 3306))
 DB_USER = os.getenv('DB_USER', 'root')
-DB_PASSWORD = os.getenv('DB_PASSWORD', '')
+DB_PASSWORD = os.getenv('DB_PASSWORD', '')  # Already URL-encoded in .env (e.g., Seatech%40123)
 DB_NAME = os.getenv('DB_NAME', 'apolloAi')
 
 # MySQL (Alternative naming convention)
 MYSQL_HOST = os.getenv('MYSQL_HOST', DB_HOST)
 MYSQL_PORT = int(os.getenv('MYSQL_PORT', DB_PORT))
 MYSQL_USER = os.getenv('MYSQL_USER', DB_USER)
-MYSQL_PASSWORD = os.getenv('MYSQL_PASSWORD', DB_PASSWORD)
+MYSQL_PASSWORD = os.getenv('MYSQL_PASSWORD', DB_PASSWORD)  # Already URL-encoded in .env
 MYSQL_DATABASE = os.getenv('MYSQL_DATABASE', DB_NAME)
 
 # ============================================================
 # BUILD SQLALCHEMY DATABASE URI WITH SAFE URL ENCODING
 # ============================================================
-# Use urllib.parse.quote_plus() to safely escape special characters in password
-# This prevents parsing issues with passwords containing @, :, /, #, %, etc.
+# NOTE: Password is ALREADY encoded in .env (e.g., Seatech%40123)
+# We use it directly in URL.create() - SQLAlchemy will handle it correctly
 # 
-# Example: password "P@ss:word/123" becomes "P%40ss%3Aword%2F123"
-# SQLAlchemy will automatically decode these when connecting
+# Example in .env:
+#   DB_PASSWORD=Seatech%40123  (@ is encoded as %40)
+# 
+# This gets decoded by PyMySQL when connecting:
+#   Actual MySQL password: Seatech@123
+
 try:
-    # Build safe URL with encoded credentials
-    ENCODED_USER = quote_plus(MYSQL_USER)
-    ENCODED_PASSWORD = quote_plus(MYSQL_PASSWORD)
-    
-    # Use SQLAlchemy's URL.create() for clean, correct URL construction
+    # Use SQLAlchemy's URL.create() with pre-encoded password from .env
     db_url = URL.create(
         drivername='mysql+pymysql',
-        username=ENCODED_USER,
-        password=ENCODED_PASSWORD,
+        username=MYSQL_USER,
+        password=MYSQL_PASSWORD,  # Already encoded in .env
         host=MYSQL_HOST,
         port=MYSQL_PORT,
         database=MYSQL_DATABASE,
@@ -57,30 +56,28 @@ try:
     SQLALCHEMY_DATABASE_URI = str(db_url)
     
 except Exception as e:
-    # Fallback to manual construction (shouldn't happen)
+    # Fallback to manual construction
     import logging
     logging.warning(f"Failed to use SQLAlchemy URL.create(), using fallback method: {e}")
-    ENCODED_USER = quote_plus(MYSQL_USER)
-    ENCODED_PASSWORD = quote_plus(MYSQL_PASSWORD)
-    SQLALCHEMY_DATABASE_URI = f'mysql+pymysql://{ENCODED_USER}:{ENCODED_PASSWORD}@{MYSQL_HOST}:{MYSQL_PORT}/{MYSQL_DATABASE}?charset=utf8mb4'
+    SQLALCHEMY_DATABASE_URI = f'mysql+pymysql://{MYSQL_USER}:{MYSQL_PASSWORD}@{MYSQL_HOST}:{MYSQL_PORT}/{MYSQL_DATABASE}?charset=utf8mb4'
 
 SQLALCHEMY_TRACK_MODIFICATIONS = False
 SQLALCHEMY_ECHO = False  # Disable SQL echo to prevent logging credentials
 
 # ============================================================
-# REDIS CONFIGURATION - WITH SAFE URL ENCODING
+# REDIS CONFIGURATION
 # ============================================================
 REDIS_HOST = os.getenv('REDIS_HOST', 'localhost')
 REDIS_PORT = int(os.getenv('REDIS_PORT', 6379))
-REDIS_PASSWORD = os.getenv('REDIS_PASSWORD', None)
+REDIS_PASSWORD = os.getenv('REDIS_PASSWORD', None)  # Already URL-encoded in .env
 REDIS_DB = int(os.getenv('REDIS_DB', 0))
 REDIS_MAX_CONNECTIONS = int(os.getenv('REDIS_MAX_CONNECTIONS', 2000))
 REDIS_SOCKET_TIMEOUT = int(os.getenv('REDIS_SOCKET_TIMEOUT', 5))
 
-# Build Redis URL for async connections with safe encoding
+# Build Redis URL for async connections
+# Password already encoded in .env (e.g., Seatech%40123)
 if REDIS_PASSWORD:
-    ENCODED_REDIS_PASSWORD = quote_plus(REDIS_PASSWORD)
-    REDIS_URL = f"redis://:{ENCODED_REDIS_PASSWORD}@{REDIS_HOST}:{REDIS_PORT}/{REDIS_DB}"
+    REDIS_URL = f"redis://:{REDIS_PASSWORD}@{REDIS_HOST}:{REDIS_PORT}/{REDIS_DB}"
 else:
     REDIS_URL = f"redis://{REDIS_HOST}:{REDIS_PORT}/{REDIS_DB}"
 
