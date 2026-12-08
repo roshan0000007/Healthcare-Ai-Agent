@@ -193,6 +193,7 @@ class CallHandler:
                 
                 # ConversationManager only has static methods, no instantiation needed
                 # Store in session for reference that it's available
+                language = "en"  # Default language (will be set by DTMF)
                 try:
                     await session_mgr.update_session(
                         call_id,
@@ -323,6 +324,9 @@ class CallHandler:
                         if not tts_service:
                             log.warning(f"[CallHandler] ⚠️ TTS service not available for greeting")
                             return
+                        
+                        # Create TTS session for this call FIRST
+                        tts_service.start_call_response(call_id, language='en', voice='priya')
                         
                         # Synthesize greeting (may take 300-500ms)
                         log.info(f"[CallHandler] 🎵 TTS synthesis started: {len(greeting_text)} chars")

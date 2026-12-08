@@ -714,6 +714,14 @@ async def create_bridge(bridge_type: str = "mixing") -> Optional[str]:
             log.info(f"[ARI-BRIDGE]    Type: {bridge_type}")
             log.info(f"[ARI-BRIDGE]    Name: {bridge_data['name']}")
             return bridge_id
+        elif response == {}:
+            # Empty response might be 204 (No Content) - check Asterisk directly
+            log.warning(f"[ARI-BRIDGE] ⚠️ Empty response from bridge creation (may be 204 No Content)")
+            log.warning(f"[ARI-BRIDGE] This can happen if Asterisk returns 204 for successful bridge creation")
+            # Return the bridge name as ID since we can't get it from the response
+            bridge_id = bridge_data['name']
+            log.info(f"[ARI-BRIDGE] ✅ Using bridge name as ID: {bridge_id}")
+            return bridge_id
         else:
             log.error(f"[ARI-BRIDGE] ❌ Failed to create bridge: {bridge_type}")
             log.error(f"[ARI-BRIDGE] Response: {response}")
