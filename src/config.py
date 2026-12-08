@@ -1,5 +1,7 @@
 import os
 from dotenv import load_dotenv
+from urllib.parse import quote_plus
+from sqlalchemy import URL
 
 load_dotenv()
 
@@ -12,7 +14,7 @@ APP_PORT = int(os.getenv('APP_PORT', 8118))
 LOG_LEVEL = os.getenv('LOG_LEVEL', 'INFO')
 
 # ============================================================
-# DATABASE CONFIGURATION
+# DATABASE CONFIGURATION - SECURE URL ENCODING
 # ============================================================
 DB_HOST = os.getenv('DB_HOST', 'localhost')
 DB_PORT = int(os.getenv('DB_PORT', 3306))
@@ -27,12 +29,46 @@ MYSQL_USER = os.getenv('MYSQL_USER', DB_USER)
 MYSQL_PASSWORD = os.getenv('MYSQL_PASSWORD', DB_PASSWORD)
 MYSQL_DATABASE = os.getenv('MYSQL_DATABASE', DB_NAME)
 
-SQLALCHEMY_DATABASE_URI = f'mysql+pymysql://{MYSQL_USER}:{MYSQL_PASSWORD}@{MYSQL_HOST}:{MYSQL_PORT}/{MYSQL_DATABASE}?charset=utf8mb4'
+# ============================================================
+# BUILD SQLALCHEMY DATABASE URI WITH SAFE URL ENCODING
+# ============================================================
+# Use urllib.parse.quote_plus() to safely escape special characters in password
+# This prevents parsing issues with passwords containing @, :, /, #, %, etc.
+# 
+# Example: password "P@ss:word/123" becomes "P%40ss%3Aword%2F123"
+# SQLAlchemy will automatically decode these when connecting
+try:
+    # Build safe URL with encoded credentials
+    ENCODED_USER = quote_plus(MYSQL_USER)
+    ENCODED_PASSWORD = quote_plus(MYSQL_PASSWORD)
+    
+    # Use SQLAlchemy's URL.create() for clean, correct URL construction
+    db_url = URL.create(
+        drivername='mysql+pymysql',
+        username=ENCODED_USER,
+        password=ENCODED_PASSWORD,
+        host=MYSQL_HOST,
+        port=MYSQL_PORT,
+        database=MYSQL_DATABASE,
+        query={'charset': 'utf8mb4'}
+    )
+    
+    # Convert to string for SQLAlchemy
+    SQLALCHEMY_DATABASE_URI = str(db_url)
+    
+except Exception as e:
+    # Fallback to manual construction (shouldn't happen)
+    import logging
+    logging.warning(f"Failed to use SQLAlchemy URL.create(), using fallback method: {e}")
+    ENCODED_USER = quote_plus(MYSQL_USER)
+    ENCODED_PASSWORD = quote_plus(MYSQL_PASSWORD)
+    SQLALCHEMY_DATABASE_URI = f'mysql+pymysql://{ENCODED_USER}:{ENCODED_PASSWORD}@{MYSQL_HOST}:{MYSQL_PORT}/{MYSQL_DATABASE}?charset=utf8mb4'
+
 SQLALCHEMY_TRACK_MODIFICATIONS = False
-SQLALCHEMY_ECHO = True
+SQLALCHEMY_ECHO = False  # Disable SQL echo to prevent logging credentials
 
 # ============================================================
-# REDIS CONFIGURATION
+# REDIS CONFIGURATION - WITH SAFE URL ENCODING
 # ============================================================
 REDIS_HOST = os.getenv('REDIS_HOST', 'localhost')
 REDIS_PORT = int(os.getenv('REDIS_PORT', 6379))
@@ -41,9 +77,10 @@ REDIS_DB = int(os.getenv('REDIS_DB', 0))
 REDIS_MAX_CONNECTIONS = int(os.getenv('REDIS_MAX_CONNECTIONS', 2000))
 REDIS_SOCKET_TIMEOUT = int(os.getenv('REDIS_SOCKET_TIMEOUT', 5))
 
-# Build Redis URL for async connections
+# Build Redis URL for async connections with safe encoding
 if REDIS_PASSWORD:
-    REDIS_URL = f"redis://:{REDIS_PASSWORD}@{REDIS_HOST}:{REDIS_PORT}/{REDIS_DB}"
+    ENCODED_REDIS_PASSWORD = quote_plus(REDIS_PASSWORD)
+    REDIS_URL = f"redis://:{ENCODED_REDIS_PASSWORD}@{REDIS_HOST}:{REDIS_PORT}/{REDIS_DB}"
 else:
     REDIS_URL = f"redis://{REDIS_HOST}:{REDIS_PORT}/{REDIS_DB}"
 

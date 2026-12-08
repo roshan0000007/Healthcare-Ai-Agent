@@ -15,14 +15,19 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-# ============================================================
-# STEP 1: ENVIRONMENT SETUP
-# ============================================================
+# Disable SQLAlchemy engine logging to prevent credential exposure
+logging.getLogger('sqlalchemy.engine').setLevel(logging.WARNING)
+logging.getLogger('sqlalchemy.pool').setLevel(logging.WARNING)
+logging.getLogger('chromadb').setLevel(logging.WARNING)
+
 logger.info("=" * 80)
 logger.info("APOLLO HEALTHCARE AI AGENT - INITIALIZATION")
 logger.info("=" * 80)
 
-# Load environment variables
+# ============================================================
+# STEP 1: ENVIRONMENT SETUP
+# ============================================================
+logger.info("\n📋 Checking environment configuration...")
 from dotenv import load_dotenv
 load_dotenv()
 

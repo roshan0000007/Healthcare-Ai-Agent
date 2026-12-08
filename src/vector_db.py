@@ -18,8 +18,18 @@ logger.info("[ChromaDB] 🚀 Initializing ChromaDB client...")
 try:
     # Use ONLY ephemeral client (in-memory, no SQLite dependency)
     # This is the most reliable option for all environments
-    chroma_client = chromadb.EphemeralClient()
+    # Disable telemetry to prevent posthog capture() log noise
+    from chromadb.config import Settings
+    
+    settings = Settings(
+        anonymized_telemetry=False,  # Disable telemetry
+        allow_reset=True,
+        is_persistent=False
+    )
+    
+    chroma_client = chromadb.EphemeralClient(settings=settings)
     logger.info("[ChromaDB] ✅ Using EphemeralClient (in-memory, no SQLite required)")
+    logger.info("[ChromaDB] ✅ Telemetry disabled")
     
 except Exception as e:
     logger.error(f"[ChromaDB] ❌ EphemeralClient failed: {e}")
