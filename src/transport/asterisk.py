@@ -271,6 +271,34 @@ async def _websocket_event_loop():
                 log.info(f"[ASTERISK-CONNECTION] Asterisk Server: {ASTERISK_IP}:8088")
                 log.info(f"[ASTERISK-CONNECTION] Subscriptions: channel:* (all channel events)")
                 log.info(f"[ASTERISK-CONNECTION] Status: Ready to receive calls")
+                
+                # RTP Configuration Details
+                log.info(f"\n[RTP-CONFIG] Audio Transport Configuration:")
+                log.info(f"[RTP-CONFIG]   Server IP: {MY_PC_IP}")
+                log.info(f"[RTP-CONFIG]   RTP Port Range: {RTP_START_PORT}-{RTP_END_PORT}")
+                log.info(f"[RTP-CONFIG]   Codec: ULAW (G.711 µ-law)")
+                log.info(f"[RTP-CONFIG]   Sample Rate: 8000 Hz (8 kHz)")
+                log.info(f"[RTP-CONFIG]   Bit Depth: 8-bit samples")
+                log.info(f"[RTP-CONFIG]   Bit Rate: 64 kbps per channel")
+                log.info(f"[RTP-CONFIG]   Frame Duration: 20ms")
+                log.info(f"[RTP-CONFIG]   Samples per Frame: 160 (8000 Hz * 0.02s)")
+                log.info(f"[RTP-CONFIG]   Audio Format: Mono (1 channel)")
+                log.info(f"[RTP-CONFIG]   RTP Payload Type: 0 (PCMU/ULAW)")
+                log.info(f"[RTP-CONFIG]   Packet Size: 180 bytes (~160 samples + 20 byte header)")
+                
+                log.info(f"\n[CONNECTION-FLOW] Call Connection Sequence:")
+                log.info(f"[CONNECTION-FLOW]   1. Incoming call arrives at Asterisk")
+                log.info(f"[CONNECTION-FLOW]   2. Asterisk routes to Stasis app '{STASIS_APP}'")
+                log.info(f"[CONNECTION-FLOW]   3. Asterisk sends StasisStart event via WebSocket")
+                log.info(f"[CONNECTION-FLOW]   4. Python receives event and extracts: ANI, DNID, Channel ID")
+                log.info(f"[CONNECTION-FLOW]   5. Python creates ExternalMedia channel in Asterisk")
+                log.info(f"[CONNECTION-FLOW]   6. Python allocates RTP port from range {RTP_START_PORT}-{RTP_END_PORT}")
+                log.info(f"[CONNECTION-FLOW]   7. Asterisk bridges caller ↔ ExternalMedia channel")
+                log.info(f"[CONNECTION-FLOW]   8. RTP audio streams to Python at {MY_PC_IP}:ALLOCATED_PORT")
+                log.info(f"[CONNECTION-FLOW]   9. Python processes audio: STT → LLM → TTS")
+                log.info(f"[CONNECTION-FLOW]   10. Python sends response audio back via RTP")
+                log.info(f"[CONNECTION-FLOW]   11. Asterisk bridges response to caller speaker")
+                
                 log.info("=" * 80)
 
                 async for msg in ws:

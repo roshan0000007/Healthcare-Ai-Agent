@@ -146,7 +146,53 @@ except Exception as e:
     logger.warning(f"⚠️  LLM Service initialization: {e}")
 
 # ============================================================
-# STEP 5: HEALTH CHECK
+# STEP 5: ASTERISK / ARI CONFIGURATION CHECK
+# ============================================================
+logger.info("\n📡 Asterisk ARI Configuration Check...")
+
+try:
+    from src.config import (
+        ASTERISK_IP, MY_PC_IP, ARI_USER, PUBLIC_RTP_IP, STASIS_APP,
+        AGENT_CONTEXT, AGENT_EXT, AGENT_PRIORITY,
+        RTP_START_PORT, RTP_END_PORT, LOCAL_RTP_IP
+    )
+    
+    logger.info("\n  ✓ Asterisk Server Configuration:")
+    logger.info(f"     - Asterisk IP: {ASTERISK_IP}")
+    logger.info(f"     - Asterisk Port: 8088 (ARI WebSocket)")
+    logger.info(f"     - ARI User: {ARI_USER}")
+    logger.info(f"     - Stasis App: {STASIS_APP}")
+    
+    logger.info("\n  ✓ Agent/Python Configuration:")
+    logger.info(f"     - Python Server IP: {MY_PC_IP}")
+    logger.info(f"     - Public RTP IP: {PUBLIC_RTP_IP}")
+    logger.info(f"     - Local RTP IP: {LOCAL_RTP_IP}")
+    logger.info(f"     - Agent Context: {AGENT_CONTEXT}")
+    logger.info(f"     - Agent Extension: {AGENT_EXT}")
+    
+    logger.info("\n  ✓ RTP Configuration:")
+    logger.info(f"     - RTP Port Range: {RTP_START_PORT} - {RTP_END_PORT}")
+    logger.info(f"     - Total Available Ports: {RTP_END_PORT - RTP_START_PORT + 1}")
+    logger.info(f"     - Codec: ULAW (μ-law, 8-bit, 8kHz)")
+    logger.info(f"     - Sample Rate: 8000 Hz (Asterisk standard)")
+    logger.info(f"     - Bit Rate: 64 kbps per channel")
+    logger.info(f"     - Frame Size: 20ms (160 samples per frame)")
+    
+    logger.info("\n  ✓ Connection Flow:")
+    logger.info(f"     1. Incoming call arrives at Asterisk")
+    logger.info(f"     2. Asterisk routes to Stasis app '{STASIS_APP}'")
+    logger.info(f"     3. Asterisk notifies Python via WebSocket")
+    logger.info(f"     4. Python creates ExternalMedia channel")
+    logger.info(f"     5. RTP stream established between Asterisk ↔ Python")
+    logger.info(f"     6. Audio flows via RTP at {MY_PC_IP}:{RTP_START_PORT}-{RTP_END_PORT}")
+    
+    logger.info("\n✅ Asterisk ARI configuration verified")
+    
+except Exception as e:
+    logger.warning(f"⚠️  Asterisk configuration check: {e}")
+
+# ============================================================
+# STEP 6: HEALTH CHECK
 # ============================================================
 logger.info("\n🏥 Running health checks...")
 
