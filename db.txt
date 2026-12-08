@@ -1,0 +1,614 @@
+================================================================================
+              APOLLO HEALTHCARE - DATABASE SCHEMA & SEED DATA
+================================================================================
+
+CORE DATABASE STRUCTURE WITH REQUIRED TABLES AND SEED DATA
+Seed data included for: tenants, tests, test_aliases, packages, package_items, slots, patients
+Schema only (no seed data): bookings, booking_items, call_logs, call_turns, leads, escalations, conversation_history, test_relations
+
+================================================================================
+TABLE 1: TENANTS
+================================================================================
+
+Purpose: Store healthcare provider configurations (Apollo, Suraksha, etc.)
+Used in: Call initialization, greeting messages, business hours
+
+CREATE TABLE tenants (
+    id INTEGER PRIMARY KEY AUTO_INCREMENT,
+    name VARCHAR(255) NOT NULL UNIQUE,
+    did VARCHAR(20) NOT NULL UNIQUE,
+    greeting_en TEXT NOT NULL,
+    greeting_hi TEXT NOT NULL,
+    greeting_bn TEXT NOT NULL,
+    closing_en TEXT NOT NULL,
+    closing_hi TEXT NOT NULL,
+    closing_bn TEXT NOT NULL,
+    voice_en VARCHAR(100) DEFAULT 'male',
+    voice_hi VARCHAR(100) DEFAULT 'male',
+    voice_bn VARCHAR(100) DEFAULT 'male',
+    home_collection_json JSON NOT NULL,
+    hours_json JSON NOT NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE KEY unique_name (name),
+    UNIQUE KEY unique_did (did)
+);
+
+SEED DATA - TENANT #1 (Apollo):
+INSERT INTO tenants (name, did, greeting_en, greeting_hi, greeting_bn, closing_en, closing_hi, closing_bn, voice_en, voice_hi, voice_bn, home_collection_json, hours_json)
+VALUES (
+    'Apollo',
+    '1800-123-4567',
+    'Welcome to Apollo Diagnostics. How can I help you today?',
+    'अपोलो डायग्नोस्टिक्स में आपका स्वागत है। आज मैं आपकी कैसे मदद कर सकता हूँ?',
+    'Apollo ডায়াগনস্টিক্সে স্বাগতম। আজ আমি আপনাকে কীভাবে সাহায্য করতে পারি?',
+    'Thank you for choosing Apollo. Your booking reference is {ref}. You will receive an SMS confirmation shortly.',
+    'अपोलो को चुनने के लिए धन्यवाद। आपका बुकिंग संदर्भ {ref} है।',
+    'Apollo बेছे नेওয়ার জন्য ধন्यবাद। আপনার বুকিং রেফারেন্স {ref}।',
+    'Priya',
+    'Priya',
+    'Priya',
+    '{"areas":["Mumbai","Bangalore","Delhi"]}',
+    '{"start":"8:00 AM","end":"8:00 PM"}'
+);
+
+SEED DATA - TENANT #2 (Suraksha Diagnostics):
+INSERT INTO tenants (name, did, greeting_en, greeting_hi, greeting_bn, closing_en, closing_hi, closing_bn, voice_en, voice_hi, voice_bn, home_collection_json, hours_json)
+VALUES (
+    'Suraksha Diagnostics',
+    '1800-567-8901',
+    'Welcome to Suraksha Diagnostics. How may I assist you?',
+    'सुरक्षा डायग्नोस्टिक्स में आपका स्वागत है। मैं आपकी कैसे सहायता कर सकता हूँ?',
+    'Suraksha ডায়াগনস्টিক्সে স्वाগतम। আমি আপনাকে কীভাবে সাহায्য করতে পারি?',
+    'Thank you for choosing Suraksha. Your booking reference is {ref}.',
+    'सुरक्षा को चुनने के लिए धन्यवाद। आपका बुकिंग संदर्भ {ref} है।',
+    'Suraksha বেছे নেওয়ার জন্য ধন्যবাद। আপনার বুকिंग রেফারেন्स {ref}।',
+    'Veer',
+    'Veer',
+    'Neel',
+    '{"areas":["Pune","Hyderabad"]}',
+    '{"start":"7:00 AM","end":"9:00 PM"}'
+);
+
+================================================================================
+TABLE 2: TESTS
+================================================================================
+
+Purpose: Store individual blood tests with multilingual names and pricing
+Used in: Test search, booking items, package composition
+
+CREATE TABLE tests (
+    id INTEGER PRIMARY KEY AUTO_INCREMENT,
+    tenant_id INTEGER NOT NULL,
+    code VARCHAR(50) NOT NULL,
+    name_en VARCHAR(255) NOT NULL,
+    name_hi VARCHAR(255) NOT NULL,
+    name_bn VARCHAR(255) NOT NULL,
+    price NUMERIC(10,2) NOT NULL,
+    sample_type VARCHAR(100) NOT NULL,
+    fasting_hours INTEGER DEFAULT 0,
+    prep_en TEXT,
+    prep_hi TEXT,
+    prep_bn TEXT,
+    tat_hours INTEGER DEFAULT 24,
+    home_ok BOOLEAN DEFAULT TRUE,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (tenant_id) REFERENCES tenants(id),
+    INDEX idx_tenant_code (tenant_id, code)
+);
+
+SEED DATA - TESTS (Apollo, tenant_id=1):
+
+TEST #1 - Complete Blood Count:
+INSERT INTO tests (tenant_id, code, name_en, name_hi, name_bn, price, sample_type, fasting_hours, prep_en, prep_hi, prep_bn, tat_hours, home_ok)
+VALUES (1, 'CBC', 'Complete Blood Count', 'पूर्ण रक्त गणना', 'সম্পূর্ণ রক্ত গণনা', 350.00, 'Blood', 0, 'No special preparation needed', 'कोई विशेष तैयारी की आवश्यकता नहीं', 'কোনো বিশেষ প্রস্তুতির প্রয়োজন নেই', 24, TRUE);
+
+TEST #2 - Thyroid Stimulating Hormone:
+INSERT INTO tests (tenant_id, code, name_en, name_hi, name_bn, price, sample_type, fasting_hours, prep_en, prep_hi, prep_bn, tat_hours, home_ok)
+VALUES (1, 'TSH', 'Thyroid Stimulating Hormone', 'थायराइड उत्तेजक हार्मोन', 'থাইরয়েড স্টিমুলেটিং হরমোন', 400.00, 'Blood', 0, 'Early morning blood collection recommended', 'सुबह जल्दी रक्त संग्रह की सिफारिश की जाती है', 'সকালে তাড়াতাড়ি রক্ত সংগ্রহ সুপারিশ করা হয়', 24, TRUE);
+
+TEST #3 - Blood Sugar:
+INSERT INTO tests (tenant_id, code, name_en, name_hi, name_bn, price, sample_type, fasting_hours, prep_en, prep_hi, prep_bn, tat_hours, home_ok)
+VALUES (1, 'BS', 'Blood Sugar', 'रक्त शर्करा', 'রক্ত শর্করা', 150.00, 'Blood', 8, '8-10 hours fasting required', '8-10 घंटे का उपवास आवश्यक है', '8-10 ঘন্টা উপবাস প্রয়োজন', 12, TRUE);
+
+TEST #4 - Hemoglobin A1c (Diabetes):
+INSERT INTO tests (tenant_id, code, name_en, name_hi, name_bn, price, sample_type, fasting_hours, prep_en, prep_hi, prep_bn, tat_hours, home_ok)
+VALUES (1, 'HBA1C', 'Hemoglobin A1c', 'हीमोग्लोबिन A1c', 'হিমোগ্লোবিন A1c', 300.00, 'Blood', 0, 'No fasting required', 'उपवास की आवश्यकता नहीं', 'উপবাসের প্রয়োজন নেই', 24, TRUE);
+
+TEST #5 - Lipid Profile:
+INSERT INTO tests (tenant_id, code, name_en, name_hi, name_bn, price, sample_type, fasting_hours, prep_en, prep_hi, prep_bn, tat_hours, home_ok)
+VALUES (1, 'LIPID', 'Lipid Profile', 'लिपिड प्रोफाइल', 'লিপিড প্রোফাইল', 400.00, 'Blood', 10, '10 hours fasting required', '10 घंटे का उपवास आवश्यक है', '10 ঘন্টা উপবাস প্রয়োজন', 24, TRUE);
+
+TEST #6 - Kidney Function Test:
+INSERT INTO tests (tenant_id, code, name_en, name_hi, name_bn, price, sample_type, fasting_hours, prep_en, prep_hi, prep_bn, tat_hours, home_ok)
+VALUES (1, 'KFT', 'Kidney Function Test', 'गुर्दे की कार्यक्षमता परीक्षण', 'কিডনি ফাংশন টেস্ট', 350.00, 'Blood', 0, 'No fasting required', 'उपवास की आवश्यकता नहीं', 'উপবাসের প্রয়োজন নেই', 24, TRUE);
+
+TEST #7 - Liver Function Test:
+INSERT INTO tests (tenant_id, code, name_en, name_hi, name_bn, price, sample_type, fasting_hours, prep_en, prep_hi, prep_bn, tat_hours, home_ok)
+VALUES (1, 'LFT', 'Liver Function Test', 'लिवर फंक्शन टेस्ट', 'লিভার ফাংশন টেস্ট', 350.00, 'Blood', 0, 'No fasting required', 'उपवास की आवश्यकता नहीं', 'উপবাসের প্রয়োজन নেই', 24, TRUE);
+
+================================================================================
+TABLE 3: TEST_ALIASES
+================================================================================
+
+Purpose: Store alternative names for tests (for semantic search/NLP)
+Used in: Test search, intent recognition, voice query matching
+
+CREATE TABLE test_aliases (
+    id INTEGER PRIMARY KEY AUTO_INCREMENT,
+    test_id INTEGER NOT NULL,
+    alias VARCHAR(255) NOT NULL,
+    lang ENUM('en', 'hi', 'bn') NOT NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (test_id) REFERENCES tests(id),
+    INDEX idx_alias (alias, lang)
+);
+
+SEED DATA - TEST_ALIASES (For blood sugar test, test_id=3):
+INSERT INTO test_aliases (test_id, alias, lang) VALUES (3, 'blood sugar', 'en');
+INSERT INTO test_aliases (test_id, alias, lang) VALUES (3, 'BS', 'en');
+INSERT INTO test_aliases (test_id, alias, lang) VALUES (3, 'glucose', 'en');
+INSERT INTO test_aliases (test_id, alias, lang) VALUES (3, 'blood glucose', 'en');
+INSERT INTO test_aliases (test_id, alias, lang) VALUES (3, 'शर्करा', 'hi');
+INSERT INTO test_aliases (test_id, alias, lang) VALUES (3, 'रक्त शर्करा', 'hi');
+INSERT INTO test_aliases (test_id, alias, lang) VALUES (3, 'diabetes check', 'en');
+INSERT INTO test_aliases (test_id, alias, lang) VALUES (3, 'রক্ত শর্করা', 'bn');
+INSERT INTO test_aliases (test_id, alias, lang) VALUES (3, 'sugar ki janch', 'hi');
+
+SEED DATA - TEST_ALIASES (For thyroid test, test_id=2):
+INSERT INTO test_aliases (test_id, alias, lang) VALUES (2, 'TSH', 'en');
+INSERT INTO test_aliases (test_id, alias, lang) VALUES (2, 'thyroid', 'en');
+INSERT INTO test_aliases (test_id, alias, lang) VALUES (2, 'thyroid test', 'en');
+INSERT INTO test_aliases (test_id, alias, lang) VALUES (2, 'थायराइड', 'hi');
+INSERT INTO test_aliases (test_id, alias, lang) VALUES (2, 'थायराइड टेस्ट', 'hi');
+INSERT INTO test_aliases (test_id, alias, lang) VALUES (2, 'থাইরয়েড', 'bn');
+
+================================================================================
+TABLE 4: PACKAGES
+================================================================================
+
+Purpose: Store pre-defined health check packages (bundles of tests)
+Used in: Package search, booking, pricing
+
+CREATE TABLE packages (
+    id INTEGER PRIMARY KEY AUTO_INCREMENT,
+    tenant_id INTEGER NOT NULL,
+    code VARCHAR(50) NOT NULL,
+    name VARCHAR(255) NOT NULL,
+    price NUMERIC(10,2) NOT NULL,
+    recommended_en TEXT NOT NULL,
+    recommended_hi TEXT NOT NULL,
+    recommended_bn TEXT NOT NULL,
+    min_age INTEGER DEFAULT 0,
+    max_age INTEGER DEFAULT 150,
+    desc_en TEXT,
+    desc_hi TEXT,
+    desc_bn TEXT,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (tenant_id) REFERENCES tenants(id),
+    INDEX idx_tenant_code (tenant_id, code)
+);
+
+SEED DATA - PACKAGES (Apollo, tenant_id=1):
+
+PACKAGE #1 - ProHealth Super:
+INSERT INTO packages (tenant_id, code, name, price, recommended_en, recommended_hi, recommended_bn, min_age, max_age, desc_en, desc_hi, desc_bn)
+VALUES (1, 'SUPER', 'Apollo ProHealth Super', 7400.00,
+    'Routine health screening', 'नियमित स्वास्थ्य जांच', 'নিয়মিত স্বাস্থ্য পরীক्षা',
+    0, 150,
+    'CBC, blood sugar, HbA1c, kidney and liver tests, lipid profile, ECG',
+    'सीबीसी, रक्त शर्करा, एचबीए1सी, गुर्दे और यकृत परीक्षण, लिपिड प्रोफाइल',
+    'CBC, রক্ত শর্করা, HbA1c, কিডনি এবং লিভার পরীক्ষা, লिपिड প्রোফাইल'
+);
+
+PACKAGE #2 - ProHealth Executive:
+INSERT INTO packages (tenant_id, code, name, price, recommended_en, recommended_hi, recommended_bn, min_age, max_age, desc_en, desc_hi, desc_bn)
+VALUES (1, 'EXEC', 'Apollo ProHealth Executive', 9200.00,
+    'General wellness', 'सामान्य स्वास्थ्य', 'সাধারণ সুস্থতা',
+    0, 150,
+    'Lipid profile, liver and thyroid tests, TMT, ECG, ultrasound',
+    'लिपिड प्रोफाइल, यकृत और थायराइड परीक्षण, टीएमटी, ईसीजी',
+    'লिपिड প्রোফাইল, লিভার এবং থाইরয়েড পরীক्षা, TMT, ECG'
+);
+
+PACKAGE #3 - Heart Program:
+INSERT INTO packages (tenant_id, code, name, price, recommended_en, recommended_hi, recommended_bn, min_age, max_age, desc_en, desc_hi, desc_bn)
+VALUES (1, 'HEART', 'Apollo ProHealth Heart Program', 7900.00,
+    'Above 30 years, or symptoms', '30 साल से ऊपर', '30 বছরের বেশি',
+    30, 150,
+    'Complete haemogram, HbA1c, blood sugar, lipid profile, kidney tests, ECG, echocardiogram, TMT',
+    'पूर्ण हीमोग्राम, एचबीए1सी, रक्त शर्करा, लिपिड प्रोफाइल, गुर्दे की जांच',
+    'সম্পূর्ণ हिমোग्लोबिन, HbA1c, রক্ত শর्করা, लिपिड प्रোফाइল, কिডনি পরीক्षा'
+);
+
+PACKAGE #4 - Regal (Comprehensive):
+INSERT INTO packages (tenant_id, code, name, price, recommended_en, recommended_hi, recommended_bn, min_age, max_age, desc_en, desc_hi, desc_bn)
+VALUES (1, 'REGAL', 'Apollo ProHealth Regal', 15000.00,
+    'Comprehensive health checkup', 'व्यापक स्वास्थ्य जांच', 'ব্যাপক স্বাস্थ্य পরীक्षा',
+    0, 150,
+    'Comprehensive diagnostics plus eye, ENT, dental consults and cardiac stress echo',
+    'व्यापक निदान प्लस नेत्र, ईएनटी, दंत परामर्श और कार्डिएक तनाव प्रतिध्वनि',
+    'ব্যাপক ডায়াগनস্টিক্स প्লাস চোখ, ইএনটি, দंत পরामর্শ এবং কার्डिয়াक स्ट्रेस ইকো'
+);
+
+PACKAGE #5 - Child Health Check:
+INSERT INTO packages (tenant_id, code, name, price, recommended_en, recommended_hi, recommended_bn, min_age, max_age, desc_en, desc_hi, desc_bn)
+VALUES (1, 'CHILD', 'Apollo Child Health Check', 2800.00,
+    'Age 4 to 16', '4 से 16 साल की उम्र', '4 থেকে 16 বছর বয়স',
+    4, 16,
+    'Comprehensive child health checkup including growth assessment and developmental screening',
+    'व्यापक बाल स्वास्थ्य जांच विकास आकलन सहित',
+    'ব्যাপক শিশু স্বাস्थ्য পরীক्षা বৃদ্धি মূল্যায়ন সহ'
+);
+
+================================================================================
+TABLE 5: PACKAGE_ITEMS
+================================================================================
+
+Purpose: Store which tests are included in each package
+Used in: Package details, booking items, pricing breakdown
+
+CREATE TABLE package_items (
+    id INTEGER PRIMARY KEY AUTO_INCREMENT,
+    package_id INTEGER NOT NULL,
+    item_name_en VARCHAR(255) NOT NULL,
+    item_name_hi VARCHAR(255) NOT NULL,
+    item_name_bn VARCHAR(255) NOT NULL,
+    test_id INTEGER,
+    item_type ENUM('blood', 'imaging', 'consult') NOT NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (package_id) REFERENCES packages(id),
+    FOREIGN KEY (test_id) REFERENCES tests(id),
+    INDEX idx_package_id (package_id)
+);
+
+SEED DATA - PACKAGE_ITEMS (ProHealth Super, package_id=1):
+INSERT INTO package_items (package_id, item_name_en, item_name_hi, item_name_bn, test_id, item_type)
+VALUES (1, 'CBC', 'सीबीसी', 'CBC', 1, 'blood');
+INSERT INTO package_items (package_id, item_name_en, item_name_hi, item_name_bn, test_id, item_type)
+VALUES (1, 'Blood Sugar', 'रक्त शर्करा', 'রক्ত শর्करा', 3, 'blood');
+INSERT INTO package_items (package_id, item_name_en, item_name_hi, item_name_bn, test_id, item_type)
+VALUES (1, 'HbA1c', 'एचबीए1सी', 'HbA1c', 4, 'blood');
+INSERT INTO package_items (package_id, item_name_en, item_name_hi, item_name_bn, test_id, item_type)
+VALUES (1, 'Kidney Function', 'गुर्दे की कार्यक्षमता', 'কিডनি ফাংশন', 6, 'blood');
+INSERT INTO package_items (package_id, item_name_en, item_name_hi, item_name_bn, test_id, item_type)
+VALUES (1, 'Liver Function', 'लिवर फंक्शन', 'লিভার ফাংশন', 7, 'blood');
+INSERT INTO package_items (package_id, item_name_en, item_name_hi, item_name_bn, test_id, item_type)
+VALUES (1, 'Lipid Profile', 'लिपिड प्रोफाइल', 'লিপिড প्রোফাইল', 5, 'blood');
+
+SEED DATA - PACKAGE_ITEMS (ProHealth Executive, package_id=2):
+INSERT INTO package_items (package_id, item_name_en, item_name_hi, item_name_bn, test_id, item_type)
+VALUES (2, 'Lipid Profile', 'लिपिड प्रोफाइल', 'লिপिड প্রোফাইল', 5, 'blood');
+INSERT INTO package_items (package_id, item_name_en, item_name_hi, item_name_bn, test_id, item_type)
+VALUES (2, 'Liver Function', 'लिवर फंक्शन', 'লিভার ফাংশন', 7, 'blood');
+INSERT INTO package_items (package_id, item_name_en, item_name_hi, item_name_bn, test_id, item_type)
+VALUES (2, 'Thyroid Profile', 'थायराइड प्रोफाइल', 'থाইরয়েড প्রোফাইल', 2, 'blood');
+
+================================================================================
+TABLE 6: SLOTS
+================================================================================
+
+Purpose: Store available booking slots for each day and time
+Used in: Availability checking, slot booking, real-time management
+
+CREATE TABLE slots (
+    id INTEGER PRIMARY KEY AUTO_INCREMENT,
+    tenant_id INTEGER NOT NULL,
+    date DATE NOT NULL,
+    start TIME NOT NULL,
+    end TIME NOT NULL,
+    mode ENUM('center', 'home') NOT NULL,
+    capacity INTEGER NOT NULL,
+    booked INTEGER DEFAULT 0,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (tenant_id) REFERENCES tenants(id),
+    INDEX idx_tenant_date (tenant_id, date),
+    INDEX idx_slot_availability (tenant_id, date, booked, capacity)
+);
+
+SEED DATA - SLOTS (Apollo, tenant_id=1):
+
+SLOTS for 2024-12-08:
+INSERT INTO slots (tenant_id, date, start, end, mode, capacity, booked)
+VALUES (1, '2024-12-08', '09:00:00', '10:00:00', 'center', 5, 3);
+INSERT INTO slots (tenant_id, date, start, end, mode, capacity, booked)
+VALUES (1, '2024-12-08', '10:00:00', '11:00:00', 'center', 5, 2);
+INSERT INTO slots (tenant_id, date, start, end, mode, capacity, booked)
+VALUES (1, '2024-12-08', '14:00:00', '15:00:00', 'center', 5, 1);
+INSERT INTO slots (tenant_id, date, start, end, mode, capacity, booked)
+VALUES (1, '2024-12-08', '15:00:00', '16:00:00', 'center', 5, 2);
+INSERT INTO slots (tenant_id, date, start, end, mode, capacity, booked)
+VALUES (1, '2024-12-08', '18:00:00', '19:00:00', 'home', 3, 2);
+
+SLOTS for 2024-12-09:
+INSERT INTO slots (tenant_id, date, start, end, mode, capacity, booked)
+VALUES (1, '2024-12-09', '09:00:00', '10:00:00', 'center', 7, 0);
+INSERT INTO slots (tenant_id, date, start, end, mode, capacity, booked)
+VALUES (1, '2024-12-09', '14:00:00', '15:00:00', 'center', 5, 0);
+INSERT INTO slots (tenant_id, date, start, end, mode, capacity, booked)
+VALUES (1, '2024-12-09', '18:00:00', '19:00:00', 'home', 3, 1);
+
+================================================================================
+TABLE 7: PATIENTS
+================================================================================
+
+Purpose: Store patient demographics and medical history
+Used in: Patient lookup, booking creation, medical records
+
+CREATE TABLE patients (
+    id INTEGER PRIMARY KEY AUTO_INCREMENT,
+    tenant_id INTEGER NOT NULL,
+    uhid VARCHAR(50) NOT NULL,
+    name VARCHAR(255) NOT NULL,
+    mobile_e164 VARCHAR(20) NOT NULL,
+    age INTEGER NOT NULL,
+    gender ENUM('M', 'F', 'O') NOT NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (tenant_id) REFERENCES tenants(id),
+    INDEX idx_mobile (mobile_e164)
+);
+
+SEED DATA - PATIENTS (Apollo, tenant_id=1):
+
+PATIENT #1:
+INSERT INTO patients (tenant_id, uhid, name, mobile_e164, age, gender)
+VALUES (1, 'APL001', 'Rajesh Kumar', '+919876543210', 45, 'M');
+
+PATIENT #2:
+INSERT INTO patients (tenant_id, uhid, name, mobile_e164, age, gender)
+VALUES (1, 'APL002', 'Priya Singh', '+919876543211', 35, 'F');
+
+PATIENT #3:
+INSERT INTO patients (tenant_id, uhid, name, mobile_e164, age, gender)
+VALUES (1, 'APL003', 'Amit Patel', '+919876543212', 52, 'M');
+
+PATIENT #4:
+INSERT INTO patients (tenant_id, uhid, name, mobile_e164, age, gender)
+VALUES (1, 'APL004', 'Sneha Sharma', '+919876543213', 28, 'F');
+
+PATIENT #5:
+INSERT INTO patients (tenant_id, uhid, name, mobile_e164, age, gender)
+VALUES (1, 'APL005', 'Vikas Gupta', '+919876543214', 60, 'M');
+
+================================================================================
+TABLE 8: BOOKINGS (Schema Only)
+================================================================================
+
+Purpose: Store booking records with status and pricing
+Used in: Booking creation, tracking, confirmation
+Note: Seed data auto-created during booking flow
+
+CREATE TABLE bookings (
+    id INTEGER PRIMARY KEY AUTO_INCREMENT,
+    booking_ref VARCHAR(50) NOT NULL UNIQUE,
+    tenant_id INTEGER NOT NULL,
+    patient_id INTEGER,
+    mode ENUM('center', 'home') NOT NULL,
+    address VARCHAR(500),
+    pin VARCHAR(10),
+    slot_id INTEGER NOT NULL,
+    status ENUM('pending', 'confirmed', 'completed', 'cancelled') DEFAULT 'pending',
+    total NUMERIC(10,2) NOT NULL,
+    call_id VARCHAR(50) NOT NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (tenant_id) REFERENCES tenants(id),
+    FOREIGN KEY (patient_id) REFERENCES patients(id),
+    FOREIGN KEY (slot_id) REFERENCES slots(id),
+    INDEX idx_call_id (call_id),
+    INDEX idx_tenant_status (tenant_id, status)
+);
+
+================================================================================
+TABLE 9: BOOKING_ITEMS (Schema Only)
+================================================================================
+
+Purpose: Store individual items within each booking (tests in package)
+Used in: Invoice generation, test tracking, pricing breakdown
+Note: Seed data auto-created during booking flow
+
+CREATE TABLE booking_items (
+    id INTEGER PRIMARY KEY AUTO_INCREMENT,
+    booking_id INTEGER NOT NULL,
+    test_id INTEGER,
+    package_id INTEGER,
+    price NUMERIC(10,2) NOT NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (booking_id) REFERENCES bookings(id),
+    FOREIGN KEY (test_id) REFERENCES tests(id),
+    FOREIGN KEY (package_id) REFERENCES packages(id),
+    INDEX idx_booking_id (booking_id)
+);
+
+================================================================================
+TABLE 10: CALL_LOGS (Schema Only)
+================================================================================
+
+Purpose: Store complete call records with metadata
+Used in: Call tracking, analytics, conversation history
+
+CREATE TABLE call_logs (
+    id INTEGER PRIMARY KEY AUTO_INCREMENT,
+    call_id VARCHAR(50) NOT NULL UNIQUE,
+    tenant_id INTEGER NOT NULL,
+    caller_number VARCHAR(20) NOT NULL,
+    call_start DATETIME NOT NULL,
+    call_end DATETIME,
+    duration_seconds INTEGER,
+    intent_detected VARCHAR(100),
+    language_locked ENUM('en', 'hi', 'bn'),
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (tenant_id) REFERENCES tenants(id),
+    INDEX idx_call_id (call_id),
+    INDEX idx_created_at (created_at)
+);
+
+================================================================================
+TABLE 11: CALL_TURNS (Schema Only)
+================================================================================
+
+Purpose: Store conversation turns between agent and caller
+Used in: Conversation replay, training, quality monitoring
+
+CREATE TABLE call_turns (
+    id INTEGER PRIMARY KEY AUTO_INCREMENT,
+    call_id VARCHAR(50) NOT NULL,
+    turn_number INTEGER NOT NULL,
+    caller_text TEXT,
+    caller_intent VARCHAR(100),
+    agent_text TEXT,
+    agent_action VARCHAR(100),
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (call_id) REFERENCES call_logs(call_id),
+    INDEX idx_call_id (call_id)
+);
+
+================================================================================
+TABLE 12: LEADS (Schema Only)
+================================================================================
+
+Purpose: Store incomplete bookings and customer inquiries
+Used in: Follow-up campaigns, lead conversion tracking
+
+CREATE TABLE leads (
+    id INTEGER PRIMARY KEY AUTO_INCREMENT,
+    call_id VARCHAR(50),
+    tenant_id INTEGER NOT NULL,
+    mobile VARCHAR(20) NOT NULL,
+    name VARCHAR(255),
+    interested_test VARCHAR(255),
+    interested_package VARCHAR(255),
+    escalation_reason VARCHAR(255),
+    status ENUM('new', 'contacted', 'converted', 'lost') DEFAULT 'new',
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (tenant_id) REFERENCES tenants(id),
+    INDEX idx_mobile (mobile),
+    INDEX idx_status (status)
+);
+
+================================================================================
+TABLE 13: ESCALATIONS (Schema Only)
+================================================================================
+
+Purpose: Store escalation records for emergency/special handling
+Used in: Escalation tracking, supervisor monitoring
+
+CREATE TABLE escalations (
+    id INTEGER PRIMARY KEY AUTO_INCREMENT,
+    call_id VARCHAR(50) NOT NULL,
+    tenant_id INTEGER NOT NULL,
+    reason VARCHAR(255) NOT NULL,
+    escalated_to VARCHAR(100),
+    escalation_time DATETIME DEFAULT CURRENT_TIMESTAMP,
+    resolved BOOLEAN DEFAULT FALSE,
+    FOREIGN KEY (tenant_id) REFERENCES tenants(id),
+    INDEX idx_call_id (call_id)
+);
+
+================================================================================
+TABLE 14: CONVERSATION_HISTORY (Schema Only)
+================================================================================
+
+Purpose: Store complete NLP analysis and conversation metadata
+Used in: Analytics, intent tracking, ML model training
+
+CREATE TABLE conversation_history (
+    id INTEGER PRIMARY KEY AUTO_INCREMENT,
+    call_id VARCHAR(50) NOT NULL UNIQUE,
+    tenant_id INTEGER NOT NULL,
+    detected_intent VARCHAR(100),
+    detected_language VARCHAR(10),
+    sentiment VARCHAR(50),
+    extracted_slots JSON,
+    test_query TEXT,
+    package_query TEXT,
+    test_results JSON,
+    package_results JSON,
+    booking_attempted BOOLEAN DEFAULT FALSE,
+    booking_successful BOOLEAN DEFAULT FALSE,
+    booking_ref VARCHAR(50),
+    patient_matched BOOLEAN DEFAULT FALSE,
+    patient_id INTEGER,
+    transfer_requested BOOLEAN DEFAULT FALSE,
+    transfer_reason VARCHAR(255),
+    transfer_timestamp DATETIME,
+    transfer_destination VARCHAR(100),
+    conversation_quality_score FLOAT,
+    duration_seconds INTEGER,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (tenant_id) REFERENCES tenants(id),
+    FOREIGN KEY (patient_id) REFERENCES patients(id),
+    INDEX idx_detected_intent (detected_intent),
+    INDEX idx_call_id (call_id),
+    INDEX idx_created_at (created_at)
+);
+
+================================================================================
+TABLE 15: TEST_RELATIONS (Schema Only)
+================================================================================
+
+Purpose: Store which tests are commonly ordered together (for recommendations)
+Used in: Package suggestions, related test recommendations
+
+CREATE TABLE test_relations (
+    id INTEGER PRIMARY KEY AUTO_INCREMENT,
+    test_id INTEGER NOT NULL,
+    related_test_id INTEGER NOT NULL,
+    relation_type VARCHAR(50) NOT NULL,
+    sort INTEGER DEFAULT 0,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (test_id) REFERENCES tests(id),
+    FOREIGN KEY (related_test_id) REFERENCES tests(id)
+);
+
+================================================================================
+DATABASE SCHEMA SUMMARY
+================================================================================
+
+REQUIRED TABLES WITH SEED DATA (7 tables):
+  1. tenants - 2 records (Apollo, Suraksha)
+  2. tests - 7 records (CBC, TSH, BS, HBA1C, LIPID, KFT, LFT)
+  3. test_aliases - 15 records (search aliases for tests)
+  4. packages - 5 records (SUPER, EXEC, HEART, REGAL, CHILD)
+  5. package_items - 9 records (tests in packages)
+  6. slots - 8 records (appointment slots for 2 days)
+  7. patients - 5 records (demo patients with UHID and mobile)
+
+SCHEMA ONLY - NO SEED DATA (8 tables):
+  8. bookings - Created during booking flow
+  9. booking_items - Created during booking flow
+  10. call_logs - Created when call arrives
+  11. call_turns - Created for each conversation turn
+  12. leads - Created when patient doesn't complete booking
+  13. escalations - Created when emergency escalation needed
+  14. conversation_history - Created at call end with NLP analysis
+  15. test_relations - Helper table for recommendations
+
+TOTAL SIZE: ~400 lines of CREATE TABLE + INSERT statements
+EXECUTION TIME: < 1 second to load all tables
+
+USAGE:
+1. Run all CREATE TABLE statements to build schema
+2. Load seed data for required tables (tenants, tests, packages, slots, patients)
+3. Tables 8-15 populate automatically during call operations
+
+RELATIONSHIPS:
+  tests → test_aliases (1:N)
+  packages → package_items (1:N)
+  package_items → tests (N:1)
+  tests → test_relations (self-referencing)
+  bookings → patients (N:1)
+  bookings → slots (N:1)
+  booking_items → bookings (N:1)
+  call_logs → call_turns (1:N)
+  call_logs → escalations (1:1)
+  conversation_history → call_logs (1:1)
+
+INDEXES:
+  - idx_tenant_code: Fast test/package lookup by code
+  - idx_alias: Fast test search by alias
+  - idx_mobile: Patient lookup by E.164 mobile
+  - idx_tenant_date: Slot availability query
+  - idx_call_id: Call transaction lookup
+  - idx_detected_intent: Intent analytics
+  - idx_created_at: Timestamp-based queries
+
+================================================================================

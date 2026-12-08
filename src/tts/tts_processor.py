@@ -1,0 +1,357 @@
+"""
+TTS Processor
+Handles text-to-speech processing with different provider backends
+"""
+
+import logging
+import aiohttp
+from typing import Optional, List
+from dataclasses import dataclass
+from datetime import datetime
+import base64
+
+from .tts_config import TTSConfig, TTSProvider
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class TTSAudio:
+    """TTS audio result"""
+    
+    audio_data: bytes
+    text: str
+    voice: str
+    language: str
+    provider: str
+    sample_rate: int = 16000
+    channels: int = 1
+    bit_depth: int = 16
+    duration_ms: float = 0.0
+    processing_time_ms: float = 0.0
+    timestamp: datetime = None
+    
+    def __post_init__(self):
+        if self.timestamp is None:
+            self.timestamp = datetime.utcnow()
+    
+    def to_dict(self) -> dict:
+        """Convert to dictionary"""
+        return {
+            'text': self.text,
+            'voice': self.voice,
+            'language': self.language,
+            'provider': self.provider,
+            'sample_rate': self.sample_rate,
+            'channels': self.channels,
+            'bit_depth': self.bit_depth,
+            'duration_ms': self.duration_ms,
+            'processing_time_ms': self.processing_time_ms,
+            'timestamp': self.timestamp.isoformat() if self.timestamp else None,
+            'audio_size_bytes': len(self.audio_data),
+        }
+
+
+class TTSProcessor:
+    """TTS processor for different providers"""
+    
+    def __init__(self, config: TTSConfig):
+        """Initialize TTS processor
+        
+        Args:
+            config: TTS configuration
+        """
+        self.config = config
+        self.session: Optional[aiohttp.ClientSession] = None
+        
+        logger.info(f"[TTSProcessor] Initialized: provider={config.provider.value}, voice={config.voice}, language={config.language}")
+    
+    async def initialize(self):
+        """Initialize async session"""
+        if self.session is None:
+            self.session = aiohttp.ClientSession()
+            logger.info("[TTSProcessor] Async session initialized")
+    
+    async def close(self):
+        """Close async session"""
+        if self.session:
+            await self.session.close()
+            self.session = None
+            logger.info("[TTSProcessor] Async session closed")
+    
+    async def synthesize(self, text: str, language: str = None, voice: str = None) -> Optional[TTSAudio]:
+        """Synthesize text to speech
+        
+        Args:
+            text: Text to synthesize
+            language: Language code (uses config default if None)
+            voice: Voice name (uses config default if None)
+        
+        Returns:
+            TTSAudio or None if error
+        """
+        try:
+            await self.initialize()
+            
+            # Use provided or config defaults
+            if language is None:
+                language = self.config.language
+            if voice is None:
+                voice = self.config.voice
+            
+            if self.config.provider == TTSProvider.SARVAM:
+                return await self._synthesize_sarvam(text, language, voice)
+            elif self.config.provider == TTSProvider.GOOGLE:
+                return await self._synthesize_google(text, language, voice)
+            elif self.config.provider == TTSProvider.AWS:
+                return await self._synthesize_aws(text, language, voice)
+            elif self.config.provider == TTSProvider.AZURE:
+                return await self._synthesize_azure(text, language, voice)
+            else:
+                logger.error(f"[TTSProcessor] Unknown provider: {self.config.provider}")
+                return None
+        
+        except Exception as e:
+            logger.error(f"[TTSProcessor] Error synthesizing: {e}", exc_info=True)
+            return None
+    
+    async def _synthesize_sarvam(self, text: str, language: str, voice: str) -> Optional[TTSAudio]:
+        """Synthesize using Sarvam API
+        
+        Args:
+            text: Text to synthesize
+            language: Language code
+            voice: Voice name
+        
+        Returns:
+            TTSAudio or None
+        """
+        import time
+        
+        try:
+            start_time = time.time()
+            
+            # Prepare request
+            url = "https://api.sarvam.ai/text-to-speech"
+            headers = {
+                "Authorization": f"Bearer {self.config.api_key}",
+                "Content-Type": "application/json",
+            }
+            
+            payload = {
+                "inputs": [
+                    {
+                        "source": {
+                            "prompt": text,
+                        }
+                    }
+                ],
+                "target_language_code": self._map_language_code(language),
+                "speaker": voice,
+                "pitch": self.config.pitch,
+                "pace": self.config.speaking_rate,
+                "loudness": self.config.volume,
+                "output_format": "wav"
+            }
+            
+            logger.debug(f"[TTSProcessor] Calling Sarvam API: text_len={len(text)}, language={language}, voice={voice}")
+            
+            # Make request
+            async with self.session.post(url, json=payload, headers=headers, timeout=aiohttp.ClientTimeout(self.config.timeout_seconds)) as response:
+                if response.status != 200:
+                    error_text = await response.text()
+                    logger.error(f"[TTSProcessor] Sarvam error: {response.status} - {error_text}")
+                    return None
+                
+                # Get audio data
+                audio_data = await response.read()
+                
+                processing_time = (time.time() - start_time) * 1000
+                
+                # Calculate duration (in bytes, 16-bit PCM at 16kHz)
+                # bytes / (sample_rate * channels * bytes_per_sample) = seconds
+                duration_ms = (len(audio_data) / (self.config.sample_rate * self.config.channels * 2)) * 1000
+                
+                result = TTSAudio(
+                    audio_data=audio_data,
+                    text=text,
+                    voice=voice,
+                    language=language,
+                    provider=TTSProvider.SARVAM.value,
+                    sample_rate=self.config.sample_rate,
+                    channels=self.config.channels,
+                    bit_depth=self.config.bit_depth,
+                    duration_ms=duration_ms,
+                    processing_time_ms=processing_time,
+                )
+                
+                logger.info(f"[TTSProcessor] Sarvam result: {len(audio_data)} bytes, duration: {duration_ms:.0f}ms, time: {processing_time:.0f}ms")
+                
+                return result
+        
+        except Exception as e:
+            logger.error(f"[TTSProcessor] Sarvam error: {e}", exc_info=True)
+            return None
+    
+    async def _synthesize_google(self, text: str, language: str, voice: str) -> Optional[TTSAudio]:
+        """Synthesize using Google Cloud TTS
+        
+        Args:
+            text: Text to synthesize
+            language: Language code
+            voice: Voice name
+        
+        Returns:
+            TTSAudio or None
+        """
+        logger.info("[TTSProcessor] Google TTS not yet implemented")
+        return None
+    
+    async def _synthesize_aws(self, text: str, language: str, voice: str) -> Optional[TTSAudio]:
+        """Synthesize using AWS Polly
+        
+        Args:
+            text: Text to synthesize
+            language: Language code
+            voice: Voice name
+        
+        Returns:
+            TTSAudio or None
+        """
+        logger.info("[TTSProcessor] AWS TTS not yet implemented")
+        return None
+    
+    async def _synthesize_azure(self, text: str, language: str, voice: str) -> Optional[TTSAudio]:
+        """Synthesize using Azure Speech Services
+        
+        Args:
+            text: Text to synthesize
+            language: Language code
+            voice: Voice name
+        
+        Returns:
+            TTSAudio or None
+        """
+        logger.info("[TTSProcessor] Azure TTS not yet implemented")
+        return None
+    
+    @staticmethod
+    def _map_language_code(language: str) -> str:
+        """Map language code to provider-specific format
+        
+        Args:
+            language: Language code
+        
+        Returns:
+            Mapped language code
+        """
+        # Sarvam language codes
+        language_map = {
+            'en': 'en-IN',       # English (India)
+            'hi': 'hi-IN',       # Hindi
+            'bn': 'bn-IN',       # Bengali
+            'ta': 'ta-IN',       # Tamil
+            'te': 'te-IN',       # Telugu
+            'ml': 'ml-IN',       # Malayalam
+            'kn': 'kn-IN',       # Kannada
+            'mr': 'mr-IN',       # Marathi
+            'gu': 'gu-IN',       # Gujarati
+        }
+        
+        return language_map.get(language.lower(), 'en-IN')
+
+
+class TTSBatchProcessor:
+    """Batch TTS processor for processing multiple texts"""
+    
+    def __init__(self, config: TTSConfig, max_concurrent: int = 3):
+        """Initialize batch processor
+        
+        Args:
+            config: TTS configuration
+            max_concurrent: Maximum concurrent processing
+        """
+        self.config = config
+        self.max_concurrent = max_concurrent
+        self.processor = TTSProcessor(config)
+        
+        logger.info(f"[TTSBatchProcessor] Initialized: max_concurrent={max_concurrent}")
+    
+    async def initialize(self):
+        """Initialize processor"""
+        await self.processor.initialize()
+    
+    async def close(self):
+        """Close processor"""
+        await self.processor.close()
+    
+    async def synthesize_batch(self, texts: List[str], language: str = None, voice: str = None) -> List[Optional[TTSAudio]]:
+        """Synthesize multiple texts
+        
+        Args:
+            texts: List of texts to synthesize
+            language: Language code (uses config default if None)
+            voice: Voice name (uses config default if None)
+        
+        Returns:
+            List of TTSAudio objects
+        """
+        import asyncio
+        
+        try:
+            # Create tasks
+            tasks = [self.processor.synthesize(text, language, voice) for text in texts]
+            
+            # Process with concurrency limit
+            results = []
+            for i in range(0, len(tasks), self.max_concurrent):
+                batch = tasks[i:i+self.max_concurrent]
+                batch_results = await asyncio.gather(*batch)
+                results.extend(batch_results)
+            
+            logger.info(f"[TTSBatchProcessor] Processed {len(results)} texts")
+            
+            return results
+        
+        except Exception as e:
+            logger.error(f"[TTSBatchProcessor] Error processing batch: {e}", exc_info=True)
+            return []
+
+
+# Global instance
+_tts_processor: Optional[TTSProcessor] = None
+
+
+def get_tts_processor(config: Optional[TTSConfig] = None) -> TTSProcessor:
+    """Get global TTS processor instance
+    
+    Args:
+        config: Optional TTS configuration
+    
+    Returns:
+        TTSProcessor instance
+    """
+    global _tts_processor
+    
+    if _tts_processor is None:
+        if config is None:
+            from .tts_config import get_default_tts_config
+            config = get_default_tts_config()
+        
+        _tts_processor = TTSProcessor(config)
+    
+    return _tts_processor
+
+
+def init_tts_processor(config: TTSConfig) -> TTSProcessor:
+    """Initialize global TTS processor
+    
+    Args:
+        config: TTS configuration
+    
+    Returns:
+        TTSProcessor instance
+    """
+    global _tts_processor
+    _tts_processor = TTSProcessor(config)
+    return _tts_processor
