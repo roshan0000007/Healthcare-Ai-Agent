@@ -116,6 +116,9 @@ async def handle_stasis_start(event: Dict[str, Any]) -> bool:
 
         log.info(f"[ARI] ✅ Call started: {call_id} from {caller_number} to {dnid}")
         log.info(f"[ARI] 📱 Caller Number for Storage: {caller_number}")
+        
+        # Asterisk-level logging for call initiation
+        log.info(f"[ASTERISK-CALL] CALL_INITIATED: ANI={caller_number} DNID={dnid} CHANNEL={call_id}")
 
         # ========== LIFECYCLE LOG: Call Start ==========
         try:
@@ -324,6 +327,9 @@ async def handle_stasis_end(event: Dict[str, Any]) -> bool:
             return False
 
         log.info(f"[ARI] Call ended: {call_id}")
+        
+        # Asterisk-level logging for call termination
+        log.info(f"[ASTERISK-CALL] CALL_TERMINATED: CHANNEL={call_id}")
 
         # ========== LIFECYCLE LOG: Call End ==========
         try:
