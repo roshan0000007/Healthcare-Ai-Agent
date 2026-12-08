@@ -243,6 +243,35 @@ for service, status in checks.items():
     logger.info(f"    {icon} {service}: {'OK' if status else 'ISSUES'}")
 
 # ============================================================
+# STEP 5B: INITIALIZE REDIS (Async) - BEFORE ARI THREAD
+# ============================================================
+logger.info("\n📦 Initializing Redis Async Client...")
+
+try:
+    import asyncio
+    from src.redis import init_redis
+    
+    # Initialize Redis in the main event loop
+    async def init_redis_sync():
+        """Initialize Redis synchronously"""
+        return await init_redis()
+    
+    # Create a temporary event loop to init Redis
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+    redis_initialized = loop.run_until_complete(init_redis_sync())
+    loop.close()
+    
+    if redis_initialized:
+        logger.info("✅ Redis async client initialized")
+    else:
+        logger.warning("⚠️  Redis initialization returned False, but continuing...")
+    
+except Exception as e:
+    logger.error(f"❌ Redis initialization failed: {e}")
+    logger.warning("   ARI calls will fail without Redis for session management")
+
+# ============================================================
 # STEP 6: INITIALIZE ASTERISK ARI WEBSOCKET (Persistent Background Thread)
 # ============================================================
 logger.info("\n" + "=" * 80)
@@ -278,6 +307,12 @@ try:
             # Create new asyncio event loop for this thread
             ari_loop = asyncio.new_event_loop()
             asyncio.set_event_loop(ari_loop)
+            
+            logger.info("[ARI-THREAD] 📦 Initializing Redis in ARI thread...")
+            from src.redis import init_redis
+            redis_ok = ari_loop.run_until_complete(init_redis())
+            if not redis_ok:
+                logger.warning("[ARI-THREAD] ⚠️  Redis not initialized, session management may fail")
             
             logger.info("[ARI-THREAD] 🔄 Initializing ARI HTTP session...")
             ari_loop.run_until_complete(init_ari_session())
