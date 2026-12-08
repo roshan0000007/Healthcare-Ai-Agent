@@ -189,31 +189,25 @@ class CallHandler:
             # INTEGRATION: Initialize ConversationManager
             # ============================================================
             try:
-                log.info(f"[CallHandler] 🤖 Initializing ConversationManager for {call_id}...")
+                log.info(f"[CallHandler] 🤖 ConversationManager available (static methods)")
                 
-                # Determine language from caller_number or default to English
-                language = 'en'  # Default to English
+                # ConversationManager only has static methods, no instantiation needed
+                # Store in session for reference that it's available
+                try:
+                    await session_mgr.update_session(
+                        call_id,
+                        {
+                            'conversation_manager': 'available',
+                            'language': language,
+                            'tenant_id': user_id,
+                            'dnid': dnid
+                        }
+                    )
+                except Exception as update_error:
+                    log.debug(f"[CallHandler] ⚠️  Could not update session: {update_error} (session may still be initializing)")
                 
-                # Create ConversationManager instance
-                self.conversation_manager = ConversationManager(
-                    call_id=call_id,
-                    tenant_id=user_id,
-                    language=language
-                )
-                
-                log.info(f"[CallHandler] ✅ ConversationManager initialized")
+                log.info(f"[CallHandler] ✅ ConversationManager available")
                 log.info(f"[CallHandler] 📊 Language: {language}")
-                
-                # Also save to Redis session for reference
-                await session_mgr.update_session(
-                    call_id,
-                    {
-                        'conversation_manager': 'initialized',
-                        'language': language,
-                        'tenant_id': user_id,
-                        'dnid': dnid
-                    }
-                )
                 
             except Exception as e:
                 log.error(f"[CallHandler] ❌ Failed to initialize ConversationManager: {e}", exc_info=True)
@@ -240,21 +234,27 @@ class CallHandler:
                 cache_ari_caller_number(call_id, normalized_caller)
                 
                 # Store in session for later retrieval at call end
-                await session_mgr.update_session(
-                    call_id,
-                    {"caller_number": normalized_caller}
-                )
-                log.info(f"[CallHandler] ✅ Stored in session: caller_number = {repr(normalized_caller)}")
+                try:
+                    await session_mgr.update_session(
+                        call_id,
+                        {"caller_number": normalized_caller}
+                    )
+                    log.info(f"[CallHandler] ✅ Stored in session: caller_number = {repr(normalized_caller)}")
+                except Exception as e:
+                    log.warning(f"[CallHandler] ⚠️ Could not store caller_number in session: {e}")
                 
                 # Store in CustomerRequirementService as mobile_number (service not yet available, skipping)
                 log.debug(f"[CallHandler] 📝 Skipping CustomerRequirementService (not available)")
             else:
                 log.warning(f"[CallHandler] ⚠️ Invalid caller_number: {repr(caller_number)}")
                 # Store placeholder but don't use it yet - wait for customer-provided number
-                await session_mgr.update_session(
-                    call_id,
-                    {"caller_number": "unknown"}
-                )
+                try:
+                    await session_mgr.update_session(
+                        call_id,
+                        {"caller_number": "unknown"}
+                    )
+                except Exception as e:
+                    log.debug(f"[CallHandler] Could not store placeholder caller_number: {e}")
             
             # Initialize LLM failover service for this call (service not yet available, skipping)
             log.debug(f"[CallHandler] 🤖 LLM failover service not yet available, skipping")

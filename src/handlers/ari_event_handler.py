@@ -275,7 +275,6 @@ async def handle_stasis_start(event: Dict[str, Any]) -> bool:
         
         try:
             from ..voice.dtmf_prompts import init_dtmf_prompts, get_language_selection_audio
-            from ..services.media_service import get_media_service
             
             # Ensure DTMF prompts are initialized
             await init_dtmf_prompts()
@@ -488,7 +487,6 @@ async def handle_channel_dtmf_received(event: Dict[str, Any]) -> bool:
         
         try:
             from ..voice.dtmf_prompts import get_greeting_audio
-            from ..services.media_service import get_media_service
             
             media_service = get_media_service()
             if media_service:
