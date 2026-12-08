@@ -46,9 +46,8 @@ groq==0.4.2
 # TEXT-TO-SPEECH (TTS)
 # ============================================================
 # Sarvam API for multilingual TTS (English, Hindi, Bengali)
-# Protocol Buffers for audio handling
-protobuf==4.25.1
-proto-plus==1.23.0
+# Protocol Buffers for audio handling (compatible with mysql-connector)
+protobuf>=4.21.1,<=4.21.12
 
 # ============================================================
 # AUDIO PROCESSING
@@ -85,8 +84,7 @@ python-json-logger==2.0.7
 # ============================================================
 # ASYNC & CONCURRENCY
 # ============================================================
-asyncio==3.4.3
-asyncpg==0.28.0
+asyncio-contextvars==2.4.1
 
 # ============================================================
 # TESTING
@@ -102,4 +100,5 @@ black==23.12.0
 flake8==6.1.0
 isort==5.13.2
 mypy==1.7.1
+
 
