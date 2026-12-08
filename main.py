@@ -70,20 +70,15 @@ try:
     logger.info(f"     - Port: {MYSQL_PORT}")
     logger.info(f"     - User: {MYSQL_USER}")
     logger.info(f"     - Database: {MYSQL_DATABASE}")
-    logger.info(f"     - URI format: mysql+pymysql://[user]:[password]@{MYSQL_HOST}:{MYSQL_PORT}/{MYSQL_DATABASE}")
     
     with app.app_context():
-        # Create all tables
-        db.create_all()
-        logger.info("✅ Database schema created successfully")
-        
-        # Verify connection
+        # Verify connection only - do NOT create tables
         from sqlalchemy import text
         db.session.execute(text("SELECT 1"))
         logger.info("✅ Database connection verified")
         
 except Exception as e:
-    logger.error(f"❌ Database initialization failed: {e}")
+    logger.error(f"❌ Database connection failed: {e}")
     
     # Check if it's a SQLite error (pysqlite3 not installed)
     if "unsupported version of sqlite3" in str(e) or "sqlite3" in str(e).lower():
@@ -124,58 +119,7 @@ except Exception as e:
     logger.info("   App will continue but semantic search may be limited")
 
 # ============================================================
-# STEP 4: SEED DATA CHECK & AUTO-SEED
-# ============================================================
-logger.info("\n🌱 Checking and seeding database...")
-
-try:
-    from src.models import Tenant, Test, Patient
-    
-    with app.app_context():
-        tenant_count = db.session.query(Tenant).count()
-        test_count = db.session.query(Test).count()
-        patient_count = db.session.query(Patient).count()
-        
-        logger.info(f"  📊 Current data:")
-        logger.info(f"     - Tenants: {tenant_count}")
-        logger.info(f"     - Tests: {test_count}")
-        logger.info(f"     - Patients: {patient_count}")
-        
-        # Auto-seed if empty
-        if tenant_count == 0 or test_count == 0 or patient_count == 0:
-            logger.info("\n  🔄 Database is empty. Running seed_database()...")
-            try:
-                # Import and run seed function
-                from seed_data import seed_database
-                
-                logger.info("  ⏳ Creating tables and seeding data (this may take 30 seconds)...")
-                seed_database()
-                
-                logger.info("  ✅ Seed data loaded successfully!")
-                
-                # Show updated counts
-                tenant_count = db.session.query(Tenant).count()
-                test_count = db.session.query(Test).count()
-                patient_count = db.session.query(Patient).count()
-                
-                logger.info(f"\n  📊 After seeding:")
-                logger.info(f"     - Tenants: {tenant_count}")
-                logger.info(f"     - Tests: {test_count}")
-                logger.info(f"     - Patients: {patient_count}")
-                
-            except Exception as seed_error:
-                logger.error(f"  ❌ Seed data loading failed: {seed_error}", exc_info=True)
-                logger.warning("  ⚠️  Continuing without seed data (manual seeding may be needed)")
-                logger.info("  You can run manually: python -m seed_data")
-        else:
-            logger.info("  ✅ Seed data already exists - skipping re-seeding")
-            
-except Exception as e:
-    logger.warning(f"⚠️  Seed data check failed: {e}")
-    logger.info("  You can run manually: python -m seed_data")
-
-# ============================================================
-# STEP 5: SERVICE INITIALIZATION
+# STEP 4: SERVICE INITIALIZATION
 # ============================================================
 logger.info("\n🔧 Initializing services...")
 
@@ -202,7 +146,7 @@ except Exception as e:
     logger.warning(f"⚠️  LLM Service initialization: {e}")
 
 # ============================================================
-# STEP 6: HEALTH CHECK
+# STEP 5: HEALTH CHECK
 # ============================================================
 logger.info("\n🏥 Running health checks...")
 
@@ -253,7 +197,7 @@ for service, status in checks.items():
     logger.info(f"    {icon} {service}: {'OK' if status else 'ISSUES'}")
 
 # ============================================================
-# STEP 7: START FLASK SERVER
+# STEP 6: START FLASK SERVER
 # ============================================================
 logger.info("\n" + "=" * 80)
 logger.info("🚀 STARTING FLASK SERVER")
