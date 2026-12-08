@@ -1,5 +1,6 @@
 import os
 from dotenv import load_dotenv
+from urllib.parse import quote_plus
 from sqlalchemy import URL
 
 load_dotenv()
@@ -40,26 +41,12 @@ MYSQL_DATABASE = os.getenv('MYSQL_DATABASE', DB_NAME)
 # This gets decoded by PyMySQL when connecting:
 #   Actual MySQL password: Seatech@123
 
-try:
-    # Use SQLAlchemy's URL.create() with pre-encoded password from .env
-    db_url = URL.create(
-        drivername='mysql+pymysql',
-        username=MYSQL_USER,
-        password=MYSQL_PASSWORD,  # Already encoded in .env
-        host=MYSQL_HOST,
-        port=MYSQL_PORT,
-        database=MYSQL_DATABASE,
-        query={'charset': 'utf8mb4'}
-    )
-    
-    # Convert to string for SQLAlchemy
-    SQLALCHEMY_DATABASE_URI = str(db_url)
-    
-except Exception as e:
-    # Fallback to manual construction
-    import logging
-    logging.warning(f"Failed to use SQLAlchemy URL.create(), using fallback method: {e}")
-    SQLALCHEMY_DATABASE_URI = f'mysql+pymysql://{MYSQL_USER}:{MYSQL_PASSWORD}@{MYSQL_HOST}:{MYSQL_PORT}/{MYSQL_DATABASE}?charset=utf8mb4'
+# Build SQLALCHEMY_DATABASE_URI with quote_plus encoding
+# Password in .env is already encoded (e.g., Seatech%40123)
+# Apply quote_plus to handle any additional special characters
+encoded_password = quote_plus(str(MYSQL_PASSWORD))
+
+SQLALCHEMY_DATABASE_URI = f"mysql+pymysql://{MYSQL_USER}:{encoded_password}@{MYSQL_HOST}:{MYSQL_PORT}/{MYSQL_DATABASE}?charset=utf8mb4"
 
 SQLALCHEMY_TRACK_MODIFICATIONS = False
 SQLALCHEMY_ECHO = False  # Disable SQL echo to prevent logging credentials
