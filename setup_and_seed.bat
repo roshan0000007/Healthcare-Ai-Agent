@@ -84,7 +84,7 @@ echo.
 echo Next steps:
 echo 1. Test vector database: python test_vector_db.py
 echo 2. Start API server: python main.py
-echo 3. Access: http://localhost:8117
+echo 3. Access: http://localhost:8118
 echo.
 echo ════════════════════════════════════════════════════════════════
 echo.

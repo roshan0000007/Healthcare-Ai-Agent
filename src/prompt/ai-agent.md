@@ -89,7 +89,7 @@ src/
 5. **Start Backend**:
    ```bash
    python main.py
-   # Backend runs on http://0.0.0.0:8117
+   # Backend runs on http://0.0.0.0:8118
    ```
 
 ### Environment Variables
@@ -98,7 +98,7 @@ src/
 # Application
 APP_NAME=AI Agent
 APP_HOST=0.0.0.0
-APP_PORT=8117
+APP_PORT=8118
 LOG_LEVEL=INFO
 
 # Database (Required)
@@ -125,7 +125,7 @@ ARI_USER=ai-agent-user
 ARI_PASS=ai_secure_password
 
 # Server
-PORT=8117
+PORT=8118
 NODE_ENV=production
 ```
 
@@ -141,7 +141,7 @@ Add to `.kiro/agents/ai-agent.json`:
   "tools": ["ai-agent-tools"],
   "prompt": "ai-agent-prompt.md",
   "settings": {
-    "baseUrl": "http://0.0.0.0:8117/api",
+    "baseUrl": "http://0.0.0.0:8118/api",
     "timeout": 30,
     "retryAttempts": 3,
     "cacheEnabled": true,
@@ -500,14 +500,14 @@ You can use the blood test booking agent.
 
 **Check:**
 1. Backend running: `python main.py`
-2. Port 8117 not in use
+2. Port 8118 not in use
 3. .env configured correctly
 
 **Fix:**
 ```bash
 cd d:\Apollo Healthcare
 python main.py
-# Should show: * Running on http://0.0.0.0:8117
+# Should show: * Running on http://0.0.0.0:8118
 ```
 
 ### "Database connection error"
@@ -605,7 +605,7 @@ For technical issues:
 - **Version:** 1.0.0
 - **Last Updated:** January 2024
 - **Status:** ✅ Production Ready
-- **Backend URL:** http://0.0.0.0:8117
+- **Backend URL:** http://0.0.0.0:8118
 - **API Documentation:** See API_SPECIFICATION.md
 - **Application Name:** AI Agent
 - **Company:** Apollo Healthcare Services

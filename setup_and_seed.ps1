@@ -146,7 +146,7 @@ Write-Host ""
 Write-Host "Next steps:" -ForegroundColor Yellow
 Write-Host "1. Test vector database: python test_vector_db.py" -ForegroundColor Gray
 Write-Host "2. Start API server: python main.py" -ForegroundColor Gray
-Write-Host "3. Access: http://localhost:8117" -ForegroundColor Gray
+Write-Host "3. Access: http://localhost:8118" -ForegroundColor Gray
 Write-Host ""
 Write-Host "════════════════════════════════════════════════════════════════" -ForegroundColor Cyan
 

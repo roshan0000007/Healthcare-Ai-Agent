@@ -8,7 +8,7 @@ load_dotenv()
 # ============================================================
 APP_NAME = os.getenv('APP_NAME', 'AI Agent')
 APP_HOST = os.getenv('APP_HOST', '0.0.0.0')
-APP_PORT = int(os.getenv('APP_PORT', 8117))
+APP_PORT = int(os.getenv('APP_PORT', 8118))
 LOG_LEVEL = os.getenv('LOG_LEVEL', 'INFO')
 
 # ============================================================
