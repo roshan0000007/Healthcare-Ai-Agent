@@ -1,0 +1,419 @@
+{
+  "name": "blood-test-agent-tools",
+  "description": "Tools for Blood Test Voice Agent backend integration",
+  "version": "1.0.0",
+  "tools": [
+    {
+      "name": "initiate_call",
+      "description": "Initiates a new blood test booking call",
+      "category": "call_management",
+      "parameters": {
+        "did": {
+          "type": "string",
+          "description": "Dialed number (DID) for tenant routing",
+          "required": true,
+          "examples": ["1800-123-4567", "1800-567-8901"]
+        },
+        "language": {
+          "type": "string",
+          "description": "Initial language preference",
+          "required": false,
+          "default": "en",
+          "enum": ["en", "hi", "bn"]
+        }
+      },
+      "returns": {
+        "call_id": "string - UUID for call tracking",
+        "tenant_id": "integer - Tenant ID",
+        "tenant_name": "string - Tenant name",
+        "greeting": "string - Welcome message in selected language"
+      },
+      "example_input": {
+        "did": "1800-123-4567"
+      },
+      "example_output": {
+        "call_id": "550e8400-e29b-41d4-a716-446655440000",
+        "tenant_id": 1,
+        "tenant_name": "Apollo",
+        "greeting": "Welcome to Apollo Diagnostics. How can I help you today?"
+      },
+      "endpoint": "POST /api/call/initiate"
+    },
+    {
+      "name": "process_turn",
+      "description": "Process a caller's input and get agent response",
+      "category": "call_management",
+      "parameters": {
+        "call_id": {
+          "type": "string",
+          "description": "Call ID from initiate_call",
+          "required": true
+        },
+        "text": {
+          "type": "string",
+          "description": "Caller's speech-to-text input",
+          "required": true,
+          "maxLength": 2000
+        },
+        "language": {
+          "type": "string",
+          "description": "Language of caller input",
+          "required": false,
+          "default": "en",
+          "enum": ["en", "hi", "bn"]
+        }
+      },
+      "returns": {
+        "response": "string - Agent's text response (ready for TTS)",
+        "turn_number": "integer - Current turn number",
+        "language": "string - Response language"
+      },
+      "example_input": {
+        "call_id": "550e8400-e29b-41d4-a716-446655440000",
+        "text": "I want a thyroid test",
+        "language": "en"
+      },
+      "example_output": {
+        "response": "Thyroid profile includes TSH, T3 and T4. Would you like to book all three?",
+        "turn_number": 1,
+        "language": "en"
+      },
+      "endpoint": "POST /api/call/<call_id>/process"
+    },
+    {
+      "name": "end_call",
+      "description": "End a call session and save records",
+      "category": "call_management",
+      "parameters": {
+        "call_id": {
+          "type": "string",
+          "description": "Call ID to end",
+          "required": true
+        }
+      },
+      "returns": {
+        "status": "string - 'completed'",
+        "call_id": "string - Call ID",
+        "duration_seconds": "integer - Call duration"
+      },
+      "example_input": {
+        "call_id": "550e8400-e29b-41d4-a716-446655440000"
+      },
+      "example_output": {
+        "status": "completed",
+        "call_id": "550e8400-e29b-41d4-a716-446655440000",
+        "duration_seconds": 180
+      },
+      "endpoint": "POST /api/call/<call_id>/end"
+    },
+    {
+      "name": "create_booking",
+      "description": "Create a blood test booking",
+      "category": "booking",
+      "parameters": {
+        "tenant_id": {
+          "type": "integer",
+          "description": "Tenant ID",
+          "required": true
+        },
+        "call_id": {
+          "type": "string",
+          "description": "Associated call ID",
+          "required": true
+        },
+        "test_ids": {
+          "type": "array",
+          "description": "List of test IDs to book",
+          "required": true,
+          "items": {"type": "integer"}
+        },
+        "package_id": {
+          "type": "integer",
+          "description": "Package ID if booking package (optional)",
+          "required": false
+        },
+        "mode": {
+          "type": "string",
+          "description": "Collection mode",
+          "required": true,
+          "enum": ["center", "home"]
+        },
+        "address": {
+          "type": "string",
+          "description": "Address for home collection",
+          "required": false
+        },
+        "pin": {
+          "type": "string",
+          "description": "PIN code",
+          "required": false
+        },
+        "slot_id": {
+          "type": "integer",
+          "description": "Appointment slot ID",
+          "required": true
+        }
+      },
+      "returns": {
+        "success": "boolean - Booking created",
+        "booking_ref": "string - Booking reference",
+        "booking_id": "integer - Booking ID"
+      },
+      "example_input": {
+        "tenant_id": 1,
+        "call_id": "550e8400-e29b-41d4-a716-446655440000",
+        "test_ids": [1, 2],
+        "mode": "home",
+        "address": "123 Main St, Mumbai",
+        "pin": "400001",
+        "slot_id": 5
+      },
+      "example_output": {
+        "success": true,
+        "booking_ref": "BK20240115120000",
+        "booking_id": 42
+      },
+      "endpoint": "POST /api/booking"
+    },
+    {
+      "name": "get_booking",
+      "description": "Get booking status and details",
+      "category": "booking",
+      "parameters": {
+        "booking_id": {
+          "type": "integer",
+          "description": "Booking ID",
+          "required": true
+        }
+      },
+      "returns": {
+        "booking_ref": "string - Booking reference",
+        "status": "string - Booking status",
+        "total": "number - Total price",
+        "items": "array - Tests/packages in booking"
+      },
+      "example_input": {
+        "booking_id": 42
+      },
+      "example_output": {
+        "booking_ref": "BK20240115120000",
+        "status": "confirmed",
+        "total": 1050.50,
+        "items": [
+          {
+            "type": "test",
+            "name": "Complete Blood Count",
+            "price": 350.0
+          }
+        ]
+      },
+      "endpoint": "GET /api/booking/<booking_id>"
+    },
+    {
+      "name": "list_tests",
+      "description": "List all blood tests for a tenant",
+      "category": "tests",
+      "parameters": {
+        "tenant_id": {
+          "type": "integer",
+          "description": "Tenant ID",
+          "required": true
+        }
+      },
+      "returns": {
+        "tests": "array - List of tests with id, code, name, price"
+      },
+      "example_input": {
+        "tenant_id": 1
+      },
+      "example_output": {
+        "tests": [
+          {
+            "id": 1,
+            "code": "CBC",
+            "name": "Complete Blood Count",
+            "price": 350.0
+          }
+        ]
+      },
+      "endpoint": "GET /api/tests/<tenant_id>"
+    },
+    {
+      "name": "get_test",
+      "description": "Get detailed test information",
+      "category": "tests",
+      "parameters": {
+        "test_id": {
+          "type": "integer",
+          "description": "Test ID",
+          "required": true
+        }
+      },
+      "returns": {
+        "id": "integer - Test ID",
+        "code": "string - Test code",
+        "name": "object - Multilingual names",
+        "price": "number - Price",
+        "fasting_hours": "integer - Fasting requirement",
+        "prep": "object - Prep instructions"
+      },
+      "example_input": {
+        "test_id": 1
+      },
+      "example_output": {
+        "id": 1,
+        "code": "CBC",
+        "name": {
+          "en": "Complete Blood Count",
+          "hi": "पूर्ण रक्त गणना",
+          "bn": "সম্পূর্ণ রক্ত গণনা"
+        },
+        "price": 350.0,
+        "fasting_hours": 0,
+        "prep": {
+          "en": "No special preparation needed",
+          "hi": "कोई विशेष तैयारी की आवश्यकता नहीं"
+        }
+      },
+      "endpoint": "GET /api/test/<test_id>"
+    },
+    {
+      "name": "list_packages",
+      "description": "List health packages for a tenant",
+      "category": "packages",
+      "parameters": {
+        "tenant_id": {
+          "type": "integer",
+          "description": "Tenant ID",
+          "required": true
+        }
+      },
+      "returns": {
+        "packages": "array - List of packages"
+      },
+      "example_input": {
+        "tenant_id": 1
+      },
+      "example_output": {
+        "packages": [
+          {
+            "id": 1,
+            "code": "EXEC",
+            "name": "Apollo ProHealth Executive",
+            "price": 9200.0
+          }
+        ]
+      },
+      "endpoint": "GET /api/packages/<tenant_id>"
+    },
+    {
+      "name": "get_package",
+      "description": "Get detailed package information",
+      "category": "packages",
+      "parameters": {
+        "package_id": {
+          "type": "integer",
+          "description": "Package ID",
+          "required": true
+        }
+      },
+      "returns": {
+        "id": "integer - Package ID",
+        "code": "string - Package code",
+        "name": "string - Package name",
+        "price": "number - Price",
+        "description": "object - Multilingual descriptions"
+      },
+      "example_input": {
+        "package_id": 1
+      },
+      "example_output": {
+        "id": 1,
+        "code": "EXEC",
+        "name": "Apollo ProHealth Executive",
+        "price": 9200.0,
+        "description": {
+          "en": "Lipid profile, liver and thyroid tests, TMT, ECG..."
+        }
+      },
+      "endpoint": "GET /api/package/<package_id>"
+    },
+    {
+      "name": "list_tenants",
+      "description": "List all available tenants",
+      "category": "configuration",
+      "parameters": {},
+      "returns": {
+        "tenants": "array - List of tenant objects"
+      },
+      "example_output": {
+        "tenants": [
+          {
+            "id": 1,
+            "name": "Apollo",
+            "did": "1800-123-4567"
+          }
+        ]
+      },
+      "endpoint": "GET /api/tenants"
+    },
+    {
+      "name": "get_tenant_config",
+      "description": "Get tenant configuration",
+      "category": "configuration",
+      "parameters": {
+        "tenant_id": {
+          "type": "integer",
+          "description": "Tenant ID",
+          "required": true
+        }
+      },
+      "returns": {
+        "id": "integer - Tenant ID",
+        "name": "string - Tenant name",
+        "greetings": "object - Multilingual greetings",
+        "voices": "object - Voice per language"
+      },
+      "example_input": {
+        "tenant_id": 1
+      },
+      "example_output": {
+        "id": 1,
+        "name": "Apollo",
+        "greetings": {
+          "en": "Welcome to Apollo Diagnostics...",
+          "hi": "अपोलो डायग्नोस्टिक्स में आपका स्वागत है..."
+        }
+      },
+      "endpoint": "GET /api/tenant/<tenant_id>"
+    },
+    {
+      "name": "health_check",
+      "description": "Check backend health status",
+      "category": "health",
+      "parameters": {},
+      "returns": {
+        "status": "string - 'healthy'",
+        "timestamp": "string - ISO timestamp"
+      },
+      "example_output": {
+        "status": "healthy",
+        "timestamp": "2024-01-15T10:30:00.123456"
+      },
+      "endpoint": "GET /health"
+    }
+  ],
+  "categories": {
+    "call_management": "Tools for managing call flow and interactions",
+    "booking": "Tools for creating and managing bookings",
+    "tests": "Tools for retrieving test information",
+    "packages": "Tools for retrieving package information",
+    "configuration": "Tools for tenant and system configuration",
+    "health": "Tools for system health monitoring"
+  },
+  "baseUrl": "http://localhost:5000/api",
+  "timeout": 30,
+  "retryAttempts": 3,
+  "cacheEnabled": true,
+  "cacheTTL": 300
+}

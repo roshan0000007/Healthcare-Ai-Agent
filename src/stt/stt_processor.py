@@ -1,0 +1,404 @@
+"""
+STT Processor
+Handles speech-to-text processing with different provider backends
+Includes integrated noise cancellation for cleaner transcription
+"""
+
+import logging
+import aiohttp
+from typing import Optional, Dict, Any, List
+from dataclasses import dataclass
+from datetime import datetime
+import json
+
+from .stt_config import STTConfig, STTProvider
+from .audio_buffer import AudioBuffer
+from .noise_cancellation import get_noise_cancellation_pipeline
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class STTResult:
+    """STT processing result"""
+    
+    text: str
+    confidence: float
+    language: str
+    provider: str
+    is_final: bool = False
+    alternatives: List[str] = None
+    processing_time_ms: float = 0
+    timestamp: datetime = None
+    
+    def __post_init__(self):
+        if self.timestamp is None:
+            self.timestamp = datetime.utcnow()
+        if self.alternatives is None:
+            self.alternatives = []
+    
+    def to_dict(self) -> dict:
+        """Convert to dictionary"""
+        return {
+            'text': self.text,
+            'confidence': self.confidence,
+            'language': self.language,
+            'provider': self.provider,
+            'is_final': self.is_final,
+            'alternatives': self.alternatives,
+            'processing_time_ms': self.processing_time_ms,
+            'timestamp': self.timestamp.isoformat() if self.timestamp else None,
+        }
+
+
+class STTProcessor:
+    """STT processor for different providers"""
+    
+    def __init__(self, config: STTConfig):
+        """Initialize STT processor
+        
+        Args:
+            config: STT configuration
+        """
+        self.config = config
+        self.session: Optional[aiohttp.ClientSession] = None
+        
+        logger.info(f"[STTProcessor] Initialized: provider={config.provider.value}, language={config.language}")
+    
+    async def initialize(self):
+        """Initialize async session"""
+        if self.session is None:
+            self.session = aiohttp.ClientSession()
+            logger.info("[STTProcessor] Async session initialized")
+    
+    async def close(self):
+        """Close async session"""
+        if self.session:
+            await self.session.close()
+            self.session = None
+            logger.info("[STTProcessor] Async session closed")
+    
+    async def process_audio(self, audio_data: bytes) -> Optional[STTResult]:
+        """Process audio and return transcription
+        
+        Args:
+            audio_data: Audio bytes to process
+        
+        Returns:
+            STTResult or None if error
+        """
+        try:
+            await self.initialize()
+            
+            # 🔥 NOISE CANCELLATION: Filter background noise before transcription
+            logger.info(f"[STTProcessor] 📢 Original audio: {len(audio_data)} bytes")
+            
+            # Apply noise cancellation pipeline
+            noise_pipeline = get_noise_cancellation_pipeline(
+                enable_gate=True,          # Remove very quiet audio
+                enable_spectral=True,      # Spectral subtraction for noise reduction
+                enable_vad=True,           # Voice activity detection
+                noise_factor=0.8           # Aggressive noise reduction
+            )
+            
+            processed_audio, noise_stats = noise_pipeline.process(audio_data)
+            
+            logger.info(f"[STTProcessor] ✅ Noise cancellation applied:")
+            logger.info(f"[STTProcessor]    ├─ Has Speech: {noise_stats.get('has_speech', True)}")
+            logger.info(f"[STTProcessor]    ├─ VAD Confidence: {noise_stats.get('vad_confidence', 1.0):.2f}")
+            logger.info(f"[STTProcessor]    ├─ Original Size: {noise_stats.get('original_size', 0)} bytes")
+            logger.info(f"[STTProcessor]    └─ Processed Size: {noise_stats.get('processed_size', 0)} bytes")
+            
+            # Check if speech was detected
+            if not noise_stats.get('has_speech', True):
+                logger.warning(f"[STTProcessor] ⚠️ No speech detected in audio (VAD confidence: {noise_stats.get('vad_confidence', 0):.2f})")
+                # Still try to process - VAD may be conservative
+            
+            # Use processed audio for transcription
+            audio_to_transcribe = processed_audio
+            
+            if self.config.provider == STTProvider.SARVAM:
+                return await self._process_sarvam(audio_to_transcribe)
+            elif self.config.provider == STTProvider.GOOGLE:
+                return await self._process_google(audio_to_transcribe)
+            elif self.config.provider == STTProvider.AWS:
+                return await self._process_aws(audio_to_transcribe)
+            elif self.config.provider == STTProvider.AZURE:
+                return await self._process_azure(audio_to_transcribe)
+            else:
+                logger.error(f"[STTProcessor] Unknown provider: {self.config.provider}")
+                return None
+        
+        except Exception as e:
+            logger.error(f"[STTProcessor] Error processing audio: {e}", exc_info=True)
+            return None
+    
+    async def process_buffer(self, audio_buffer: AudioBuffer) -> Optional[STTResult]:
+        """Process audio buffer and return transcription
+        
+        Args:
+            audio_buffer: AudioBuffer instance
+        
+        Returns:
+            STTResult or None if error
+        """
+        try:
+            # Get buffer data
+            audio_data = audio_buffer.get_buffer_data()
+            
+            if not audio_data:
+                logger.warning("[STTProcessor] Empty audio buffer")
+                return None
+            
+            logger.info(f"[STTProcessor] Processing buffer: {len(audio_data)} bytes, {audio_buffer.get_frame_count()} frames")
+            
+            # 🔥 NOISE CANCELLATION: Apply before processing
+            noise_pipeline = get_noise_cancellation_pipeline(
+                enable_gate=True,
+                enable_spectral=True,
+                enable_vad=True,
+                noise_factor=0.8
+            )
+            
+            processed_audio, noise_stats = noise_pipeline.process(audio_data)
+            
+            logger.info(f"[STTProcessor] 🎙️ Noise cancellation for buffer:")
+            logger.info(f"[STTProcessor]    ├─ Has Speech: {noise_stats.get('has_speech', True)}")
+            logger.info(f"[STTProcessor]    ├─ VAD Confidence: {noise_stats.get('vad_confidence', 1.0):.2f}")
+            logger.info(f"[STTProcessor]    └─ Compression: {noise_stats.get('compression_ratio', 1.0):.2f}x")
+            
+            # Process with appropriate provider
+            return await self.process_audio(processed_audio)
+        
+        except Exception as e:
+            logger.error(f"[STTProcessor] Error processing buffer: {e}", exc_info=True)
+            return None
+    
+    async def _process_sarvam(self, audio_data: bytes) -> Optional[STTResult]:
+        """Process audio using Sarvam API
+        
+        Args:
+            audio_data: Audio bytes
+        
+        Returns:
+            STTResult or None
+        """
+        import base64
+        import time
+        
+        try:
+            start_time = time.time()
+            
+            # Encode audio to base64
+            audio_base64 = base64.b64encode(audio_data).decode('utf-8')
+            
+            # Prepare request
+            url = "https://api.sarvam.ai/speech-to-text"
+            headers = {
+                "Authorization": f"Bearer {self.config.api_key}",
+                "Content-Type": "application/json",
+            }
+            
+            payload = {
+                "model": self.config.model,
+                "language_code": self._map_language_code(self.config.language),
+                "audio": f"data:audio/{self.config.audio_format};base64,{audio_base64}",
+                "prompt": "",
+            }
+            
+            logger.debug(f"[STTProcessor] Calling Sarvam API: model={self.config.model}, language={self.config.language}")
+            
+            # Make request
+            async with self.session.post(url, json=payload, headers=headers, timeout=aiohttp.ClientTimeout(self.config.timeout_seconds)) as response:
+                if response.status != 200:
+                    error_text = await response.text()
+                    logger.error(f"[STTProcessor] Sarvam error: {response.status} - {error_text}")
+                    return None
+                
+                data = await response.json()
+                
+                # Extract result
+                text = data.get('transcript', '').strip()
+                confidence = data.get('confidence', 0.0)
+                
+                processing_time = (time.time() - start_time) * 1000
+                
+                result = STTResult(
+                    text=text,
+                    confidence=confidence,
+                    language=self.config.language,
+                    provider=STTProvider.SARVAM.value,
+                    is_final=True,
+                    alternatives=data.get('alternatives', []),
+                    processing_time_ms=processing_time,
+                )
+                
+                logger.info(f"[STTProcessor] Sarvam result: '{text}' (confidence: {confidence:.2f}, time: {processing_time:.0f}ms)")
+                
+                return result
+        
+        except Exception as e:
+            logger.error(f"[STTProcessor] Sarvam error: {e}", exc_info=True)
+            return None
+    
+    async def _process_google(self, audio_data: bytes) -> Optional[STTResult]:
+        """Process audio using Google Speech-to-Text
+        
+        Args:
+            audio_data: Audio bytes
+        
+        Returns:
+            STTResult or None
+        """
+        logger.info("[STTProcessor] Google STT not yet implemented")
+        return None
+    
+    async def _process_aws(self, audio_data: bytes) -> Optional[STTResult]:
+        """Process audio using AWS Transcribe
+        
+        Args:
+            audio_data: Audio bytes
+        
+        Returns:
+            STTResult or None
+        """
+        logger.info("[STTProcessor] AWS STT not yet implemented")
+        return None
+    
+    async def _process_azure(self, audio_data: bytes) -> Optional[STTResult]:
+        """Process audio using Azure Speech Services
+        
+        Args:
+            audio_data: Audio bytes
+        
+        Returns:
+            STTResult or None
+        """
+        logger.info("[STTProcessor] Azure STT not yet implemented")
+        return None
+    
+    @staticmethod
+    def _map_language_code(language: str) -> str:
+        """Map language code to provider-specific format
+        
+        Args:
+            language: Language code (e.g., 'en', 'hi')
+        
+        Returns:
+            Mapped language code
+        """
+        # Sarvam language codes
+        language_map = {
+            'en': 'en-IN',       # English (India)
+            'hi': 'hi-IN',       # Hindi
+            'bn': 'bn-IN',       # Bengali
+            'ta': 'ta-IN',       # Tamil
+            'te': 'te-IN',       # Telugu
+            'ml': 'ml-IN',       # Malayalam
+            'kn': 'kn-IN',       # Kannada
+            'mr': 'mr-IN',       # Marathi
+            'gu': 'gu-IN',       # Gujarati
+        }
+        
+        return language_map.get(language.lower(), 'en-IN')
+
+
+class STTBatchProcessor:
+    """Batch STT processor for processing multiple buffers"""
+    
+    def __init__(self, config: STTConfig, max_concurrent: int = 5):
+        """Initialize batch processor
+        
+        Args:
+            config: STT configuration
+            max_concurrent: Maximum concurrent processing
+        """
+        self.config = config
+        self.max_concurrent = max_concurrent
+        self.processor = STTProcessor(config)
+        
+        logger.info(f"[STTBatchProcessor] Initialized: max_concurrent={max_concurrent}")
+    
+    async def initialize(self):
+        """Initialize processor"""
+        await self.processor.initialize()
+    
+    async def close(self):
+        """Close processor"""
+        await self.processor.close()
+    
+    async def process_buffers(self, buffers: Dict[str, AudioBuffer]) -> Dict[str, Optional[STTResult]]:
+        """Process multiple buffers
+        
+        Args:
+            buffers: Dictionary of call_id -> AudioBuffer
+        
+        Returns:
+            Dictionary of call_id -> STTResult
+        """
+        import asyncio
+        
+        try:
+            # Create tasks
+            tasks = {}
+            for call_id, buffer in buffers.items():
+                tasks[call_id] = self.processor.process_buffer(buffer)
+            
+            # Process with concurrency limit
+            results = {}
+            keys = list(tasks.keys())
+            
+            for i in range(0, len(keys), self.max_concurrent):
+                batch = keys[i:i+self.max_concurrent]
+                batch_tasks = {k: tasks[k] for k in batch}
+                
+                batch_results = await asyncio.gather(*batch_tasks.values())
+                for j, result in enumerate(batch_results):
+                    results[batch[j]] = result
+            
+            logger.info(f"[STTBatchProcessor] Processed {len(results)} buffers")
+            
+            return results
+        
+        except Exception as e:
+            logger.error(f"[STTBatchProcessor] Error processing buffers: {e}", exc_info=True)
+            return {}
+
+
+# Global instance
+_stt_processor: Optional[STTProcessor] = None
+
+
+def get_stt_processor(config: Optional[STTConfig] = None) -> STTProcessor:
+    """Get global STT processor instance
+    
+    Args:
+        config: Optional STT configuration (creates new if not provided)
+    
+    Returns:
+        STTProcessor instance
+    """
+    global _stt_processor
+    
+    if _stt_processor is None:
+        if config is None:
+            from .stt_config import get_default_stt_config
+            config = get_default_stt_config()
+        
+        _stt_processor = STTProcessor(config)
+    
+    return _stt_processor
+
+
+def init_stt_processor(config: STTConfig) -> STTProcessor:
+    """Initialize global STT processor
+    
+    Args:
+        config: STT configuration
+    
+    Returns:
+        STTProcessor instance
+    """
+    global _stt_processor
+    _stt_processor = STTProcessor(config)
+    return _stt_processor

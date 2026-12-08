@@ -1,0 +1,297 @@
+╔═══════════════════════════════════════════════════════════════════════════════╗
+║                                                                               ║
+║           APOLLO HEALTHCARE AI AGENT - SYSTEM ARCHITECTURE                   ║
+║                                                                               ║
+╚═══════════════════════════════════════════════════════════════════════════════╝
+
+
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                           EXTERNAL SYSTEMS                                   │
+├─────────────────────────────────────────────────────────────────────────────┤
+│                                                                               │
+│  ┌──────────────────┐  ┌────────────────┐  ┌──────────────────┐            │
+│  │ Asterisk PBX     │  │ Sarvam API     │  │ Groq LLM         │            │
+│  │ (ARI)            │  │ (STT/TTS)      │  │ (Conversation)   │            │
+│  └────────┬─────────┘  └────────┬───────┘  └────────┬─────────┘            │
+│           │                     │                   │                       │
+│           │                     │                   │                       │
+└───────────┼─────────────────────┼───────────────────┼──────────────────────┘
+            │                     │                   │
+            ▼                     ▼                   ▼
+┌───────────────────────────────────────────────────────────────────────────────┐
+│                      API & SERVICE LAYER                                      │
+├───────────────────────────────────────────────────────────────────────────────┤
+│                                                                               │
+│  ┌──────────────────────────────────────────────────────────────────────┐   │
+│  │                    main_integrated.py                                │   │
+│  │  ┌────────────────┬─────────────────┬──────────────────────┐        │   │
+│  │  │  Startup Init  │  Lifespan Mgmt  │  Shutdown Cleanup    │        │   │
+│  │  └────────────────┴─────────────────┴──────────────────────┘        │   │
+│  │  ├─ init_redis()                                                    │   │
+│  │  ├─ init_ari_session()                                             │   │
+│  │  ├─ register_event_handler()                                       │   │
+│  │  ├─ init_ari_websocket()                                           │   │
+│  │  └─ Health Check Endpoints                                         │   │
+│  └──────────────────────────────────────────────────────────────────────┘   │
+│                                                                               │
+└───────────────────────────────────────────────────────────────────────────────┘
+            │
+            ├──────────────────────────┬──────────────────────────┐
+            ▼                          ▼                          ▼
+┌──────────────────────┐   ┌──────────────────────┐   ┌──────────────────────┐
+│  TRANSPORT LAYER     │   │  HANDLER LAYER       │   │  AGENT CORE LAYER    │
+│  (src/transport/)    │   │  (src/handlers/)     │   │  (src/agent_core.py) │
+├──────────────────────┤   ├──────────────────────┤   ├──────────────────────┤
+│                      │   │                      │   │                      │
+│ asterisk.py:         │   │ ari_event_handler.py │   │ TenantResolver       │
+│ ├─ init_ari_session()│   │ ├─ route_ari_event()│   │ CallStateManager     │
+│ ├─ ari_websocket()   │   │ ├─ handle_stasis_   │   │ BookingEngine        │
+│ ├─ send_ari_command()│   │ │  start()          │   │                      │
+│ ├─ playback_audio()  │   │ ├─ handle_stasis_   │   │ ✅ Call state in     │
+│ ├─ record_audio()    │   │ │  end()            │   │    Redis             │
+│ ├─ answer_channel()  │   │ ├─ handle_channel_  │   │ ✅ Tenant resolution │
+│ ├─ hangup_channel()  │   │ │  dtmf_received()  │   │ ✅ Booking creation  │
+│ ├─ register_handler()│   │ └─ _dispatch_event()│   │                      │
+│ └─ dispatch_event()  │   │                      │   │ call_handler.py:     │
+│                      │   │ call_handler.py      │   │ ├─ on_call_start()   │
+│ rtp.py:              │   │ ├─ on_call_start()   │   │ ├─ on_call_end()     │
+│ ├─ init_rtp()        │   │ ├─ on_call_end()     │   │ └─ listen_caller()   │
+│ ├─ create_stream()   │   │ ├─ transfer_call()   │   │                      │
+│ ├─ record_stream()   │   │ └─ get_call_status()│   │ ⚠️ NEEDS:            │
+│ └─ release_stream()  │   │                      │   │ ├─ ConversationMgr   │
+│                      │   │ ✅ Ready:            │   │ │  initialization     │
+│ ✅ Ready:            │   │ ├─ Event routing    │   │ └─ Database save     │
+│ ├─ ARI HTTP client   │   │ ├─ Call lifecycle   │   │                      │
+│ ├─ WebSocket events  │   │ ├─ DTMF handling    │   │                      │
+│ ├─ Audio I/O         │   │ └─ Cache management │   │                      │
+│ └─ Channel control   │   │                      │   │                      │
+│                      │   │                      │   │                      │
+└──────────────────────┘   └──────────────────────┘   └──────────────────────┘
+            │                       │                            │
+            └───────────┬───────────┴────────────┬───────────────┘
+                        │                        │
+                        ▼                        ▼
+            ┌──────────────────────────────────────────────┐
+            │  ORCHESTRATION LAYER                        │
+            ├──────────────────────────────────────────────┤
+            │                                              │
+            │ src/llm_orchestrator.py                      │
+            │ ├─ ConversationManager                       │
+            │ ├─ transcribe_audio() [STT via Sarvam]      │
+            │ ├─ process_conversation() [LLM via Groq]    │
+            │ ├─ generate_response()                       │
+            │ ├─ synthesize_speech() [TTS via Sarvam]     │
+            │ ├─ Detect: Intent, Language, Sentiment      │
+            │ └─ Extract: Entities, Names, Preferences    │
+            │                                              │
+            │ ✅ Ready: LLM integration                    │
+            │ ✅ Ready: STT/TTS integration                │
+            │ ✅ Ready: NLP analysis                       │
+            │                                              │
+            └──────────────────────────────────────────────┘
+                        │
+                        ▼
+            ┌──────────────────────────────────────────────┐
+            │  SERVICE LAYER                              │
+            ├──────────────────────────────────────────────┤
+            │                                              │
+            │ src/services/conversation_service.py        │
+            │ ├─ save_conversation()                       │
+            │ ├─ get_by_call_id()                          │
+            │ ├─ get_by_intent()                           │
+            │ ├─ get_statistics()                          │
+            │ └─ Query & analysis methods                 │
+            │                                              │
+            │ ✅ Ready: Full conversation history API      │
+            │ ✅ Ready: Analytics support                  │
+            │                                              │
+            └──────────────────────────────────────────────┘
+                        │
+        ┌───────────────┼───────────────┐
+        ▼               ▼               ▼
+┌───────────────┐ ┌──────────────┐ ┌──────────────┐
+│ DATA LAYER    │ │ SESSION LAYER│ │ VECTOR DB    │
+├───────────────┤ ├──────────────┤ ├──────────────┤
+│               │ │              │ │              │
+│ MySQL (19)    │ │ Redis Async  │ │ ChromaDB     │
+│               │ │              │ │              │
+│ ✅ tenants    │ │ ✅ Async     │ │ ✅ 92+ docs  │
+│ ✅ tests      │ │   session    │ │ ✅ 3 langs   │
+│ ✅ packages   │ │ ✅ Call sess │ │ ✅ Semantic  │
+│ ✅ bookings   │ │ ✅ Agent     │ │   search     │
+│ ✅ patients   │ │   sessions   │ │ ✅ RAG ready │
+│ ✅ call_logs  │ │              │ │              │
+│ ✅ slots      │ │ CONFIG:      │ │ CONFIG:      │
+│ ✅ leads      │ │ ├─ HOST:     │ │ ├─ Client:   │
+│ ✅ booking_   │ │ │  localhost │ │ │ Ephemeral  │
+│   items       │ │ ├─ PORT:     │ │ ├─ Collections│
+│ ✅ booking_   │ │ │  6379      │ │ │ ✅ init'd   │
+│   items       │ │ ├─ PASSWORD: │ │ └─ Persistent│
+│ ✅ test_      │ │ │  Seatech@  │ │              │
+│   aliases     │ │ │  123       │ │ ✅ Ready:    │
+│ ✅ test_      │ │ ├─ DB: 0     │ │ ├─ Document  │
+│   relations   │ │ ├─ TTL:      │ │ │  storage   │
+│ ✅ calls_     │ │ │  3600s     │ │ ├─ Multilang │
+│   turns       │ │ │  (config)  │ │ │  support   │
+│ ✅ slots      │ │ │            │ │ └─ Semantic  │
+│ ✅ slot_      │ │ ✅ Async    │ │   search     │
+│   avail       │ │   support   │ │              │
+│ ✅ knowledge_ │ │ ✅ Connection│ │              │
+│   base        │ │   pooling    │ │              │
+│ ✅ escal_     │ │              │ │              │
+│   ations      │ │              │ │              │
+│ ✅ convesat_  │ │              │ │              │
+│   tion_       │ │              │ │              │
+│   history     │ │              │ │              │
+│               │ │              │ │              │
+│ ✅ Ready:     │ │ ✅ Ready:    │ │ ✅ Ready:    │
+│ ├─ UTF-8MB4   │ │ ├─ Session  │ │ ├─ Document │
+│ ├─ Multilang  │ │ │  CRUD      │ │ │  store    │
+│ ├─ 32 columns │ │ ├─ TTL mgmt │ │ ├─ RAG      │
+│ │  for conv   │ │ ├─ Query    │ │ │  support  │
+│ ├─ Indexes    │ │ │  patterns │ │ ├─ Semantic │
+│ │  for perf   │ │ ├─ Full API │ │ │  search   │
+│ └─ Persistent │ │ └─ Mocking  │ │ └─ ML ready │
+│               │ │   support   │ │              │
+└───────────────┘ └──────────────┘ └──────────────┘
+
+
+╔═══════════════════════════════════════════════════════════════════════════════╗
+║                           DATA FLOW DIAGRAM                                   ║
+╚═══════════════════════════════════════════════════════════════════════════════╝
+
+
+INCOMING CALL:
+
+    Asterisk ARI
+         │
+         ▼
+    WebSocket Event (StasisStart)
+         │
+         ▼
+    transport/asterisk.py
+    (_websocket_event_loop)
+         │
+         ▼
+    _dispatch_event()
+         │
+         ▼
+    handlers/ari_event_handler.py
+    (route_ari_event → handle_stasis_start)
+         │
+         ▼
+    handlers/call_handler.py
+    (on_call_start)
+         │
+    ┌────┴────┐
+    ▼         ▼
+ MySQL     Redis
+ Create    Initialize
+ call_log  session
+    │         │
+    └────┬────┘
+         ▼
+    agent_core.py
+    (CallStateManager)
+         │
+         ▼
+    Play Greeting
+
+
+CALL PROCESSING:
+
+    Caller Audio
+         │
+         ▼
+    transport/asterisk.py
+    (record_audio)
+         │
+         ▼
+    llm_orchestrator.py
+    (ConversationManager)
+    ├─ transcribe_audio() → Sarvam STT
+    ├─ detect_language()
+    ├─ process_conversation() → Groq LLM
+    ├─ synthesize_speech() → Sarvam TTS
+    └─ Update state
+         │
+    ┌────┴────┐
+    ▼         ▼
+ Redis      Vector DB
+ Update     (optional
+ Session    RAG)
+         │
+         ▼
+    transport/asterisk.py
+    (playback_audio)
+         │
+         ▼
+    Play Response
+
+
+CALL END:
+
+    StasisEnd Event
+         │
+         ▼
+    handlers/ari_event_handler.py
+    (handle_stasis_end)
+         │
+         ▼
+    handlers/call_handler.py
+    (on_call_end)
+         │
+    ┌────┴────┬────────────┐
+    ▼         ▼            ▼
+ MySQL     Redis        Services
+ Save      Delete       Save
+ call_log  Session    conversation_history
+    │         │            │
+    └────┬────┴────────────┘
+         ▼
+    Completed
+
+
+╔═══════════════════════════════════════════════════════════════════════════════╗
+║                        INTEGRATION STATUS                                     ║
+╚═══════════════════════════════════════════════════════════════════════════════╝
+
+
+✅ COMPLETE & READY:
+  ├─ Transport Layer (asterisk.py, rtp.py)
+  ├─ Handler Layer (ari_event_handler.py, call_handler.py - mostly)
+  ├─ Agent Core (CallStateManager, TenantResolver, BookingEngine)
+  ├─ Database Layer (MySQL 19 tables, all indexed)
+  ├─ Redis Session Layer (async, full CRUD API)
+  ├─ Vector Database (ChromaDB, 92+ docs)
+  ├─ LLM Orchestration (STT/TTS/LLM ready)
+  └─ Main Entry Point (main_integrated.py)
+
+⚠️  NEEDS INTEGRATION:
+  ├─ Handler → ConversationManager connection
+  ├─ Agent → Database save in on_call_end()
+  └─ Proper async initialization (using main_integrated.py)
+
+✅ COMPLETE AFTER INTEGRATION:
+  ├─ End-to-end call flow
+  ├─ Conversation storage
+  ├─ Multilingual support
+  ├─ Call analytics
+  └─ Full system operational
+
+
+╔═══════════════════════════════════════════════════════════════════════════════╗
+║                        NEXT STEPS                                             ║
+╚═══════════════════════════════════════════════════════════════════════════════╝
+
+
+1. ✅ READ: TRANSPORT_HANDLER_INTEGRATION.md (architecture)
+2. ✅ READ: INTEGRATION_STEP_BY_STEP.md (setup guide)
+3. ⚠️  UPDATE: src/handlers/call_handler.py (add ConversationManager)
+4. ⚠️  UPDATE: src/handlers/call_handler.py (add database save)
+5. ✅ USE: main_integrated.py (new entry point)
+6. ✅ TEST: Run health checks
+7. ✅ TEST: Run integration tests
+8. ✅ TEST: Real call flow
+9. ✅ DEPLOY: Production ready
+
