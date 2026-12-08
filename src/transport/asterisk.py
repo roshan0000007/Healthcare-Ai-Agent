@@ -262,7 +262,16 @@ async def _websocket_event_loop():
                 reconnect_delay = 1
                 log.info(f"[ARI-WS] ✅ Connected to Asterisk ARI as app '{STASIS_APP}'")
                 log.info("[ARI-WS] Listening for Stasis events...")
-                log.info(f"[ASTERISK] WebSocket connected and ready for calls")
+                
+                # Comprehensive connection logging
+                log.info("=" * 80)
+                log.info(f"[ASTERISK-CONNECTION] ===== ASTERISK ARI WEBSOCKET CONNECTED =====")
+                log.info("=" * 80)
+                log.info(f"[ASTERISK-CONNECTION] Stasis App: {STASIS_APP}")
+                log.info(f"[ASTERISK-CONNECTION] Asterisk Server: {ASTERISK_IP}:8088")
+                log.info(f"[ASTERISK-CONNECTION] Subscriptions: channel:* (all channel events)")
+                log.info(f"[ASTERISK-CONNECTION] Status: Ready to receive calls")
+                log.info("=" * 80)
 
                 async for msg in ws:
                     if msg.type == aiohttp.WSMsgType.TEXT:

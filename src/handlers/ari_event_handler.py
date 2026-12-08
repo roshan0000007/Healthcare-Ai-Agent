@@ -117,8 +117,28 @@ async def handle_stasis_start(event: Dict[str, Any]) -> bool:
         log.info(f"[ARI] ✅ Call started: {call_id} from {caller_number} to {dnid}")
         log.info(f"[ARI] 📱 Caller Number for Storage: {caller_number}")
         
-        # Asterisk-level logging for call initiation
-        log.info(f"[ASTERISK-CALL] CALL_INITIATED: ANI={caller_number} DNID={dnid} CHANNEL={call_id}")
+        # ========== COMPREHENSIVE ASTERISK CALL LOGGING ==========
+        from datetime import datetime
+        timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        
+        log.info("=" * 80)
+        log.info(f"[CALL-ARRIVAL] ===== NEW CALL ARRIVED =====")
+        log.info("=" * 80)
+        log.info(f"[CALL-ARRIVAL] Timestamp: {timestamp}")
+        log.info(f"[CALL-ARRIVAL] Channel ID: {call_id}")
+        log.info(f"[CALL-ARRIVAL] Caller Number (ANI): {caller_number}")
+        log.info(f"[CALL-ARRIVAL] Called Number (DNID): {dnid}")
+        
+        # Extract caller name and language
+        caller_name = channel.get("caller", {}).get("name", "N/A")
+        language = channel.get("language", "unknown")
+        state = channel.get("state", "unknown")
+        
+        log.info(f"[CALL-ARRIVAL] Caller Name: {caller_name}")
+        log.info(f"[CALL-ARRIVAL] Language: {language}")
+        log.info(f"[CALL-ARRIVAL] Channel State: {state}")
+        log.info(f"[CALL-ARRIVAL] ===== CALL ACCEPTED =====")
+        log.info("=" * 80)
 
         # ========== LIFECYCLE LOG: Call Start ==========
         try:
@@ -130,6 +150,7 @@ async def handle_stasis_start(event: Dict[str, Any]) -> bool:
             log.warning(f"[ARI] Error logging call start: {e}")
 
         # ========== STEP 1: Initialize call session and media ==========
+        log.info(f"[CALL-HANDLING] Initializing call session for {call_id}")
         call_handler = get_call_handler()
         success = await call_handler.on_call_start(
             call_id=call_id,
@@ -139,8 +160,10 @@ async def handle_stasis_start(event: Dict[str, Any]) -> bool:
         )
 
         if not success:
-            log.error(f"[ARI] Call initialization failed for {call_id}")
+            log.error(f"[CALL-HANDLING] ❌ Call initialization failed for {call_id}")
             return False
+        
+        log.info(f"[CALL-HANDLING] ✅ Call session initialized successfully")
 
         # Get the media session to access the allocated RTP port
         media_service = get_media_service()
@@ -148,26 +171,29 @@ async def handle_stasis_start(event: Dict[str, Any]) -> bool:
         allocated_rtp_port = None
         
         if media_service:
+            log.info(f"[CALL-HANDLING] Allocating RTP port for media streaming")
             media_session = await media_service.get_session(call_id)
             if media_session and media_session.local_port:
                 allocated_rtp_port = media_session.local_port
-                log.info(f"[ARI-ORCHESTRATION] ✅ Media session allocated RTP port: {allocated_rtp_port}")
+                log.info(f"[CALL-HANDLING] ✅ RTP Port allocated: {allocated_rtp_port}")
             else:
-                log.warning(f"[ARI-ORCHESTRATION] ⚠️ Could not get RTP port from media session")
+                log.warning(f"[CALL-HANDLING] ⚠️ Could not get RTP port from media session")
         
         if not allocated_rtp_port:
-            log.error(f"[ARI-ORCHESTRATION] ❌ Failed to allocate RTP port for {call_id}")
+            log.error(f"[CALL-HANDLING] ❌ Failed to allocate RTP port for {call_id}")
             return False
 
         # ========== STEP 2: Create mixing bridge ==========
         from ..transport.asterisk import create_bridge, add_channel_to_bridge, create_external_media
         
+        log.info(f"[CALL-HANDLING] Creating audio bridge for mixing")
         bridge_id = await create_bridge("mixing")
         if not bridge_id:
-            log.error(f"[ARI-ORCHESTRATION] ❌ Failed to create bridge for {call_id}")
+            log.error(f"[CALL-HANDLING] ❌ Failed to create bridge for {call_id}")
             return False
         
-        log.info(f"[ARI-ORCHESTRATION] ✅ Bridge created: {bridge_id}")
+        log.info(f"[CALL-HANDLING] ✅ Bridge created: {bridge_id}")
+        log.info(f"[CALL-HANDLING] Bridge configuration: mixing (bidirectional audio)")
 
         # ========== LIFECYCLE LOG: Bridge Ready ==========
         try:
@@ -184,9 +210,10 @@ async def handle_stasis_start(event: Dict[str, Any]) -> bool:
             log.error(f"[ARI-ORCHESTRATION] ❌ Failed to add caller channel {call_id} to bridge {bridge_id}")
             return False
         
-        log.info(f"[ARI-ORCHESTRATION] ✅ Caller channel {call_id} added to bridge {bridge_id}")
+        log.info(f"[CALL-HANDLING] ✅ Caller channel added to bridge")
 
         # ========== STEP 4: Create ExternalMedia channel with RTP port ==========
+        log.info(f"[CALL-HANDLING] Creating ExternalMedia channel for RTP streaming")
         external_media_response = await create_external_media(
             call_id=call_id,
             formats="ulaw",
@@ -195,23 +222,32 @@ async def handle_stasis_start(event: Dict[str, Any]) -> bool:
         )
         
         if not external_media_response:
-            log.error(f"[ARI-ORCHESTRATION] ❌ Failed to create ExternalMedia channel for {call_id}")
+            log.error(f"[CALL-HANDLING] ❌ Failed to create ExternalMedia channel for {call_id}")
             return False
         
         external_channel_id = external_media_response.get("id")
-        log.info(f"[ARI-ORCHESTRATION] ✅ ExternalMedia channel created: {external_channel_id}")
-        log.info(f"[ARI-ORCHESTRATION]    RTP endpoint: 180.150.251.61:{allocated_rtp_port}")
+        log.info(f"[CALL-HANDLING] ✅ ExternalMedia channel created: {external_channel_id}")
+        log.info(f"[CALL-HANDLING] RTP Endpoint: 180.150.251.61:{allocated_rtp_port}")
 
         # ========== STEP 5: Add ExternalMedia channel to bridge ==========
+        log.info(f"[CALL-HANDLING] Connecting ExternalMedia to bridge")
         added_external = await add_channel_to_bridge(bridge_id, external_channel_id)
         if not added_external:
-            log.error(f"[ARI-ORCHESTRATION] ❌ Failed to add ExternalMedia {external_channel_id} to bridge {bridge_id}")
+            log.error(f"[CALL-HANDLING] ❌ Failed to add ExternalMedia to bridge")
             return False
         
-        log.info(f"[ARI-ORCHESTRATION] ✅ ExternalMedia channel {external_channel_id} added to bridge {bridge_id}")
+        log.info(f"[CALL-HANDLING] ✅ ExternalMedia connected to bridge - bidirectional audio active")
 
-        # ========== DIAGNOSTIC SUMMARY ==========
-        log.info(f"[ARI-ORCHESTRATION] ✅✅✅ BRIDGE ORCHESTRATION COMPLETE FOR {call_id}")
+        # ========== CALL READY ==========
+        log.info("=" * 80)
+        log.info(f"[CALL-HANDLING] ✅✅✅ CALL READY FOR INTERACTION")
+        log.info("=" * 80)
+        log.info(f"[CALL-HANDLING] Call ID: {call_id}")
+        log.info(f"[CALL-HANDLING] Caller: {caller_number} → {dnid}")
+        log.info(f"[CALL-HANDLING] Bridge: {bridge_id}")
+        log.info(f"[CALL-HANDLING] Media Channel: {external_channel_id}")
+        log.info(f"[CALL-HANDLING] RTP Port: {allocated_rtp_port}")
+        log.info("=" * 80)
         log.info(f"[ARI-ORCHESTRATION] Bridge ID: {bridge_id}")
         log.info(f"[ARI-ORCHESTRATION] Caller Channel: {call_id} → {bridge_id}")
         log.info(f"[ARI-ORCHESTRATION] ExternalMedia Channel: {external_channel_id} → {bridge_id}")
@@ -327,6 +363,19 @@ async def handle_stasis_end(event: Dict[str, Any]) -> bool:
             return False
 
         log.info(f"[ARI] Call ended: {call_id}")
+        
+        # ========== COMPREHENSIVE CALL TERMINATION LOGGING ==========
+        from datetime import datetime
+        timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        
+        log.info("=" * 80)
+        log.info(f"[CALL-TERMINATION] ===== CALL ENDED =====")
+        log.info("=" * 80)
+        log.info(f"[CALL-TERMINATION] Timestamp: {timestamp}")
+        log.info(f"[CALL-TERMINATION] Channel ID: {call_id}")
+        log.info(f"[CALL-TERMINATION] Reason: StasisEnd")
+        log.info(f"[CALL-TERMINATION] ===== CLEANING UP =====")
+        log.info("=" * 80)
         
         # Asterisk-level logging for call termination
         log.info(f"[ASTERISK-CALL] CALL_TERMINATED: CHANNEL={call_id}")
