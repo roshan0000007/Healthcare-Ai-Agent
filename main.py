@@ -19,6 +19,8 @@ logger = logging.getLogger(__name__)
 logging.getLogger('sqlalchemy.engine').setLevel(logging.WARNING)
 logging.getLogger('sqlalchemy.pool').setLevel(logging.WARNING)
 logging.getLogger('chromadb').setLevel(logging.WARNING)
+logging.getLogger('chromadb.telemetry').setLevel(logging.ERROR)  # Suppress telemetry errors
+logging.getLogger('posthog').setLevel(logging.ERROR)  # Suppress posthog errors
 
 logger.info("=" * 80)
 logger.info("APOLLO HEALTHCARE AI AGENT - INITIALIZATION")
@@ -60,7 +62,15 @@ logger.info("\n🗄️  Initializing MySQL Database...")
 
 try:
     from src.app import app, db
-    from src.config import SQLALCHEMY_DATABASE_URI
+    from src.config import SQLALCHEMY_DATABASE_URI, MYSQL_HOST, MYSQL_PORT, MYSQL_USER, MYSQL_DATABASE
+    
+    # Debug: Show connection details (without password)
+    logger.info(f"  📡 Connection details:")
+    logger.info(f"     - Host: {MYSQL_HOST}")
+    logger.info(f"     - Port: {MYSQL_PORT}")
+    logger.info(f"     - User: {MYSQL_USER}")
+    logger.info(f"     - Database: {MYSQL_DATABASE}")
+    logger.info(f"     - URI format: mysql+pymysql://[user]:[password]@{MYSQL_HOST}:{MYSQL_PORT}/{MYSQL_DATABASE}")
     
     with app.app_context():
         # Create all tables
