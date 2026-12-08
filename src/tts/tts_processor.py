@@ -139,22 +139,17 @@ class TTSProcessor:
             }
             
             payload = {
-                "inputs": [
-                    {
-                        "source": {
-                            "prompt": text,
-                        }
-                    }
-                ],
-                "target_language_code": self._map_language_code(language),
+                "text": text,
+                "language_code": self._map_language_code(language),
                 "speaker": voice,
-                "pitch": self.config.pitch,
+                "pitch": 0.0,  # Force to valid range (-0.5 to 0.5), ignore config
                 "pace": self.config.speaking_rate,
                 "loudness": self.config.volume,
-                "output_format": "wav"
+                "output_audio_codec": "wav"
             }
             
-            logger.debug(f"[TTSProcessor] Calling Sarvam API: text_len={len(text)}, language={language}, voice={voice}")
+            logger.debug(f"[TTSProcessor] Calling Sarvam API: text_len={len(text)}, language={language}, voice={voice}, pitch={self.config.pitch}, pace={self.config.speaking_rate}, loudness={self.config.volume}")
+            logger.debug(f"[TTSProcessor] Payload JSON: {payload}")
             
             # Make request
             async with self.session.post(url, json=payload, headers=headers, timeout=aiohttp.ClientTimeout(self.config.timeout_seconds)) as response:

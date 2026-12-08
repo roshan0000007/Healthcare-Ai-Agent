@@ -38,96 +38,106 @@ async def init_dtmf_prompts():
             logger.warning("[DTMFPrompts] ⚠️ TTS service not available, using fallback")
             return False
         
-        # 1. Generate language selection prompt (English)
-        logger.info("[DTMFPrompts] 🎙️ Generating language selection prompt...")
-        lang_selection_text = "Please select your language. Press 1 for English, Press 2 for Hindi, Press 3 for Bengali."
+        # Create a temporary session for DTMF prompt generation
+        tts_manager = tts_service.manager
+        session = tts_manager.create_session("dtmf_init", language="en", voice="priya")
         
         try:
-            result = await tts_service.convert_response_to_speech(
-                call_id="dtmf_init",
-                text=lang_selection_text,
-                language="en",
-                voice="priya",
-                timeout_seconds=8
-            )
+            # 1. Generate language selection prompt (English)
+            logger.info("[DTMFPrompts] 🎙️ Generating language selection prompt...")
+            lang_selection_text = "Please select your language. Press 1 for English, Press 2 for Hindi, Press 3 for Bengali."
             
-            if result.get('success') and result.get('audio_data'):
-                _dtmf_prompts_cache['language_selection'] = result['audio_data']
-                logger.info(f"[DTMFPrompts] ✅ Language selection prompt generated: {len(result['audio_data'])} bytes")
-            else:
-                logger.warning("[DTMFPrompts] ⚠️ Failed to generate language selection prompt")
+            try:
+                result = await tts_service.convert_response_to_speech(
+                    call_id="dtmf_init",
+                    text=lang_selection_text,
+                    language="en",
+                    voice="priya",
+                    timeout_seconds=8
+                )
                 
-        except Exception as e:
-            logger.warning(f"[DTMFPrompts] ⚠️ Error generating language selection: {e}")
-        
-        # 2. Generate English greeting
-        logger.info("[DTMFPrompts] 🎙️ Generating English greeting...")
-        greeting_en_text = "Hello! Welcome to Apollo Healthcare. I'm here to help you understand our health packages and book your wellness checkup. How can I assist you today?"
-        
-        try:
-            result = await tts_service.convert_response_to_speech(
-                call_id="dtmf_init",
-                text=greeting_en_text,
-                language="en",
-                voice="priya",
-                timeout_seconds=8
-            )
+                if result.get('success') and result.get('audio_data'):
+                    _dtmf_prompts_cache['language_selection'] = result['audio_data']
+                    logger.info(f"[DTMFPrompts] ✅ Language selection prompt generated: {len(result['audio_data'])} bytes")
+                else:
+                    logger.warning("[DTMFPrompts] ⚠️ Failed to generate language selection prompt")
+                    
+            except Exception as e:
+                logger.warning(f"[DTMFPrompts] ⚠️ Error generating language selection: {e}")
             
-            if result.get('success') and result.get('audio_data'):
-                _dtmf_prompts_cache['greeting_en'] = result['audio_data']
-                logger.info(f"[DTMFPrompts] ✅ English greeting generated: {len(result['audio_data'])} bytes")
-            else:
-                logger.warning("[DTMFPrompts] ⚠️ Failed to generate English greeting")
-                
-        except Exception as e:
-            logger.warning(f"[DTMFPrompts] ⚠️ Error generating English greeting: {e}")
-        
-        # 3. Generate Hindi greeting
-        logger.info("[DTMFPrompts] 🎙️ Generating Hindi greeting...")
-        greeting_hi_text = "नमस्ते! अपोलो हेल्थकेयर में आपका स्वागत है। मैं आपको हमारे स्वास्थ्य पैकेजों को समझने और आपकी वेलनेस चेकअप बुक करने में मदद करने के लिए यहां हूं। मैं आपकी कैसे मदद कर सकता हूं?"
-        
-        try:
-            result = await tts_service.convert_response_to_speech(
-                call_id="dtmf_init",
-                text=greeting_hi_text,
-                language="hi",
-                voice="priya",
-                timeout_seconds=8
-            )
+            # 2. Generate English greeting
+            logger.info("[DTMFPrompts] 🎙️ Generating English greeting...")
+            greeting_en_text = "Hello! Welcome to Apollo Healthcare. I'm here to help you understand our health packages and book your wellness checkup. How can I assist you today?"
             
-            if result.get('success') and result.get('audio_data'):
-                _dtmf_prompts_cache['greeting_hi'] = result['audio_data']
-                logger.info(f"[DTMFPrompts] ✅ Hindi greeting generated: {len(result['audio_data'])} bytes")
-            else:
-                logger.warning("[DTMFPrompts] ⚠️ Failed to generate Hindi greeting")
+            try:
+                result = await tts_service.convert_response_to_speech(
+                    call_id="dtmf_init",
+                    text=greeting_en_text,
+                    language="en",
+                    voice="priya",
+                    timeout_seconds=8
+                )
                 
-        except Exception as e:
-            logger.warning(f"[DTMFPrompts] ⚠️ Error generating Hindi greeting: {e}")
-        
-        # 4. Generate Bengali greeting
-        logger.info("[DTMFPrompts] 🎙️ Generating Bengali greeting...")
-        greeting_bn_text = "আপনাকে স্বাগতম অ্যাপোলো হেলথকেয়ারে। আমি আপনাকে আমাদের স্বাস্থ্য প্যাকেজগুলি বুঝতে এবং আপনার সুস্থতা পরীক্ষা বুক করতে সাহায্য করতে এখানে আছি। আমি আপনাকে কীভাবে সাহায্য করতে পারি?"
-        
-        try:
-            result = await tts_service.convert_response_to_speech(
-                call_id="dtmf_init",
-                text=greeting_bn_text,
-                language="bn",
-                voice="priya",
-                timeout_seconds=8
-            )
+                if result.get('success') and result.get('audio_data'):
+                    _dtmf_prompts_cache['greeting_en'] = result['audio_data']
+                    logger.info(f"[DTMFPrompts] ✅ English greeting generated: {len(result['audio_data'])} bytes")
+                else:
+                    logger.warning("[DTMFPrompts] ⚠️ Failed to generate English greeting")
+                    
+            except Exception as e:
+                logger.warning(f"[DTMFPrompts] ⚠️ Error generating English greeting: {e}")
             
-            if result.get('success') and result.get('audio_data'):
-                _dtmf_prompts_cache['greeting_bn'] = result['audio_data']
-                logger.info(f"[DTMFPrompts] ✅ Bengali greeting generated: {len(result['audio_data'])} bytes")
-            else:
-                logger.warning("[DTMFPrompts] ⚠️ Failed to generate Bengali greeting")
+            # 3. Generate Hindi greeting
+            logger.info("[DTMFPrompts] 🎙️ Generating Hindi greeting...")
+            greeting_hi_text = "नमस्ते! अपोलो हेल्थकेयर में आपका स्वागत है। मैं आपको हमारे स्वास्थ्य पैकेजों को समझने और आपकी वेलनेस चेकअप बुक करने में मदद करने के लिए यहां हूं। मैं आपकी कैसे मदद कर सकता हूं?"
+            
+            try:
+                result = await tts_service.convert_response_to_speech(
+                    call_id="dtmf_init",
+                    text=greeting_hi_text,
+                    language="hi",
+                    voice="priya",
+                    timeout_seconds=8
+                )
                 
-        except Exception as e:
-            logger.warning(f"[DTMFPrompts] ⚠️ Error generating Bengali greeting: {e}")
+                if result.get('success') and result.get('audio_data'):
+                    _dtmf_prompts_cache['greeting_hi'] = result['audio_data']
+                    logger.info(f"[DTMFPrompts] ✅ Hindi greeting generated: {len(result['audio_data'])} bytes")
+                else:
+                    logger.warning("[DTMFPrompts] ⚠️ Failed to generate Hindi greeting")
+                    
+            except Exception as e:
+                logger.warning(f"[DTMFPrompts] ⚠️ Error generating Hindi greeting: {e}")
+            
+            # 4. Generate Bengali greeting
+            logger.info("[DTMFPrompts] 🎙️ Generating Bengali greeting...")
+            greeting_bn_text = "আপনাকে স্বাগতম অ্যাপোলো হেলথকেয়ারে। আমি আপনাকে আমাদের স্বাস্থ্য প্যাকেজগুলি বুঝতে এবং আপনার সুস্থতা পরীক্ষা বুক করতে সাহায্য করতে এখানে আছি। আমি আপনাকে কীভাবে সাহায্য করতে পারি?"
+            
+            try:
+                result = await tts_service.convert_response_to_speech(
+                    call_id="dtmf_init",
+                    text=greeting_bn_text,
+                    language="bn",
+                    voice="priya",
+                    timeout_seconds=8
+                )
+                
+                if result.get('success') and result.get('audio_data'):
+                    _dtmf_prompts_cache['greeting_bn'] = result['audio_data']
+                    logger.info(f"[DTMFPrompts] ✅ Bengali greeting generated: {len(result['audio_data'])} bytes")
+                else:
+                    logger.warning("[DTMFPrompts] ⚠️ Failed to generate Bengali greeting")
+                    
+            except Exception as e:
+                logger.warning(f"[DTMFPrompts] ⚠️ Error generating Bengali greeting: {e}")
+            
+            logger.info("[DTMFPrompts] ✅✅✅ DTMF prompts initialization complete")
+            return True
         
-        logger.info("[DTMFPrompts] ✅✅✅ DTMF prompts initialization complete")
-        return True
+        finally:
+            # Clean up the temporary session
+            tts_manager.close_session("dtmf_init")
+            tts_manager.cleanup_session("dtmf_init")
         
     except Exception as e:
         logger.error(f"[DTMFPrompts] ❌ Error initializing DTMF prompts: {e}", exc_info=True)

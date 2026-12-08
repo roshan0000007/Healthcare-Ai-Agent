@@ -274,12 +274,9 @@ async def handle_stasis_start(event: Dict[str, Any]) -> bool:
         log.info(f"[ARI] 📢 Playing INITIAL language selection message: {call_id}")
         
         try:
-            from ..voice.dtmf_prompts import init_dtmf_prompts, get_language_selection_audio
+            from ..voice.dtmf_prompts import get_language_selection_audio
             
-            # Ensure DTMF prompts are initialized
-            await init_dtmf_prompts()
-            
-            # Get pre-generated language selection prompt (always English, plays first)
+            # Get pre-generated language selection prompt (cached from ARI WebSocket init)
             selection_audio = get_language_selection_audio()
             
             if selection_audio and media_session:
@@ -289,9 +286,9 @@ async def handle_stasis_start(event: Dict[str, Any]) -> bool:
                 log.info(f"[ARI]    ✅ Language selection prompt sent to caller")
                 log.info(f"[ARI]    └─ Now waiting for DTMF digit (1=English, 2=Hindi, 3=Bengali)")
             else:
-                log.warning(f"[ARI]    ⚠️ Could not get language selection audio, continuing anyway")
+                log.warning(f"[ARI]    ⚠️ Could not get language selection audio (not cached), continuing anyway")
         except Exception as e:
-            log.warning(f"[ARI] Error playing language selection prompt: {e}")
+            log.warning(f"[ARI] Error playing language selection prompt: {e}", exc_info=True)
             # Don't fail - DTMF will still be captured by ARI
         
         

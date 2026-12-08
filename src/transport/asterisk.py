@@ -281,6 +281,24 @@ async def _websocket_event_loop():
                 log.info(f"[ARI-WS] ✅ Connected to Asterisk ARI as app '{STASIS_APP}'")
                 log.info("[ARI-WS] Listening for Stasis events...")
                 
+                # ========== Initialize DTMF Prompts on WebSocket Connect ==========
+                try:
+                    from ..voice.dtmf_prompts import init_dtmf_prompts, get_cache_stats
+                    log.info("[ARI-WS] 📢 Initializing DTMF language selection prompts...")
+                    dtmf_success = await init_dtmf_prompts()
+                    if dtmf_success:
+                        cache_stats = get_cache_stats()
+                        log.info(f"[ARI-WS] ✅ DTMF prompts initialized")
+                        log.info(f"[ARI-WS]    ├─ Language selection prompt: {cache_stats['language_selection_cached']}")
+                        log.info(f"[ARI-WS]    ├─ English greeting: {cache_stats['greeting_en_cached']}")
+                        log.info(f"[ARI-WS]    ├─ Hindi greeting: {cache_stats['greeting_hi_cached']}")
+                        log.info(f"[ARI-WS]    ├─ Bengali greeting: {cache_stats['greeting_bn_cached']}")
+                        log.info(f"[ARI-WS]    └─ Total cache: {cache_stats['total_cache_size_mb']} MB")
+                    else:
+                        log.warning("[ARI-WS] ⚠️ DTMF prompts initialization failed, but continuing...")
+                except Exception as e:
+                    log.warning(f"[ARI-WS] ⚠️ Error initializing DTMF prompts: {e}")
+                
                 # Comprehensive connection logging
                 log.info("=" * 80)
                 log.info(f"[ASTERISK-CONNECTION] ===== ASTERISK ARI WEBSOCKET CONNECTED =====")

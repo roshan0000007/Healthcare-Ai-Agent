@@ -40,8 +40,8 @@ class TTSConfig:
     voice: str = "priya"              # Female receptionist voice (friendly, professional)
     language: str = "en"              # Language code
     speaking_rate: float = 0.95       # Slightly slower for clarity (0.5 to 2.0)
-    pitch: float = 1.0                # Natural pitch
-    volume: float = 0.95              # Slightly lower for natural tone (0.0 to 1.0)
+    pitch: float = 0.0                # Natural pitch (range: -0.5 to 0.5)
+    volume: float = 0.95              # Slightly lower for natural tone (0.1 to 2.5)
     
     # Audio output settings
     sample_rate: int = 16000          # Hz (16000 for telephony)
@@ -165,7 +165,8 @@ def get_default_tts_config(provider: TTSProvider = None, language: str = 'en', v
         api_key=os.getenv('SARVAM_API_KEY') or os.getenv('TTS_API_KEY'),
         sample_rate=int(os.getenv('TTS_SAMPLE_RATE', '16000')),
         speaking_rate=float(os.getenv('TTS_SPEAKING_RATE', '1.0')),
-        pitch=float(os.getenv('TTS_PITCH', '1.0')),
+        pitch=float(os.getenv('TTS_PITCH', '0.0')),
+        volume=float(os.getenv('TTS_VOLUME', '0.95')),
     )
     
     return config
