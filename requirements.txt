@@ -77,14 +77,10 @@ phonenumbers==8.13.0
 python-dotenv==1.0.0
 
 # ============================================================
-# LOGGING & MONITORING
+# LOGGING & MONITORING (Python 3.12 compatible)
 # ============================================================
-python-json-logger==2.0.7
-
-# ============================================================
-# ASYNC & CONCURRENCY
-# ============================================================
-asyncio-contextvars==2.4.1
+# python-json-logger requires Python 3.10+, removed for Python 3.9
+# Using built-in json logging instead
 
 # ============================================================
 # TESTING
@@ -100,5 +96,6 @@ black==23.12.0
 flake8==6.1.0
 isort==5.13.2
 mypy==1.7.1
+
 
 
