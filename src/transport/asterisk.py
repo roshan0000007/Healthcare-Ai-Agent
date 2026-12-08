@@ -95,6 +95,21 @@ async def init_ari_session():
         log.info(f"[ARI]    Auth: {ARI_USER}@{ASTERISK_IP}:8088")
         log.info(f"[ARI]    Stasis App: {STASIS_APP}")
         log.info(f"[ARI]    Ready for bridge/ExternalMedia operations")
+        
+        # ✅ REGISTER EVENT HANDLERS FOR STASISSTART/END/DTMF
+        log.info(f"[ARI] 📍 Registering ARI event handlers...")
+        from ..handlers.ari_event_handler import route_ari_event
+        
+        # Register handlers for all event types
+        register_event_handler("StasisStart", lambda event: route_ari_event("StasisStart", event))
+        register_event_handler("StasisEnd", lambda event: route_ari_event("StasisEnd", event))
+        register_event_handler("ChannelDtmfReceived", lambda event: route_ari_event("ChannelDtmfReceived", event))
+        
+        log.info(f"[ARI] ✅ Event handlers registered:")
+        log.info(f"[ARI]    ✓ StasisStart → route_ari_event")
+        log.info(f"[ARI]    ✓ StasisEnd → route_ari_event")
+        log.info(f"[ARI]    ✓ ChannelDtmfReceived → route_ari_event")
+        
         return _ari_session
     except Exception as e:
         log.error(f"[ARI] ❌ HTTP Session initialization failed: {e}")
@@ -357,12 +372,18 @@ async def _dispatch_event(event: Dict[str, Any]):
     """
     try:
         event_type = event.get("type")
+        
+        # Log all events
+        log.info(f"[ARI-EVENT] 📨 Received event: {event_type}")
 
         if event_type in _event_handlers:
             handler = _event_handlers[event_type]
+            log.debug(f"[ARI-EVENT] 🔄 Dispatching {event_type} to registered handler")
             await handler(event)
+            log.debug(f"[ARI-EVENT] ✅ Handler completed for {event_type}")
         else:
-            log.debug(f"[ARI-WS] No handler for event type: {event_type}")
+            log.warning(f"[ARI-EVENT] ⚠️  No handler registered for event type: {event_type}")
+            log.debug(f"[ARI-EVENT]    Available handlers: {list(_event_handlers.keys())}")
 
     except Exception as e:
         log.error(f"[ARI-WS] Event dispatch error: {e}", exc_info=True)
