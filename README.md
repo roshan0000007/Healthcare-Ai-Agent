@@ -7,51 +7,75 @@ A production-ready AI-powered voice agent for healthcare applications, built wit
 - **Redis** - Session management
 - **MySQL** - Call logging
 - **ChromaDB** - Vector database for RAG
-- **Python 3.11** - Runtime
-- **CentOS Stream 9** - Target OS
+- **Python 3.12** - Runtime (3.11+ supported)
+- **Multi-OS** - Windows, Linux, macOS
 
 ---
 
-## Quick Start
+## 🚀 Quick Start (Choose Your OS)
 
 ### Prerequisites
-- Python 3.11+
+- **Python 3.12** (or 3.11)
 - Redis running
 - MySQL running
 - Asterisk with ARI enabled
 - API keys: Groq, Sarvam
 
-### 60-Second Setup
+### ⚡ 60-Second Setup
 
+#### Windows (PowerShell)
+```powershell
+# 1. Clone repo
+git clone <repo_url>
+cd Apollo-Healthcare
+
+# 2. Create environment with Python 3.12
+python -m venv venv_3.12
+.\venv_3.12\Scripts\Activate.ps1
+
+# 3. Install dependencies
+pip install -r requirements.txt
+
+# 4. Configure
+copy .env.example .env
+# Edit .env with your values
+
+# 5. Verify
+python scripts/check_ari.py
+
+# 6. Run
+python main.py
+
+# 7. Test: Place call to 7971100726
+```
+
+#### Linux/macOS (Bash)
 ```bash
 # 1. Clone repo
 git clone <repo_url>
 cd Apollo-Healthcare
 
-# 2. Create environment
-conda create -n apollo python=3.11
-conda activate apollo
+# 2. Create environment with Python 3.12
+python3.12 -m venv venv_3.12
+source venv_3.12/bin/activate
 
 # 3. Install dependencies
 pip install -r requirements.txt
 
 # 4. Configure
 cp .env.example .env
-# Edit .env with your values:
-# - ARI_URL, ARI_USER, ARI_PASS
-# - GROQ_API_KEY, SARVAM_API_KEY
-# - Database credentials
-# - Redis host
+# Edit .env with your values
 
-# 5. Verify setup
+# 5. Verify
 python scripts/check_ari.py
 
 # 6. Run
 python main.py
 
-# 7. Test (place call to 7971100726)
-# Follow: docs/CALL_TEST.md
+# 7. Test: Place call to 7971100726
 ```
+
+**For detailed Python 3.12 setup**: See `PYTHON_3_12_SETUP.md`
 
 ---
 
@@ -61,16 +85,33 @@ python main.py
 
 #### 1.1 Python Virtual Environment
 
-**On CentOS Stream 9:**
-```bash
-# Install Python 3.11 and conda
-sudo yum install conda
-conda create -n apollo python=3.11 -y
-conda activate apollo
+**Windows:**
+```powershell
+# Install Python 3.12
+# Download from https://www.python.org/downloads/
+# Or: choco install python --version=3.12.0
 
-# Or use venv if conda not available
-python3.11 -m venv venv
-source venv/bin/activate
+# Create virtual environment
+python -m venv venv_3.12
+.\venv_3.12\Scripts\Activate.ps1
+
+# Verify
+python --version  # Should show 3.12.x
+```
+
+**Linux/macOS:**
+```bash
+# Install Python 3.12
+# macOS: brew install python@3.12
+# Ubuntu: sudo apt-get install python3.12
+# CentOS: sudo yum install python3.12
+
+# Create virtual environment
+python3.12 -m venv venv_3.12
+source venv_3.12/bin/activate
+
+# Verify
+python --version  # Should show 3.12.x
 ```
 
 #### 1.2 Clone Repository
@@ -81,6 +122,10 @@ cd Apollo-Healthcare
 
 #### 1.3 Install Dependencies
 ```bash
+# Upgrade pip, setuptools, wheel (important for Python 3.12)
+python -m pip install --upgrade pip setuptools wheel
+
+# Install requirements
 pip install -r requirements.txt
 
 # Verify installation
@@ -91,8 +136,13 @@ python -c "import src; import redis; import groq; print('✅ Dependencies OK')"
 
 #### 2.1 Create .env File
 ```bash
+# Windows:
+copy .env.example .env
+
+# Linux/macOS:
 cp .env.example .env
-nano .env  # or use your preferred editor
+
+# Edit with your editor (VS Code, nano, vim, etc.)
 ```
 
 #### 2.2 Required Settings

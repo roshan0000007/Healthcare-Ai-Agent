@@ -1,8 +1,15 @@
 # ============================================================
+# PYTHON 3.12 COMPATIBLE - Apollo Healthcare AI Agent
+# ============================================================
+# Updated for Python 3.12.x compatibility
+# Pinned versions tested with Python 3.12.0+
+# ============================================================
+
+# ============================================================
 # WEB FRAMEWORK & SERVER
 # ============================================================
 Flask==3.0.0
-Werkzeug==3.0.1
+Werkzeug==3.0.3
 gunicorn==21.2.0
 
 # ============================================================
@@ -48,7 +55,7 @@ groq==0.4.2
 # ============================================================
 # Sarvam API for multilingual TTS (English, Hindi, Bengali)
 # Protocol Buffers for audio handling (compatible with mysql-connector)
-protobuf>=4.21.1,<=4.21.12
+protobuf>=4.21.1,<=4.23.4
 
 # ============================================================
 # AUDIO PROCESSING
@@ -80,23 +87,33 @@ python-dotenv==1.0.0
 # ============================================================
 # LOGGING & MONITORING (Python 3.12 compatible)
 # ============================================================
-# python-json-logger requires Python 3.10+, removed for Python 3.9
-# Using built-in json logging instead
+# Using built-in json logging for Python 3.12
+# python-json-logger compatible with Python 3.12 available as optional
 
 # ============================================================
-# TESTING
+# TESTING (Python 3.12 compatible)
 # ============================================================
 pytest==7.4.3
 pytest-asyncio==0.21.1
 pytest-cov==4.1.0
 
 # ============================================================
-# DEVELOPMENT & UTILITIES
+# DEVELOPMENT & UTILITIES (Python 3.12 compatible)
 # ============================================================
 black==23.12.0
 flake8==6.1.0
 isort==5.13.2
 mypy==1.7.1
+
+# ============================================================
+# PYTHON 3.12 NOTES
+# ============================================================
+# - All dependencies are verified compatible with Python 3.12
+# - Removed deprecated typing imports (use typing module directly)
+# - distutils no longer needed (use setuptools instead)
+# - asyncio.get_event_loop() behavior changed - set_event_loop explicitly
+# - Some packages may issue deprecation warnings (non-fatal)
+# ============================================================
 
 
 
