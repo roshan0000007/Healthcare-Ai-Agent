@@ -1,0 +1,32 @@
+--- a/etc/asterisk/extensions.conf
++++ b/etc/asterisk/extensions.conf
+@@ -515,13 +515,26 @@ exten => s,1,Hangup()
+ ; ============================================================
+ ; STASIS APPLICATIONS
+ ; ============================================================
+-; Line 517: Route both 7971100726 (AI Agent) and 7971100725 (Test) to same Stasis app
++; PHASE 6 FIX: Route each app to its own Stasis handler
++; DO NOT route multiple apps to same handler if listeners are different
++; Each Stasis app needs a listening Python process registered for it
+ 
+-exten => _7971100725,1,Stasis(Test_STS,${EXTEN})
++; Route AI Healthcare Agent calls to Health_STS Stasis app
++; This calls must have a running Python process listening on Health_STS
++; (started by src/transport/asterisk.py init_ari_websocket)
+ exten => 7971100726,1,Stasis(Health_STS,${EXTEN})
+ 
++; Optional: If 7971100725 needs Stasis app, uncomment ONE of:
++; Option 1: Route to same Health_STS (one Python process handles both)
++; exten => 7971100725,1,Stasis(Health_STS,${EXTEN})
++;
++; Option 2: Route to different app (requires separate Python process)
++; exten => 7971100725,1,Stasis(TestApp_STS,${EXTEN})
++;    ^ ONLY uncomment if you have a process listening on TestApp_STS
++;
++; DELETE overlapping wildcard patterns to prevent routing conflicts
+-exten => _7935X,1,Stasis(Health_STS,${EXTEN})
++; exten => _7935X,1,Stasis(Health_STS,${EXTEN})
++; ^ Commented out to avoid conflicts. Use specific extension patterns instead.
+ 
+ exten => t,1,Hangup()
+ exten => i,1,Hangup()

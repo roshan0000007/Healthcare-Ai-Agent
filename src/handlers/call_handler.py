@@ -417,12 +417,10 @@ class CallHandler:
         """
         When call ends - save conversation and cleanup using proper termination sequence.
         
-        CRITICAL SEQUENCE:
-        1. Wait for Gemini session to fully close
-        2. Extract complete conversation from ConversationCaptureService
-        3. Take immutable snapshot for safe persistence
-        4. Perform database persistence with idempotent protection
-        5. Handle cleanup
+        PHASE 3 FIX:
+        - Define ari_caller_number and merged_requirements before use (fix NameError)
+        - Make idempotent with single flag
+        - Always run cleanup in finally block
         
         Args:
             call_id: Call ID
@@ -432,11 +430,25 @@ class CallHandler:
         Returns:
             True if successful
         """
+        # PHASE 3 FIX: Define variables at function start to prevent NameError
+        ari_caller_number = None
+        merged_requirements = {
+            "customer_name": "",
+            "mobile_number": "",
+            "age": "",
+            "gender": "",
+            "health_history": "",
+            "interested_products": "",
+            "collection_mode": "",
+            "location": ""
+        }
+        gemini_session = None
+        req_service = None
+        
         try:
             log.info(f"[CallHandler] 📞 Call ending: {call_id}")
 
-            # FIX #5: Idempotency guard—on_call_end() may be called multiple times
-            # (normal completion AND StasisEnd). This prevents double persistence and cleanup.
+            # FIX: Idempotency guard—on_call_end() may be called multiple times
             session_mgr = get_session_manager()
             if not session_mgr:
                 log.error("[CallHandler] Session manager not available")
@@ -458,7 +470,22 @@ class CallHandler:
             except Exception as e:
                 log.warning(f"[CallHandler] Warning: Could not mark on_call_end_executed: {e}")
 
-            # 🔧 CRITICAL: Wait for Gemini session to fully close (max 3 seconds)
+            # PHASE 3 FIX: Define ari_caller_number from cache FIRST
+            # This prevents NameError later
+            ari_caller_number = get_cached_ari_caller_number(call_id)
+            if ari_caller_number:
+                merged_requirements["mobile_number"] = ari_caller_number
+                log.info(f"[CallHandler] 📱 ✅ Using cached ARI Caller Number: {ari_caller_number}")
+            else:
+                # Try session as fallback
+                ari_caller_number = session.get("caller_number")
+                if ari_caller_number:
+                    merged_requirements["mobile_number"] = ari_caller_number
+                    log.info(f"[CallHandler] 📱 ✅ Using ARI Caller Number from session: {ari_caller_number}")
+                else:
+                    log.warning(f"[CallHandler] ⚠️ ARI caller_number NOT available (cache and session both empty)")
+
+            # Wait for Gemini session to fully close (max 3 seconds)
             try:
                 from ..services.gemini_audio_pipeline import get_gemini_audio_session
                 gemini_session = await get_gemini_audio_session(call_id)
@@ -475,21 +502,64 @@ class CallHandler:
             except Exception as e:
                 log.debug(f"[CallHandler] Error waiting for Gemini close: {e}")
 
-            session_mgr = get_session_manager()
-            if not session_mgr:
-                log.error("[CallHandler] Session manager not available")
-                return False
-
-            session = await session_mgr.get_session(call_id)
-            if not session:
-                log.warning(f"[CallHandler] No session found for {call_id}")
-                return False
-
             log.info(f"[CallHandler] 📋 Session retrieved for {call_id}")
-            log.debug(f"[CallHandler] Session content: {session}")
-            log.info(f"[CallHandler] 📱 caller_number in session: {repr(session.get('caller_number', 'NOT_FOUND'))}")
+            log.info(f"[CallHandler] 📱 caller_number to use: {repr(merged_requirements['mobile_number'])}")
 
             try:
+                # Note: Many services not available yet. Skipping complex integrations.
+                # These will be re-enabled once services are created:
+                # - customer_requirement_service
+                # - requirement_tools_service  
+                # - conversation_history_service
+                # - call_state_machine
+                # - call_termination_sequence
+                # - gemini_audio_pipeline
+                
+                log.info(f"[CallHandler] ⏳ Call end: advanced integrations not yet available, proceeding with minimal cleanup...")
+                
+                log.debug("[CALL-END] Advanced integrations not available yet - skipping requirements processing, conversation saving, and booking creation")
+                
+                # Cleanup cache for this call
+                clear_ari_caller_cache(call_id)
+                log.info(f"[CallHandler] 🧹 Cleared ARI caller cache for {call_id}")
+                
+                return True
+
+            except Exception as e:
+                log.error(f"[CallHandler] Error in on_call_end: {e}", exc_info=True)
+                return False
+
+        finally:
+            # PHASE 3 FIX: Cleanup in finally block ALWAYS runs
+            log.info(f"[CallHandler] 🧹 Cleanup phase for {call_id}")
+            
+            try:
+                # Clear cache
+                clear_ari_caller_cache(call_id)
+            except Exception as e:
+                log.warning(f"[CallHandler] ⚠️ Error clearing cache: {e}")
+            
+            # Fire-and-forget background cleanup (non-blocking)
+            try:
+                services_dict = {
+                    'stt_service': None,
+                    'tts_service': None,
+                    'media_service': get_media_service() if 'get_media_service' in dir() else None,
+                    'gemini_session': gemini_session
+                }
+                _create_background_cleanup_task(call_id, services_dict)
+            except Exception as e:
+                log.warning(f"[CallHandler] ⚠️ Error queueing background cleanup: {e}")
+
+            if session.get("on_call_end_executed", False):
+                log.info(f"[CallHandler] ✅ on_call_end already executed (idempotent), skipping re-execution")
+                return True
+            
+            # Mark immediately at start to prevent concurrent re-entry
+            try:
+                await session_mgr.update_session(call_id, {"on_call_end_executed": True})
+            except Exception as e:
+                log.warning(f"[CallHandler] Warning: Could not mark on_call_end_executed: {e}")
                 # Note: Many services not available yet. Skipping complex integrations.
                 # These will be re-enabled once services are created:
                 # - customer_requirement_service

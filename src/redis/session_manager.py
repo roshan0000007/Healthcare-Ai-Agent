@@ -41,7 +41,12 @@ class CallSessionManager:
         ttl_seconds: int = None
     ) -> Optional[Dict[str, Any]]:
         """
-        Create a new call session with TTL
+        Create a new call session with TTL (idempotent - returns existing if already exists)
+        
+        PHASE 5 FIX: Idempotency check
+        - If session already exists, return it (don't create duplicate)
+        - Only create if key doesn't exist
+        - Prevents multiple session creations from concurrent on_call_start calls
         
         Args:
             call_id: Call identifier
@@ -60,6 +65,13 @@ class CallSessionManager:
             # Build session key
             key = build_call_session_key(call_id, tenant_code)
             
+            # PHASE 5 FIX: Check if session already exists (idempotency)
+            existing_session = await get_session(key)
+            if existing_session:
+                logger.info(f"[SessionManager] ✅ Session already exists (idempotent): {call_id}")
+                logger.info(f"[SessionManager]    Returning existing session, not creating duplicate")
+                return existing_session
+            
             # Create session data
             session_data = {
                 'call_id': call_id,
@@ -69,6 +81,7 @@ class CallSessionManager:
                 'tenant_code': tenant_code or 'default',
                 'conversation': [],
                 'created_at': None,  # Timestamp set by set_session
+                'on_call_end_executed': False,  # Idempotency flag for on_call_end()
             }
             
             # Save to Redis with TTL

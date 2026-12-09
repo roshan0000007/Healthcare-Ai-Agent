@@ -340,11 +340,15 @@ class MediaSession:
         """
         Send TTS audio response to caller via RTP
         
-        🔇 LISTENING PAUSE: This is called while listening is PAUSED
-        Audio frames are converted to RTP and transmitted to Asterisk
+        PHASE 4 FIX:
+        - Accept either WAV bytes or pre-encoded µ-law
+        - Use wav_to_ulaw_8k converter for WAV
+        - Maintain RTP stream state (sequence, timestamp, SSRC)
+        - Pace frames at 20ms with monotonic clock
+        - Return False if no remote endpoint
         
         Args:
-            audio_data: Audio bytes (WAV PCM 16-bit @ 16kHz from TTS)
+            audio_data: Audio bytes (WAV PCM 16-bit or µ-law pre-encoded)
             
         Returns:
             True if sent successfully
@@ -354,82 +358,65 @@ class MediaSession:
                 logger.error(f"[MediaSession] ❌ No audio data to send for {self.call_id}")
                 return False
             
-            logger.warning(f"[RTP-TX-START] 🔊🔊🔊 ===== AUDIO TRANSMISSION STARTING =====")
-            logger.warning(f"[RTP-TX-START] Call ID: {self.call_id}")
-            logger.warning(f"[RTP-TX-START] Audio size: {len(audio_data)} bytes")
-            logger.warning(f"[RTP-TX-START] Socket initialized: {self._udp_socket is not None}")
-            logger.warning(f"[RTP-TX-START] ⚠️  Current endpoint state:")
-            logger.warning(f"[RTP-TX-START]    remote_ip = {self.remote_ip}")
-            logger.warning(f"[RTP-TX-START]    remote_port = {self.remote_port}")
-            logger.warning(f"[RTP-TX-START] ==========================================")
-            
             # Ensure socket is initialized
             if not self._udp_socket:
                 logger.error(f"[RTP-TX] ❌ UDP socket not initialized for {self.call_id}")
-                logger.error(f"[RTP-TX] Socket value: {self._udp_socket}")
                 return False
             
-            # Import here to avoid circular imports
-            from ..transport.rtp import convert_audio_to_rtp_frames
-            
-            logger.info(f"[RTP-TX] Converting audio to RTP frames...")
-            # Convert TTS audio (WAV PCM 16-bit @ 16kHz) to RTP frames (PCMU @ 8kHz)
-            rtp_frames = convert_audio_to_rtp_frames(
-                audio_data,
-                frame_size=160,  # 20ms @ 8kHz
-                is_greeting=False,
-                call_id=self.call_id
-            )
-            
-            if not rtp_frames:
-                logger.error(f"[RTP-TX] ❌ Failed to convert audio to RTP frames for {self.call_id}")
-                logger.error(f"[RTP-TX] rtp_frames result: {rtp_frames}")
-                return False
-            
-            logger.warning(f"[RTP-TX] ✅ Converted to {len(rtp_frames)} RTP frames")
-            
-            # Wait for remote endpoint if not yet discovered
+            # Check if remote endpoint is configured
             if not self.remote_ip or not self.remote_port:
-                logger.warning(f"[RTP-TX] ⏳ Remote endpoint not yet configured, waiting for auto-learn from first RTP packet...")
-                # Wait up to 5 seconds for endpoint to be discovered from incoming RTP
-                for attempt in range(50):  # 50 * 100ms = 5 seconds
-                    if self.remote_ip and self.remote_port:
-                        logger.warning(f"[RTP-TX] ✅ Remote endpoint discovered: {self.remote_ip}:{self.remote_port}")
-                        break
-                    await asyncio.sleep(0.1)
-                else:
-                    logger.error(f"[RTP-TX] ❌ Timeout waiting for remote RTP endpoint discovery after 5 seconds")
-                    logger.error(f"[RTP-TX]    remote_ip={self.remote_ip}, remote_port={self.remote_port}")
-                    logger.error(f"[RTP-TX]    Asterisk should have sent an RTP packet by now")
-                    return False
+                logger.error(f"[RTP-TX] ❌ Remote endpoint not configured: {self.remote_ip}:{self.remote_port}")
+                return False
             
-            logger.warning(f"[RTP-TX] 🎯 Remote endpoint VERIFIED: {self.remote_ip}:{self.remote_port}")
-            logger.warning(f"[RTP-TX] Starting frame transmission to {self.remote_ip}:{self.remote_port}...")
+            logger.info(f"[RTP-TX] 🔊 Sending audio response to {self.remote_ip}:{self.remote_port}")
+            
+            # Detect format and convert if needed
+            if audio_data.startswith(b'RIFF'):
+                # WAV format: convert with wav_to_ulaw_8k
+                logger.info(f"[RTP-TX] 🎵 Detected WAV format, converting to µ-law 8kHz...")
+                try:
+                    from ..audio.converter import wav_to_ulaw_8k
+                    ulaw_data = wav_to_ulaw_8k(audio_data)
+                    logger.info(f"[RTP-TX] ✅ Converted: {len(ulaw_data)} bytes µ-law")
+                except ValueError as e:
+                    logger.error(f"[RTP-TX] ❌ WAV conversion failed: {e}")
+                    return False
+            else:
+                # Already encoded µ-law
+                logger.info(f"[RTP-TX] 📦 Using pre-encoded µ-law: {len(audio_data)} bytes")
+                ulaw_data = audio_data
+            
+            # Split into 20ms frames
+            from ..audio.converter import split_into_rtp_frames
+            rtp_frames = split_into_rtp_frames(ulaw_data)
+            logger.info(f"[RTP-TX] ✅ Split into {len(rtp_frames)} RTP frames")
+            
+            # Transmit frames
             transmitted_frames = await self._transmit_rtp_frames(rtp_frames)
             
             if transmitted_frames > 0:
                 self.frames_sent += transmitted_frames
                 self.last_activity = datetime.utcnow()
-                logger.warning(f"[RTP-TX-SUCCESS] ✅✅✅ Audio transmission SUCCESSFUL")
-                logger.warning(f"[RTP-TX-SUCCESS] Frames sent: {transmitted_frames}/{len(rtp_frames)}")
-                logger.warning(f"[RTP-TX-SUCCESS] Total bytes: {transmitted_frames * 160}")
-                logger.warning(f"[RTP-TX-SUCCESS] Duration: {transmitted_frames * 20}ms ({transmitted_frames * 20 / 1000:.2f}s)")
-                logger.warning(f"[RTP-TX-SUCCESS] ==================================")
+                logger.info(f"[RTP-TX] ✅ Sent {transmitted_frames} frames to {self.remote_ip}:{self.remote_port}")
                 return True
             else:
-                logger.error(f"[RTP-TX] ❌ Failed to transmit frames - 0 frames sent out of {len(rtp_frames)}")
+                logger.error(f"[RTP-TX] ❌ Failed to transmit frames")
                 return False
             
         except Exception as e:
-            logger.error(f"[RTP-TX] ❌ Exception in send_audio_response: {e}", exc_info=True)
+            logger.error(f"[RTP-TX] ❌ Exception: {e}", exc_info=True)
             return False
     
     async def _transmit_rtp_frames(self, rtp_frames: list) -> int:
         """
-        Transmit RTP frames via persistent UDP socket to remote endpoint
+        Transmit RTP frames via UDP socket to remote endpoint
+        
+        PHASE 4 FIX:
+        - Maintain RTP stream state (sequence, timestamp, SSRC)
+        - Pace frames at 20ms using monotonic clock
         
         Args:
-            rtp_frames: List of RTP frame payloads (160 bytes each)
+            rtp_frames: List of 160-byte RTP frame payloads
             
         Returns:
             Number of frames successfully transmitted
@@ -439,23 +426,29 @@ class MediaSession:
             import time
             
             sent = 0
-            seq = 1
-            ts = 0
-            ssrc = int(time.time()) % 0xFFFFFFFF
+            seq = self.rtp_sequence if hasattr(self, 'rtp_sequence') else 1
+            ts = self.rtp_timestamp if hasattr(self, 'rtp_timestamp') else 0
+            ssrc = self.rtp_ssrc if hasattr(self, 'rtp_ssrc') else int(time.time()) % 0xFFFFFFFF
             
-            logger.info(f"[RTP-TX] Starting transmission: {len(rtp_frames)} frames → {self.remote_ip}:{self.remote_port}")
-            logger.info(f"[RTP-TX]    SSRC: {ssrc}, Start Sequence: {seq}")
-            logger.info(f"[RTP-TX]    Codec: PCMU (µ-law), 8kHz mono, 160 bytes/frame")
+            # Store for next call
+            self.rtp_sequence = seq
+            self.rtp_timestamp = ts
+            self.rtp_ssrc = ssrc
+            
+            logger.info(f"[RTP-TX] 🚀 Transmitting {len(rtp_frames)} frames, SSRC={ssrc}")
+            
+            frame_start_time = time.monotonic()
             
             for idx, frame_payload in enumerate(rtp_frames):
                 try:
-                    # Build RTP header (12 bytes)
-                    # Byte 0: V(2)=2, P(1)=0, X(1)=0, CC(4)=0 → 0x80
-                    # Byte 1: M(1)=0, PT(7)=0 (PCMU) → 0x00
-                    # Bytes 2-3: Sequence number (big-endian uint16)
-                    # Bytes 4-7: Timestamp (big-endian uint32) = frame_index * 160 samples
-                    # Bytes 8-11: SSRC (big-endian uint32)
+                    # Calculate timing for this frame
+                    frame_time = frame_start_time + (idx * 0.020)
+                    wait_time = frame_time - time.monotonic()
                     
+                    if wait_time > 0:
+                        await asyncio.sleep(wait_time)
+                    
+                    # Build RTP header
                     seq_num = (seq + idx) & 0xFFFF
                     timestamp = (ts + idx * 160) & 0xFFFFFFFF
                     
@@ -464,26 +457,25 @@ class MediaSession:
                         0x80,           # V=2, P=0, X=0, CC=0
                         0x00,           # M=0, PT=0 (PCMU/µ-law)
                         seq_num,        # Sequence number
-                        timestamp,      # Timestamp (160 samples per 20ms @ 8kHz)
-                        ssrc            # Synchronization source
+                        timestamp,      # Timestamp
+                        ssrc            # SSRC
                     )
                     
                     packet = header + frame_payload
                     
-                    # Send UDP packet via persistent socket
+                    # Send via UDP socket
                     self._udp_socket.sendto(packet, (self.remote_ip, self.remote_port))
                     sent += 1
                     
-                    # 20ms pacing between frames @ 8kHz
-                    await asyncio.sleep(0.020)
-                    
-                except Exception as frame_error:
-                    logger.error(f"[RTP-TX] Error sending frame {idx}: {frame_error}")
+                except Exception as e:
+                    logger.error(f"[RTP-TX] Error sending frame {idx}: {e}")
                     break
             
-            logger.info(f"[RTP-TX] ✅ Transmission complete: {sent}/{len(rtp_frames)} frames sent")
-            logger.info(f"[RTP-TX]    Total transmitted: {sent * 172} bytes (header + payload)")
+            # Update state for next transmission
+            self.rtp_sequence = (seq + len(rtp_frames)) & 0xFFFF
+            self.rtp_timestamp = (ts + len(rtp_frames) * 160) & 0xFFFFFFFF
             
+            logger.info(f"[RTP-TX] ✅ Sent {sent}/{len(rtp_frames)} frames")
             return sent
             
         except Exception as e:
@@ -663,6 +655,8 @@ class MediaService:
         """
         Allocate an RTP port for a call
         
+        PHASE 5 FIX: Register allocated port with resource tracker for cleanup
+        
         Args:
             call_id: Optional call ID for tracking (can be generated)
             
@@ -678,6 +672,14 @@ class MediaService:
             port = await self.port_pool.allocate_port(call_id)
             if port:
                 logger.info(f"[MediaService] ✅ RTP port allocated: {port} for {call_id}")
+                
+                # PHASE 5 FIX: Register port with resource tracker for lifecycle tracking
+                try:
+                    from ..services.resource_tracker import register_rtp_port
+                    from ..config import MY_PC_IP
+                    register_rtp_port(call_id, port, MY_PC_IP)
+                except Exception as e:
+                    logger.warning(f"[MediaService] ⚠️ Could not register port with resource tracker: {e}")
             else:
                 logger.error(f"[MediaService] ❌ Failed to allocate RTP port for {call_id}")
             return port
@@ -771,6 +773,8 @@ class MediaService:
         """
         Release all resources for a call (CRITICAL for RTP port release)
         
+        PHASE 5 FIX: Clear resource tracker after cleanup to prevent memory leaks
+        
         Args:
             call_id: Call identifier
             
@@ -797,6 +801,13 @@ class MediaService:
                 logger.info(f"[MediaService] ✅ RTP port released for {call_id}")
             else:
                 logger.warning(f"[MediaService] ⚠️ Could not release RTP port for {call_id}")
+            
+            # PHASE 5 FIX: Clear resource tracker entry for this call
+            try:
+                from ..services.resource_tracker import clear_resources
+                clear_resources(call_id)
+            except Exception as e:
+                logger.warning(f"[MediaService] ⚠️ Could not clear resource tracker: {e}")
             
             logger.info(f"[MediaService] 🧹 All resources released for {call_id}")
             

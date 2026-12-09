@@ -14,42 +14,47 @@ APP_PORT = int(os.getenv('APP_PORT', 8118))
 LOG_LEVEL = os.getenv('LOG_LEVEL', 'INFO')
 
 # ============================================================
-# DATABASE CONFIGURATION - PASSWORD ALREADY ENCODED IN .ENV
+# DATABASE CONFIGURATION - PASSWORD MUST BE RAW IN .ENV
 # ============================================================
 DB_HOST = os.getenv('DB_HOST', 'localhost')
 DB_PORT = int(os.getenv('DB_PORT', 3306))
 DB_USER = os.getenv('DB_USER', 'root')
-DB_PASSWORD = os.getenv('DB_PASSWORD', '')  # Already URL-encoded in .env (e.g., Seatech%40123)
+DB_PASSWORD = os.getenv('DB_PASSWORD', '')  # Raw password from .env (e.g., "Seatech@123"), NOT pre-encoded
 DB_NAME = os.getenv('DB_NAME', 'apolloAi')
 
 # MySQL (Alternative naming convention)
 MYSQL_HOST = os.getenv('MYSQL_HOST', DB_HOST)
 MYSQL_PORT = int(os.getenv('MYSQL_PORT', DB_PORT))
 MYSQL_USER = os.getenv('MYSQL_USER', DB_USER)
-MYSQL_PASSWORD = os.getenv('MYSQL_PASSWORD', DB_PASSWORD)  # Already URL-encoded in .env
+MYSQL_PASSWORD = os.getenv('MYSQL_PASSWORD', DB_PASSWORD)  # Raw password, NOT pre-encoded
 MYSQL_DATABASE = os.getenv('MYSQL_DATABASE', DB_NAME)
 
 # ============================================================
 # BUILD SQLALCHEMY DATABASE URI WITH SAFE URL ENCODING
 # ============================================================
-# NOTE: Password is ALREADY encoded in .env (e.g., Seatech%40123)
-# We use it directly in URL.create() - SQLAlchemy will handle it correctly
-# 
-# Example in .env:
-#   DB_PASSWORD=Seatech%40123  (@ is encoded as %40)
-# 
-# This gets decoded by PyMySQL when connecting:
-#   Actual MySQL password: Seatech@123
+# DB_PASSWORD is RAW in .env (e.g., Seatech@123, not Seatech%40123).
+# We apply quote_plus exactly once when building the URI.
+# SQLAlchemy then passes it correctly to PyMySQL.
 
-# Build SQLALCHEMY_DATABASE_URI with quote_plus encoding
-# Password in .env is already encoded (e.g., Seatech%40123)
-# Apply quote_plus to handle any additional special characters
 encoded_password = quote_plus(str(MYSQL_PASSWORD))
 
 SQLALCHEMY_DATABASE_URI = f"mysql+pymysql://{MYSQL_USER}:{encoded_password}@{MYSQL_HOST}:{MYSQL_PORT}/{MYSQL_DATABASE}?charset=utf8mb4"
 
 SQLALCHEMY_TRACK_MODIFICATIONS = False
 SQLALCHEMY_ECHO = False  # Disable SQL echo to prevent logging credentials
+
+# Startup check: validate DB URI encoding
+def _check_db_encoding():
+    """Verify database URI encodes correctly without exposing password."""
+    try:
+        from sqlalchemy.engine import make_url
+        url = make_url(SQLALCHEMY_DATABASE_URI)
+        # If we reach here, URI is valid
+        return True
+    except Exception:
+        return False
+
+_DB_ENCODING_OK = _check_db_encoding()
 
 # ============================================================
 # REDIS CONFIGURATION
@@ -81,8 +86,13 @@ MY_PC_IP = os.getenv('MY_PC_IP', 'localhost')
 ARI_USER = os.getenv('ARI_USER', 'asterisk')
 ARI_PASS = os.getenv('ARI_PASS', '')
 
-# Build ARI URL from ASTERISK_IP (Asterisk ARI WebSocket endpoint)
-ARI_URL = f"ws://{ASTERISK_IP}:8088/ari/events"
+# Split ARI URLs: REST base and WebSocket separately
+ARI_URL = f"http://{ASTERISK_IP}:8088"           # REST base for ARI API calls
+ARI_WS_URL = f"ws://{ASTERISK_IP}:8088/ari/events"  # WebSocket for event stream
+
+# ARI HTTP timeout and reconnection settings
+ARI_HTTP_TIMEOUT_S = int(os.getenv('ARI_HTTP_TIMEOUT_S', 5))  # 5 second timeout for ARI REST calls
+ARI_CONNECT_RETRY_MAX_S = int(os.getenv('ARI_CONNECT_RETRY_MAX_S', 30))  # Max 30s for reconnection attempts
 
 PUBLIC_RTP_IP = os.getenv('PUBLIC_RTP_IP', '0.0.0.0')
 STASIS_APP = os.getenv('STASIS_APP', 'Health_STS')
@@ -170,6 +180,8 @@ LLM_MAX_TOKENS = int(os.getenv('LLM_MAX_TOKENS', 256))
 # ============================================================
 TTS_PROVIDER = os.getenv('TTS_PROVIDER', 'sarvam')
 SARVAM_TTS_MODEL = os.getenv('SARVAM_TTS_MODEL', 'bulbul:v3')
+# Sarvam bulbul:v3 supports 16000 Hz (confirmed from docs)
+# Keep at 16000; single resampler in audio pipeline handles conversion to 8000
 SARVAM_TTS_SAMPLE_RATE = int(os.getenv('SARVAM_TTS_SAMPLE_RATE', 16000))
 SARVAM_DEFAULT_VOICE = os.getenv('SARVAM_DEFAULT_VOICE', 'priya')
 

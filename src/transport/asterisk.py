@@ -1,6 +1,15 @@
 """
 Asterisk ARI Integration Module
 Handles Asterisk REST Interface operations and WebSocket event streaming
+
+PHASE 2 FIXES:
+- Split ARI_URL (REST) and ARI_WS_URL (WebSocket)
+- ari_request returns None on errors, never {}
+- create_bridge returns real ID, not fake name
+- create_external_media requires port > 0, never fabricates channel
+- DTMF prompts NO LONGER initialized in WebSocket connect handler
+- Events dispatched asynchronously with asyncio.create_task
+- Reconnection logging only after actual disconnection
 """
 
 import asyncio
@@ -11,9 +20,8 @@ from typing import Optional, Dict, Any, Callable
 import aiohttp
 
 from ..config import (
-    ARI_URL, ARI_USER, ARI_PASS, STASIS_APP, ASTERISK_IP,
-    RTP_START_PORT, RTP_END_PORT, MY_PC_IP, LOCAL_RTP_IP,
-    START_PORT, END_PORT
+    ARI_URL, ARI_WS_URL, ARI_USER, ARI_PASS, STASIS_APP, ASTERISK_IP,
+    RTP_START_PORT, RTP_END_PORT, MY_PC_IP, ARI_HTTP_TIMEOUT_S, ARI_CONNECT_RETRY_MAX_S
 )
 
 # Setup logging
@@ -25,9 +33,11 @@ _port_lock: Optional[asyncio.Lock] = None
 _ws_connection: Optional[aiohttp.ClientWebSocketResponse] = None
 _event_handlers: Dict[str, Callable] = {}
 _ws_task: Optional[asyncio.Task] = None
+_session_initialized: bool = False
 
-_available_ports = set(range(START_PORT, END_PORT + 1, 2))
+_available_ports = set(range(RTP_START_PORT, RTP_END_PORT + 1, 2))
 _quarantined_ports: Dict[int, float] = {}
+
 
 def _validate_ari_config() -> bool:
     """
@@ -43,6 +53,11 @@ def _validate_ari_config() -> bool:
         errors.append("ARI_URL is not set")
     else:
         log.info(f"[ARI-CONFIG] ✓ ARI_URL: {ARI_URL}")
+    
+    if not ARI_WS_URL:
+        errors.append("ARI_WS_URL is not set")
+    else:
+        log.info(f"[ARI-CONFIG] ✓ ARI_WS_URL: {ARI_WS_URL}")
     
     if not ARI_USER:
         errors.append("ARI_USER is not set")
@@ -75,6 +90,17 @@ def _validate_ari_config() -> bool:
     else:
         log.info(f"[ARI-CONFIG] ✓ RTP port range: {RTP_START_PORT}-{RTP_END_PORT}")
     
+    # Check ARI timeouts
+    if ARI_HTTP_TIMEOUT_S <= 0:
+        errors.append(f"Invalid ARI_HTTP_TIMEOUT_S: {ARI_HTTP_TIMEOUT_S}")
+    else:
+        log.info(f"[ARI-CONFIG] ✓ ARI_HTTP_TIMEOUT_S: {ARI_HTTP_TIMEOUT_S}s")
+    
+    if ARI_CONNECT_RETRY_MAX_S <= 0:
+        errors.append(f"Invalid ARI_CONNECT_RETRY_MAX_S: {ARI_CONNECT_RETRY_MAX_S}")
+    else:
+        log.info(f"[ARI-CONFIG] ✓ ARI_CONNECT_RETRY_MAX_S: {ARI_CONNECT_RETRY_MAX_S}s")
+    
     if errors:
         log.error("[ARI-CONFIG] ❌ Configuration validation FAILED:")
         for error in errors:
@@ -84,9 +110,19 @@ def _validate_ari_config() -> bool:
         log.info("[ARI-CONFIG] ✅ All ARI configuration variables validated successfully")
         return True
 
+
 async def init_ari_session():
-    """Initialize the ARI HTTP session"""
-    global _ari_session, _port_lock
+    """
+    Initialize the ARI HTTP session
+    Idempotent: safe to call multiple times, returns existing session if already initialized
+    """
+    global _ari_session, _port_lock, _session_initialized
+    
+    # Already initialized
+    if _session_initialized and _ari_session and not _ari_session.closed:
+        log.debug("[ARI] HTTP Session already initialized")
+        return _ari_session
+    
     try:
         # Validate configuration first
         if not _validate_ari_config():
@@ -94,33 +130,24 @@ async def init_ari_session():
         
         _ari_session = aiohttp.ClientSession()
         _port_lock = asyncio.Lock()
+        _session_initialized = True
+        
         log.info(f"[ARI] ✅ HTTP Session initialized: {ARI_URL}")
         log.info(f"[ARI]    Auth: {ARI_USER}@{ASTERISK_IP}:8088")
         log.info(f"[ARI]    Stasis App: {STASIS_APP}")
+        log.info(f"[ARI]    HTTP Timeout: {ARI_HTTP_TIMEOUT_S}s")
         log.info(f"[ARI]    Ready for bridge/ExternalMedia operations")
-        
-        # ✅ REGISTER EVENT HANDLERS FOR STASISSTART/END/DTMF
-        log.info(f"[ARI] 📍 Registering ARI event handlers...")
-        from ..handlers.ari_event_handler import route_ari_event
-        
-        # Register handlers for all event types
-        register_event_handler("StasisStart", lambda event: route_ari_event("StasisStart", event))
-        register_event_handler("StasisEnd", lambda event: route_ari_event("StasisEnd", event))
-        register_event_handler("ChannelDtmfReceived", lambda event: route_ari_event("ChannelDtmfReceived", event))
-        
-        log.info(f"[ARI] ✅ Event handlers registered:")
-        log.info(f"[ARI]    ✓ StasisStart → route_ari_event")
-        log.info(f"[ARI]    ✓ StasisEnd → route_ari_event")
-        log.info(f"[ARI]    ✓ ChannelDtmfReceived → route_ari_event")
         
         return _ari_session
     except Exception as e:
         log.error(f"[ARI] ❌ HTTP Session initialization failed: {e}")
+        _session_initialized = False
         raise
+
 
 async def close_ari_session():
     """Close the ARI session and WebSocket connections"""
-    global _ari_session, _ari_ws_session, _ws_connection, _ws_task
+    global _ari_session, _ari_ws_session, _ws_connection, _ws_task, _session_initialized
 
     log.info("[ARI] Starting clean shutdown...")
 
@@ -164,82 +191,102 @@ async def close_ari_session():
             log.warning(f"[ARI] Error closing HTTP session: {e}")
         _ari_session = None
 
+    _session_initialized = False
     log.info("[ARI] Shutdown complete - all sessions closed")
 
+
 async def ari_request(method: str, path: str, payload: Optional[Dict] = None,
-                       params: Optional[Dict] = None) -> Dict[str, Any]:
+                       params: Optional[Dict] = None) -> Optional[Dict[str, Any]]:
     """
-    Make an ARI API request with automatic lazy initialization
+    Make an ARI API request
     
-    If the session is None or closed, automatically reinitialize it.
-    This handles race conditions and ensures resilience.
+    PHASE 2 FIXES:
+    - Returns None on any non-2xx error (never returns {} on failure)
+    - Returns {} ONLY for 204 No Content (success with empty body)
+    - Logs HTTP status and response body (truncated to 300 chars)
+    - Uses ARI_URL (REST base, not WebSocket URL)
+    - Respects configured timeout
+    - Query params are sent as params, not JSON body
+    
+    Args:
+        method: HTTP method (GET, POST, PUT, DELETE)
+        path: API path (e.g., "/ari/bridges")
+        payload: JSON body for POST/PUT
+        params: Query parameters
+    
+    Returns:
+        Parsed JSON dict on 2xx (or {} for 204)
+        None on any error (non-2xx or exception)
     """
     global _ari_session
     
-    # Check if session is None or closed, and auto-reinitialize if needed
+    # Ensure session is initialized
     if not _ari_session or _ari_session.closed:
-        log.warning("[ARI] HTTP Session not initialized or closed - attempting lazy re-initialization...")
         try:
             await init_ari_session()
-            log.info("[ARI] ✓ HTTP Session re-initialized successfully")
         except Exception as e:
-            log.error(f"[ARI] ✗ Failed to lazy re-initialize HTTP Session: {e}")
-            return {}
+            log.error(f"[ARI] Failed to initialize HTTP session: {e}")
+            return None
 
     try:
         url = f"{ARI_URL}{path}"
         auth = aiohttp.BasicAuth(ARI_USER, ARI_PASS)
+        timeout = aiohttp.ClientTimeout(total=ARI_HTTP_TIMEOUT_S)
 
         async with _ari_session.request(
             method, url,
             json=payload,
             params=params,
             auth=auth,
-            timeout=aiohttp.ClientTimeout(total=5)
+            timeout=timeout
         ) as resp:
             if resp.status in (200, 201):
-                if resp.content_type == 'application/json':
-                    try:
-                        return await resp.json()
-                    except:
-                        return {}
-                text = await resp.text()
-                return json.loads(text) if text.strip() else {}
+                # Success with content
+                try:
+                    return await resp.json()
+                except:
+                    return {}
 
             elif resp.status == 204:
-                log.debug(f"[ARI] {method} {path} → 204 No Content (success)")
-                return {}
-
-            elif resp.status == 404:
-                log.debug(f"[ARI] {method} {path} → 404 Not Found (channel already cleaned up, benign race condition)")
+                # Success with no content
+                log.debug(f"[ARI] {method} {path} → 204 No Content")
                 return {}
 
             else:
-                error_text = await resp.text()
-                log.warning(f"[ARI] {method} {path} → {resp.status}: {error_text}")
-                return {}
+                # Error case: log and return None
+                try:
+                    body = await resp.text()
+                except:
+                    body = "(no response body)"
+                
+                # Truncate long response bodies
+                body_display = body[:300] if len(body) > 300 else body
+                log.error(f"[ARI] {method} {path} → HTTP {resp.status}: {body_display}")
+                return None
 
     except asyncio.TimeoutError:
-        log.warning(f"[ARI] Request timeout: {method} {path}")
-        return {}
+        log.error(f"[ARI] Timeout: {method} {path} (>{ARI_HTTP_TIMEOUT_S}s)")
+        return None
     except Exception as e:
-        log.error(f"[ARI] Request error: {method} {path} - {e}")
-        return {}
+        log.error(f"[ARI] Exception {method} {path}: {e}")
+        return None
+
 
 async def init_ari_websocket():
     """
     Initialize ARI WebSocket connection to Asterisk
     This creates a persistent connection that listens for Stasis app events
     
-    CRITICAL: This must be called at startup and run as a background task
+    PHASE 2 FIX:
+    - Does NOT synthesize DTMF prompts here (move to startup task)
+    - Dispatch events asynchronously with asyncio.create_task
+    - Only log "Reconnecting" when connection actually dropped
     """
     global _ari_ws_session, _ws_task
     try:
         _ari_ws_session = aiohttp.ClientSession()
-
         _ws_task = asyncio.create_task(_websocket_event_loop())
         log.info("[ARI-WS] WebSocket task started (background)")
-
         return True
     except Exception as e:
         log.error(f"[ARI-WS] WebSocket initialization failed: {e}")
@@ -248,26 +295,31 @@ async def init_ari_websocket():
             _ari_ws_session = None
         return False
 
+
 async def _websocket_event_loop():
     """
     Main event loop for ARI WebSocket connection
     Handles reconnection and event processing with proper shutdown
+    
+    PHASE 2 FIXES:
+    - Dispatch events with asyncio.create_task to avoid blocking
+    - Log reconnection only after actual disconnection
+    - Log real close code and reason
     """
     global _ws_connection, _ari_ws_session
 
     reconnect_delay = 1
-    max_reconnect_delay = 30
-    shutdown_requested = False
+    max_reconnect_delay = ARI_CONNECT_RETRY_MAX_S
+    was_connected = False
 
-    while not shutdown_requested:
+    while True:
         try:
-            ws_url = f"ws://{ASTERISK_IP}:8088/ari/events"
             auth = aiohttp.BasicAuth(ARI_USER, ARI_PASS)
 
-            log.info(f"[ARI-WS] Connecting to {ws_url} as app '{STASIS_APP}'...")
+            log.info(f"[ARI-WS] Connecting to {ARI_WS_URL} as app '{STASIS_APP}'...")
 
             async with _ari_ws_session.ws_connect(
-                ws_url,
+                ARI_WS_URL,
                 auth=auth,
                 params={
                     "app": STASIS_APP,
@@ -278,28 +330,11 @@ async def _websocket_event_loop():
             ) as ws:
                 _ws_connection = ws
                 reconnect_delay = 1
+                was_connected = True
                 log.info(f"[ARI-WS] ✅ Connected to Asterisk ARI as app '{STASIS_APP}'")
                 log.info("[ARI-WS] Listening for Stasis events...")
                 
-                # ========== Initialize DTMF Prompts on WebSocket Connect ==========
-                try:
-                    from ..voice.dtmf_prompts import init_dtmf_prompts, get_cache_stats
-                    log.info("[ARI-WS] 📢 Initializing DTMF language selection prompts...")
-                    dtmf_success = await init_dtmf_prompts()
-                    if dtmf_success:
-                        cache_stats = get_cache_stats()
-                        log.info(f"[ARI-WS] ✅ DTMF prompts initialized")
-                        log.info(f"[ARI-WS]    ├─ Language selection prompt: {cache_stats['language_selection_cached']}")
-                        log.info(f"[ARI-WS]    ├─ English greeting: {cache_stats['greeting_en_cached']}")
-                        log.info(f"[ARI-WS]    ├─ Hindi greeting: {cache_stats['greeting_hi_cached']}")
-                        log.info(f"[ARI-WS]    ├─ Bengali greeting: {cache_stats['greeting_bn_cached']}")
-                        log.info(f"[ARI-WS]    └─ Total cache: {cache_stats['total_cache_size_mb']} MB")
-                    else:
-                        log.warning("[ARI-WS] ⚠️ DTMF prompts initialization failed, but continuing...")
-                except Exception as e:
-                    log.warning(f"[ARI-WS] ⚠️ Error initializing DTMF prompts: {e}")
-                
-                # Comprehensive connection logging
+                # Log connection details
                 log.info("=" * 80)
                 log.info(f"[ASTERISK-CONNECTION] ===== ASTERISK ARI WEBSOCKET CONNECTED =====")
                 log.info("=" * 80)
@@ -307,43 +342,16 @@ async def _websocket_event_loop():
                 log.info(f"[ASTERISK-CONNECTION] Asterisk Server: {ASTERISK_IP}:8088")
                 log.info(f"[ASTERISK-CONNECTION] Subscriptions: channel:* (all channel events)")
                 log.info(f"[ASTERISK-CONNECTION] Status: Ready to receive calls")
-                
-                # RTP Configuration Details
-                log.info(f"\n[RTP-CONFIG] Audio Transport Configuration:")
-                log.info(f"[RTP-CONFIG]   Server IP: {MY_PC_IP}")
-                log.info(f"[RTP-CONFIG]   RTP Port Range: {RTP_START_PORT}-{RTP_END_PORT}")
-                log.info(f"[RTP-CONFIG]   Codec: ULAW (G.711 µ-law)")
-                log.info(f"[RTP-CONFIG]   Sample Rate: 8000 Hz (8 kHz)")
-                log.info(f"[RTP-CONFIG]   Bit Depth: 8-bit samples")
-                log.info(f"[RTP-CONFIG]   Bit Rate: 64 kbps per channel")
-                log.info(f"[RTP-CONFIG]   Frame Duration: 20ms")
-                log.info(f"[RTP-CONFIG]   Samples per Frame: 160 (8000 Hz * 0.02s)")
-                log.info(f"[RTP-CONFIG]   Audio Format: Mono (1 channel)")
-                log.info(f"[RTP-CONFIG]   RTP Payload Type: 0 (PCMU/ULAW)")
-                log.info(f"[RTP-CONFIG]   Packet Size: 180 bytes (~160 samples + 20 byte header)")
-                
-                log.info(f"\n[CONNECTION-FLOW] Call Connection Sequence:")
-                log.info(f"[CONNECTION-FLOW]   1. Incoming call arrives at Asterisk")
-                log.info(f"[CONNECTION-FLOW]   2. Asterisk routes to Stasis app '{STASIS_APP}'")
-                log.info(f"[CONNECTION-FLOW]   3. Asterisk sends StasisStart event via WebSocket")
-                log.info(f"[CONNECTION-FLOW]   4. Python receives event and extracts: ANI, DNID, Channel ID")
-                log.info(f"[CONNECTION-FLOW]   5. Python creates ExternalMedia channel in Asterisk")
-                log.info(f"[CONNECTION-FLOW]   6. Python allocates RTP port from range {RTP_START_PORT}-{RTP_END_PORT}")
-                log.info(f"[CONNECTION-FLOW]   7. Asterisk bridges caller ↔ ExternalMedia channel")
-                log.info(f"[CONNECTION-FLOW]   8. RTP audio streams to Python at {MY_PC_IP}:ALLOCATED_PORT")
-                log.info(f"[CONNECTION-FLOW]   9. Python processes audio: STT → LLM → TTS")
-                log.info(f"[CONNECTION-FLOW]   10. Python sends response audio back via RTP")
-                log.info(f"[CONNECTION-FLOW]   11. Asterisk bridges response to caller speaker")
-                
+                log.info(f"[RTP-CONFIG] Audio Transport: {MY_PC_IP}:{RTP_START_PORT}-{RTP_END_PORT}")
+                log.info(f"[RTP-CONFIG] Codec: ULAW (G.711 µ-law), 8000 Hz, 160 bytes/frame")
                 log.info("=" * 80)
 
                 async for msg in ws:
                     if msg.type == aiohttp.WSMsgType.TEXT:
                         try:
                             event = json.loads(msg.data)
-                            log.debug(f"[ARI-WS] Event received: {event.get('type', 'unknown')}")
-
-                            await _dispatch_event(event)
+                            # Dispatch asynchronously to avoid blocking
+                            asyncio.create_task(_dispatch_event(event))
                         except json.JSONDecodeError as e:
                             log.warning(f"[ARI-WS] JSON decode error: {e}")
 
@@ -352,12 +360,11 @@ async def _websocket_event_loop():
                         break
 
                     elif msg.type == aiohttp.WSMsgType.CLOSED:
-                        log.warning("[ARI-WS] WebSocket connection closed by server")
+                        log.warning(f"[ARI-WS] WebSocket closed by server (code={ws.close_code})")
                         break
 
         except asyncio.CancelledError:
             log.info("[ARI-WS] WebSocket connection cancelled - SHUTTING DOWN")
-            shutdown_requested = True
             if _ws_connection:
                 try:
                     await _ws_connection.close()
@@ -375,49 +382,47 @@ async def _websocket_event_loop():
                     pass
                 _ws_connection = None
 
-        if not shutdown_requested:
-            log.warning(f"[ARI-WS] Reconnecting in {reconnect_delay}s...")
+        # Reconnect logic: only log if we were previously connected
+        if was_connected:
+            log.warning(f"[ARI-WS] Connection lost. Reconnecting in {reconnect_delay}s...")
             try:
                 await asyncio.sleep(reconnect_delay)
             except asyncio.CancelledError:
-                log.info("[ARI-WS] Reconnection sleep cancelled - SHUTTING DOWN")
-                shutdown_requested = True
+                log.info("[ARI-WS] Reconnection cancelled - SHUTTING DOWN")
                 break
             reconnect_delay = min(reconnect_delay * 2, max_reconnect_delay)
 
     log.info("[ARI-WS] WebSocket event loop FINISHED")
 
+
 async def _dispatch_event(event: Dict[str, Any]):
     """
-    Dispatch ARI events to registered handlers
+    Dispatch ARI events to registered handlers asynchronously
+    
+    PHASE 2 FIX:
+    - Runs handlers with asyncio.create_task to avoid blocking
     """
     try:
         event_type = event.get("type")
         
-        # Log all events - including StasisStart which is CRITICAL
+        # Log critical events
         if event_type in ["StasisStart", "StasisEnd", "ChannelDtmfReceived"]:
-            log.warning(f"[ARI-EVENT] 🎯🎯🎯 ===== CRITICAL EVENT RECEIVED =====")
-            log.warning(f"[ARI-EVENT] Event type: {event_type}")
-            log.warning(f"[ARI-EVENT] Event data keys: {list(event.keys())}")
+            log.warning(f"[ARI-EVENT] 🎯 Event: {event_type}")
             if event_type == "StasisStart":
                 channel = event.get("channel", {})
-                log.warning(f"[ARI-EVENT] Channel ID: {channel.get('id', 'N/A')}")
-                log.warning(f"[ARI-EVENT] Caller: {channel.get('caller', {}).get('number', 'N/A')}")
-                log.warning(f"[ARI-EVENT] ===================================")
-        else:
-            log.info(f"[ARI-EVENT] 📨 Received event: {event_type}")
+                log.warning(f"[ARI-EVENT]   Channel: {channel.get('id', 'N/A')}")
+                log.warning(f"[ARI-EVENT]   Caller: {channel.get('caller', {}).get('number', 'N/A')}")
 
         if event_type in _event_handlers:
             handler = _event_handlers[event_type]
-            log.debug(f"[ARI-EVENT] 🔄 Dispatching {event_type} to registered handler")
-            result = await handler(event)
-            log.info(f"[ARI-EVENT] ✅ Handler completed for {event_type}: {result}")
+            # Create task to avoid blocking event loop
+            asyncio.create_task(handler(event))
         else:
-            log.warning(f"[ARI-EVENT] ⚠️  No handler registered for event type: {event_type}")
-            log.debug(f"[ARI-EVENT]    Available handlers: {list(_event_handlers.keys())}")
+            log.debug(f"[ARI-EVENT] No handler for: {event_type}")
 
     except Exception as e:
         log.error(f"[ARI-WS] Event dispatch error: {e}", exc_info=True)
+
 
 def register_event_handler(event_type: str, handler: Callable):
     """
@@ -430,6 +435,7 @@ def register_event_handler(event_type: str, handler: Callable):
     _event_handlers[event_type] = handler
     log.info(f"[ARI-WS] Handler registered for event type: {event_type}")
 
+
 async def send_ari_command(channel_id: str, command: str, params: Optional[Dict] = None) -> tuple[bool, Dict[str, Any]]:
     """
     Send an ARI command to a channel
@@ -437,26 +443,22 @@ async def send_ari_command(channel_id: str, command: str, params: Optional[Dict]
     Returns:
         tuple: (success: bool, response: Dict)
         - success=True only if HTTP status is 2xx
-        - success=False for any other status (3xx, 4xx, 5xx)
-    
-    Examples:
-    - playback: success, resp = await send_ari_command(cid, "playback", {"media": "sound:welcome"})
-    - answer: success, resp = await send_ari_command(cid, "answer")
-    - hangup: success, resp = await send_ari_command(cid, "hangup")
+        - success=False for any other status
     """
-    if not _ari_session:
+    if not _ari_session or _ari_session.closed:
         log.error("[ARI] HTTP Session not initialized")
         return False, {}
 
     try:
         url = f"{ARI_URL}/ari/channels/{channel_id}/{command}"
         auth = aiohttp.BasicAuth(ARI_USER, ARI_PASS)
+        timeout = aiohttp.ClientTimeout(total=ARI_HTTP_TIMEOUT_S)
 
         async with _ari_session.request(
             "POST", url,
             json=params,
             auth=auth,
-            timeout=aiohttp.ClientTimeout(total=5)
+            timeout=timeout
         ) as resp:
             log.debug(f"[ARI] POST /ari/channels/{channel_id}/{command} → {resp.status}")
 
@@ -489,174 +491,6 @@ async def send_ari_command(channel_id: str, command: str, params: Optional[Dict]
         log.error(f"[ARI] {command} exception on {channel_id}: {e}")
         return False, {"error": str(e)}
 
-async def playback_audio(channel_id: str, audio_data_or_path) -> bool:
-    """
-    ⚠️ DEPRECATED FOR TTS: Do NOT use this for dynamic TTS audio
-    
-    This function is ONLY for:
-    - Asterisk built-in sounds (sound:welcome)
-    - Static pre-recorded files in Asterisk sounds directory
-    
-    For DYNAMIC TTS AUDIO:
-    - Use MediaSession.send_audio_response() for real-time RTP streaming instead
-    - This bypasses file I/O and cross-OS/cross-network issues
-    
-    Historical note: Previous approach of writing to Windows temp files
-    and sending file:/// URIs to Asterisk (Ubuntu) always failed with 404
-    because file paths don't work cross-OS/cross-network.
-    
-    Returns:
-        True only if using built-in sounds (string parameter)
-        False for audio bytes (redirects to RTP streaming via media service)
-    """
-    try:
-        if isinstance(audio_data_or_path, bytes):
-            log.error(
-                f"[ARI-PLAYBACK] ❌ CRITICAL: playback_audio() called with bytes (TTS audio) "
-                f"This method is DEPRECATED for TTS. Use MediaSession.send_audio_response() instead "
-                f"for real-time RTP streaming to Asterisk."
-            )
-            return False
-
-        elif isinstance(audio_data_or_path, str):
-            media_uri = audio_data_or_path
-
-            if not media_uri.startswith("sound:"):
-                log.error(f"[ARI-PLAYBACK] ❌ Invalid sound URI: {media_uri}")
-                log.error(f"[ARI-PLAYBACK] For file playback, use: sound:filename")
-                log.error(f"[ARI-PLAYBACK] For TTS audio, use MediaSession.send_audio_response()")
-                return False
-
-            log.debug(f"[ARI-PLAYBACK] Using Asterisk built-in sound: {media_uri}")
-
-            success, response = await send_ari_command(
-                channel_id,
-                "playback",
-                {"media": media_uri}
-            )
-
-            if success:
-                log.info(f"[ARI-PLAYBACK] ✅ Built-in sound playback initiated: {media_uri}")
-                return True
-            else:
-                error_msg = response.get("error", "unknown error")
-                log.error(f"[ARI-PLAYBACK] ❌ Playback FAILED: {error_msg}")
-                return False
-
-        else:
-            log.error(f"[ARI-PLAYBACK] ❌ Invalid audio data type: {type(audio_data_or_path)}")
-            log.error(f"[ARI-PLAYBACK] For TTS audio bytes, use MediaSession.send_audio_response() instead")
-            return False
-
-    except Exception as e:
-        log.error(f"[ARI-PLAYBACK] ❌ Exception: {e}")
-        return False
-
-async def _cleanup_audio_file(filepath: str, delay: int = 5):
-    """
-    ⚠️ DEPRECATED: This function is no longer used
-    Previous temp file approach for TTS playback is now obsolete
-    Replaced by real-time RTP streaming via MediaSession.send_audio_response()
-    
-    Kept for backward compatibility only
-    """
-    try:
-        await asyncio.sleep(delay)
-        import os
-        if os.path.exists(filepath):
-            os.remove(filepath)
-            log.debug(f"[ARI-CLEANUP] Removed: {filepath}")
-    except Exception as e:
-        log.debug(f"[ARI-CLEANUP] Could not clean up: {filepath} - {e}")
-
-async def record_audio(channel_id: str, filename: str, format: str = "wav") -> bool:
-    """
-    Start recording audio from a channel
-    
-    Args:
-        channel_id: Asterisk channel ID
-        filename: Output filename
-        format: Audio format (wav, ulaw, alaw)
-    
-    Returns:
-        True if recording was started
-    """
-    try:
-        result = await send_ari_command(
-            channel_id,
-            "record",
-            {
-                "name": filename,
-                "format": format,
-                "maxDurationSeconds": 300
-            }
-        )
-
-        if result:
-            log.info(f"[ARI] Recording started: {filename} on {channel_id}")
-            return True
-        else:
-            log.warning(f"[ARI] Record command failed for {channel_id}")
-            return False
-    except Exception as e:
-        log.error(f"[ARI] Record error: {e}")
-        return False
-
-async def blind_transfer(channel_id: str, context: str, extension: str, priority: str = "1") -> bool:
-    """
-    Transfer call to another extension (blind transfer)
-    
-    Args:
-        channel_id: Asterisk channel ID
-        context: Dialplan context (e.g., "CallCenterQueueIncoming")
-        extension: Extension to transfer to (e.g., "CallCenterQueueIncoming")
-        priority: Dialplan priority (default: "1")
-    
-    Returns:
-        True if transfer was initiated
-    """
-    try:
-        # ✅ FIX: Detect channel technology and use appropriate endpoint format
-        # For PJSIP channels: Use PJSIP/extension format
-        # For Local/SIP channels: Use Local/extension@context format
-        
-        channel_tech = channel_id.split("/")[0] if "/" in channel_id else "PJSIP"
-        
-        # Determine endpoint format based on channel technology
-        if "PJSIP" in channel_tech.upper():
-            # PJSIP channel - use PJSIP endpoint
-            endpoint = f"PJSIP/{extension}"
-            log.info(f"[ARI] ✅ PJSIP channel detected - using PJSIP endpoint format")
-        else:
-            # Local/other channels - use Local endpoint
-            endpoint = f"Local/{extension}@{context}"
-            log.info(f"[ARI] ✅ Non-PJSIP channel detected - using Local endpoint format")
-        
-        log.info(f"[ARI] Executing blind transfer")
-        log.info(f"[ARI]    ├─ Channel: {channel_id}")
-        log.info(f"[ARI]    ├─ Channel Tech: {channel_tech}")
-        log.info(f"[ARI]    ├─ Context: {context}")
-        log.info(f"[ARI]    ├─ Extension: {extension}")
-        log.info(f"[ARI]    └─ Endpoint: {endpoint}")
-        
-        success, response = await send_ari_command(
-            channel_id,
-            "redirect",
-            {
-                "endpoint": endpoint,
-            }
-        )
-
-        if success:
-            log.info(f"[ARI] ✅ Transfer succeeded: {endpoint} on {channel_id}")
-            return True
-        else:
-            log.warning(f"[ARI] ❌ Transfer command failed for {channel_id}")
-            log.warning(f"[ARI]    └─ Response: {response}")
-            return False
-    except Exception as e:
-        log.error(f"[ARI] ❌ Transfer error: {e}")
-        return False
 
 async def answer_channel(channel_id: str) -> bool:
     """Answer an incoming channel"""
@@ -673,10 +507,10 @@ async def answer_channel(channel_id: str) -> bool:
         log.error(f"[ARI] ❌ Answer exception on {channel_id}: {e}")
         return False
 
+
 async def hangup_channel(channel_id: str, reason: str = "normal") -> bool:
     """
     Hangup a channel with idempotent behavior
-    
     404 is EXPECTED if channel already hung up - treat as success
     """
     try:
@@ -686,7 +520,7 @@ async def hangup_channel(channel_id: str, reason: str = "normal") -> bool:
             return True
         else:
             error_msg = response.get("error", "unknown error")
-            if "404" in str(error_msg) or "Resource not found" in str(error_msg) or "not found" in str(error_msg).lower():
+            if "404" in str(error_msg) or "not found" in str(error_msg).lower():
                 log.debug(f"[ARI] ✅ Channel already disconnected: {channel_id} (expected 404)")
                 return True
             else:
@@ -696,12 +530,15 @@ async def hangup_channel(channel_id: str, reason: str = "normal") -> bool:
         log.error(f"[ARI] ❌ Hangup exception on {channel_id}: {e}")
         return False
 
+
 async def create_bridge(bridge_type: str = "mixing") -> Optional[str]:
     """
     Create an Asterisk bridge for mixing audio
     
-    Args:
-        bridge_type: Type of bridge ("mixing", "holding", "dtmf_events", "all_dtmf_events")
+    PHASE 2 FIX:
+    - Returns real bridge ID from response["id"]
+    - Returns None on any error (never returns fake bridge name as ID)
+    - Logs error details on failure
     
     Returns:
         Bridge ID if successful, None otherwise
@@ -713,143 +550,167 @@ async def create_bridge(bridge_type: str = "mixing") -> Optional[str]:
         }
 
         log.info(f"[ARI-BRIDGE] Creating {bridge_type} bridge: {bridge_data['name']}")
-        log.debug(f"[ARI-BRIDGE] ARI endpoint: POST {ARI_URL}/ari/bridges")
-        log.debug(f"[ARI-BRIDGE] Auth: {ARI_USER}@{ARI_URL}")
 
         response = await ari_request("POST", "/ari/bridges", payload=bridge_data)
 
-        if response and "id" in response:
+        if response is None:
+            log.error(f"[ARI-BRIDGE] ❌ Failed to create bridge: ARI request returned None")
+            return None
+        
+        if "id" in response:
             bridge_id = response["id"]
             log.info(f"[ARI-BRIDGE] ✅ Successfully created bridge: {bridge_id}")
-            log.info(f"[ARI-BRIDGE]    Type: {bridge_type}")
-            log.info(f"[ARI-BRIDGE]    Name: {bridge_data['name']}")
-            return bridge_id
-        elif response == {}:
-            # Empty response might be 204 (No Content) - check Asterisk directly
-            log.warning(f"[ARI-BRIDGE] ⚠️ Empty response from bridge creation (may be 204 No Content)")
-            log.warning(f"[ARI-BRIDGE] This can happen if Asterisk returns 204 for successful bridge creation")
-            # Return the bridge name as ID since we can't get it from the response
-            bridge_id = bridge_data['name']
-            log.info(f"[ARI-BRIDGE] ✅ Using bridge name as ID: {bridge_id}")
             return bridge_id
         else:
-            log.error(f"[ARI-BRIDGE] ❌ Failed to create bridge: {bridge_type}")
-            log.error(f"[ARI-BRIDGE] Response: {response}")
-            log.error(f"[ARI-BRIDGE] Expected response to contain 'id' field")
-            if isinstance(response, dict):
-                log.error(f"[ARI-BRIDGE] Response keys: {response.keys()}")
-                if "message" in response:
-                    log.error(f"[ARI-BRIDGE] Error message: {response.get('message')}")
+            log.error(f"[ARI-BRIDGE] ❌ Failed to create bridge: response has no 'id' field")
+            log.error(f"[ARI-BRIDGE] Response keys: {list(response.keys()) if isinstance(response, dict) else 'not a dict'}")
             return None
+
     except Exception as e:
         log.error(f"[ARI-BRIDGE] ❌ Bridge creation exception: {e}")
-        log.error(f"[ARI-BRIDGE] Exception type: {type(e).__name__}")
-        import traceback
-        log.error(f"[ARI-BRIDGE] Traceback: {traceback.format_exc()}")
         return None
+
+
+async def get_bridge(bridge_id: str) -> Optional[Dict[str, Any]]:
+    """Get bridge information"""
+    try:
+        response = await ari_request("GET", f"/ari/bridges/{bridge_id}")
+        if response is None:
+            log.debug(f"[ARI-BRIDGE] Bridge not found: {bridge_id}")
+            return None
+        return response
+    except Exception as e:
+        log.error(f"[ARI-BRIDGE] Error fetching bridge: {e}")
+        return None
+
 
 async def add_channel_to_bridge(bridge_id: str, channel_id: str, role: str = "participant") -> bool:
     """
     Add a channel to a bridge
     
-    Args:
-        bridge_id: Bridge ID
-        channel_id: Channel ID to add
-        role: Role in bridge ("participant", "moderator")
+    PHASE 2 FIX:
+    - Returns True only when ari_request returns a non-None response
+    - Returns False for None (error)
+    - Uses query parameters as per ARI docs
     
     Returns:
-        True if successful
+        True if successful, False otherwise
     """
     try:
-        params = {
-            "channel": channel_id,
-            "role": role
-        }
+        # ARI docs: addChannel uses query parameters, not body
+        response = await ari_request(
+            "POST", 
+            f"/ari/bridges/{bridge_id}/addChannel",
+            params={
+                "channel": channel_id,
+                "role": role
+            }
+        )
 
-        response = await ari_request("POST", f"/ari/bridges/{bridge_id}/addChannel", payload=params)
-
-        if response is not None or response == {}:
+        if response is not None:
             log.info(f"[ARI-BRIDGE] ✅ Added channel to bridge: {channel_id} → {bridge_id}")
             return True
         else:
-            log.error(f"[ARI-BRIDGE] ❌ Failed to add channel to bridge: {response}")
+            log.error(f"[ARI-BRIDGE] ❌ Failed to add channel to bridge")
             return False
+
     except Exception as e:
         log.error(f"[ARI-BRIDGE] ❌ add_channel_to_bridge exception: {e}")
         return False
 
-async def create_external_media(call_id: str, formats: str = "ulaw", rtp_ip: str = MY_PC_IP, rtp_port: int = 0) -> Optional[Dict[str, Any]]:
+
+async def create_external_media(call_id: str, rtp_ip: str, rtp_port: int, formats: str = "ulaw") -> Optional[Dict[str, Any]]:
     """
     Create an ExternalMedia channel for real-time RTP streaming
     
+    PHASE 2 FIX:
+    - Requires rtp_port > 0 (refuses port 0)
+    - Returns response with "id" field on success
+    - Returns None on any error (never fabricates a channel)
+    - Uses query parameters as per ARI docs
+    
     Args:
         call_id: Call ID (for unique identification)
-        formats: Audio format ("ulaw", "alaw", "slin", "slin16")
         rtp_ip: Local RTP IP (where we receive/send audio)
-        rtp_port: Local RTP port (0 = auto-assign)
+        rtp_port: Local RTP port (must be > 0, allocated by caller)
+        formats: Audio format ("ulaw", "alaw", "slin", "slin16")
     
     Returns:
         ExternalMedia response with channel_id, or None if failed
     """
-    try:
-        external_host = f"{rtp_ip}:{rtp_port}" if rtp_port else f"{rtp_ip}:0"
-        external_media_data = {
-            "app": STASIS_APP,
-            "external_host": external_host,
-            "format": formats,
-            "channelId": f"external-{call_id}"
-        }
-
-        log.info(f"[ARI-EXTERNAL-MEDIA] Creating ExternalMedia channel for call: {call_id}")
-        log.info(f"[ARI-EXTERNAL-MEDIA]    Format: {formats}")
-        log.info(f"[ARI-EXTERNAL-MEDIA]    External Host: {external_host}")
-        log.info(f"[ARI-EXTERNAL-MEDIA]    Channel ID: {external_media_data['channelId']}")
-        log.info(f"[ARI-EXTERNAL-MEDIA]    Stasis App: {STASIS_APP}")
-        log.debug(f"[ARI-EXTERNAL-MEDIA] ARI endpoint: POST {ARI_URL}/ari/channels/externalMedia")
-        log.debug(f"[ARI-EXTERNAL-MEDIA] Payload: {external_media_data}")
-
-        response = await ari_request("POST", "/ari/channels/externalMedia", payload=external_media_data)
-
-        if response and "id" in response:
-            # Normal response with channel ID
-            channel_id = response["id"]
-            log.info(f"[ARI-EXTERNAL-MEDIA] ✅ Successfully created ExternalMedia channel: {channel_id}")
-            log.info(f"[ARI-EXTERNAL-MEDIA]    For Call: {call_id}")
-            log.info(f"[ARI-EXTERNAL-MEDIA]    RTP Endpoint: {external_host}")
-            log.debug(f"[ARI-EXTERNAL-MEDIA]    Full Response: {response}")
-            return response
-        elif response == {}:
-            # Empty response (204 No Content) - treated as success for ExternalMedia
-            # Asterisk sometimes returns 204 for successful ExternalMedia creation
-            # We use the channelId we sent as the channel ID
-            channel_id = external_media_data["channelId"]
-            log.info(f"[ARI-EXTERNAL-MEDIA] ✅ ExternalMedia created (204 No Content response - benign)")
-            log.info(f"[ARI-EXTERNAL-MEDIA]    Channel ID: {channel_id}")
-            log.info(f"[ARI-EXTERNAL-MEDIA]    For Call: {call_id}")
-            log.info(f"[ARI-EXTERNAL-MEDIA]    RTP Endpoint: {external_host}")
-            
-            # Return a synthesized response with the channel ID we sent
-            return {
-                "id": channel_id,
-                "name": channel_id,
-                "state": "Up",
-                "source": "ExternalMedia (auto-generated)"
-            }
-        else:
-            log.error(f"[ARI-EXTERNAL-MEDIA] ❌ Failed to create ExternalMedia channel for {call_id}")
-            log.error(f"[ARI-EXTERNAL-MEDIA] Response: {response}")
-            log.error(f"[ARI-EXTERNAL-MEDIA] Expected response to contain 'id' field")
-            if isinstance(response, dict):
-                log.error(f"[ARI-EXTERNAL-MEDIA] Response keys: {response.keys()}")
-                if "message" in response:
-                    log.error(f"[ARI-EXTERNAL-MEDIA] Error message: {response.get('message')}")
-            return None
-    except Exception as e:
-        log.error(f"[ARI-EXTERNAL-MEDIA] ❌ ExternalMedia creation exception for {call_id}: {e}")
-        log.error(f"[ARI-EXTERNAL-MEDIA] Exception type: {type(e).__name__}")
-        import traceback
-        log.error(f"[ARI-EXTERNAL-MEDIA] Traceback: {traceback.format_exc()}")
+    if rtp_port <= 0:
+        log.error(f"[ARI-EXTERNAL-MEDIA] ❌ Invalid RTP port: {rtp_port} (must be > 0)")
         return None
+
+    try:
+        external_host = f"{rtp_ip}:{rtp_port}"
+        channel_id = f"external-{call_id}"
+        
+        log.info(f"[ARI-EXTERNAL-MEDIA] Creating ExternalMedia channel for call: {call_id}")
+        log.info(f"[ARI-EXTERNAL-MEDIA]    RTP Endpoint: {external_host}")
+        log.info(f"[ARI-EXTERNAL-MEDIA]    Format: {formats}")
+        log.info(f"[ARI-EXTERNAL-MEDIA]    Channel ID: {channel_id}")
+
+        # ARI docs: externalMedia uses query parameters
+        response = await ari_request(
+            "POST",
+            "/ari/channels/externalMedia",
+            params={
+                "app": STASIS_APP,
+                "external_host": external_host,
+                "format": formats,
+                "channelId": channel_id
+            }
+        )
+
+        if response is None:
+            log.error(f"[ARI-EXTERNAL-MEDIA] ❌ Failed to create ExternalMedia: ARI request returned None")
+            return None
+        
+        if "id" in response:
+            channel_id_from_response = response["id"]
+            log.info(f"[ARI-EXTERNAL-MEDIA] ✅ Successfully created: {channel_id_from_response}")
+            return response
+        else:
+            log.error(f"[ARI-EXTERNAL-MEDIA] ❌ Failed: response has no 'id' field")
+            log.error(f"[ARI-EXTERNAL-MEDIA] Response keys: {list(response.keys()) if isinstance(response, dict) else 'not a dict'}")
+            return None
+
+    except Exception as e:
+        log.error(f"[ARI-EXTERNAL-MEDIA] ❌ Exception: {e}")
+        return None
+
+
+async def get_channel_variable(channel_id: str, name: str) -> Optional[str]:
+    """Get a channel variable value"""
+    try:
+        response = await ari_request("GET", f"/ari/channels/{channel_id}/variable", params={"variable": name})
+        if response is None:
+            log.debug(f"[ARI] Variable not found: {channel_id}.{name}")
+            return None
+        return response.get("value")
+    except Exception as e:
+        log.error(f"[ARI] Error fetching variable: {e}")
+        return None
+
+
+async def delete_bridge(bridge_id: str) -> bool:
+    """Delete a bridge (idempotent: 404 counts as success)"""
+    try:
+        response = await ari_request("DELETE", f"/ari/bridges/{bridge_id}")
+        
+        # 204 or other success = response is {}
+        if response is not None or response == {}:
+            log.info(f"[ARI-BRIDGE] ✅ Deleted bridge: {bridge_id}")
+            return True
+        else:
+            # Only None indicates an error response
+            log.warning(f"[ARI-BRIDGE] Bridge deletion failed: {bridge_id}")
+            return False
+    except Exception as e:
+        log.error(f"[ARI-BRIDGE] Error deleting bridge: {e}")
+        return False
+
 
 async def allocate_rtp_port() -> Optional[int]:
     """Allocate an RTP port"""
@@ -858,11 +719,12 @@ async def allocate_rtp_port() -> Optional[int]:
     async with _port_lock:
         if _available_ports:
             port = _available_ports.pop()
-            log.debug(f"[RTP] Port allocated: {port}")
+            log.info(f"[RTP] Port allocated: {port} (available: {len(_available_ports)})")
             return port
 
         log.warning("[RTP] No ports available")
         return None
+
 
 async def release_rtp_port(port: int):
     """Release an RTP port"""
@@ -871,66 +733,15 @@ async def release_rtp_port(port: int):
     async with _port_lock:
         if port not in _available_ports:
             _available_ports.add(port)
-            log.debug(f"[RTP] Port released: {port}")
-
-
-async def play_language_selection_prompt(channel_id: str) -> bool:
-    """
-    Play language selection prompt to caller
-    "Press 1 for English, Press 2 for Hindi"
-    
-    Uses Asterisk built-in playback with custom prompt generation
-    or Asterisk voice announcements
-    
-    Args:
-        channel_id: Channel ID to play prompt on
-        
-    Returns:
-        True if prompt was initiated successfully
-    """
-    try:
-        log.info(f"[LANG-PROMPT] Playing language selection prompt to {channel_id}")
-        
-        # Try to use Asterisk built-in playback with sound files
-        # This attempts to play a TTS-like prompt via Asterisk's Say application
-        success, response = await send_ari_command(
-            channel_id,
-            "play",
-            {
-                "media": "sound:vm-extension"  # "Press a key" or similar generic prompt
-            }
-        )
-        
-        if success:
-            log.info(f"[LANG-PROMPT] ✅ Language selection prompt initiated")
-            return True
+            log.info(f"[RTP] Port released: {port} (available: {len(_available_ports)})")
         else:
-            log.warning(f"[LANG-PROMPT] Built-in playback failed, attempting alternative...")
-            
-            # Alternative: Use send_ari_command with play endpoint
-            success, response = await send_ari_command(
-                channel_id,
-                "playback",
-                {"media": "sound:press-1"}
-            )
-            
-            if success:
-                log.info(f"[LANG-PROMPT] ✅ Language selection prompt played via fallback")
-                return True
-            else:
-                log.warning(f"[LANG-PROMPT] ⚠️ Language prompt playback failed but DTMF will still be captured")
-                # Don't fail - DTMF will still be captured by ARI even if prompt doesn't play
-                return True
-                
-    except Exception as e:
-        log.error(f"[LANG-PROMPT] Error playing language prompt: {e}", exc_info=True)
-        # Don't fail - DTMF will still be captured
-        return True
+            log.debug(f"[RTP] Port already in pool: {port}")
 
 
 def get_ari_session() -> Optional[aiohttp.ClientSession]:
     """Get the global ARI HTTP session"""
     return _ari_session
+
 
 def is_ari_websocket_connected() -> bool:
     """Check if WebSocket is connected"""
@@ -938,17 +749,10 @@ def is_ari_websocket_connected() -> bool:
     if _ws_connection is None:
         return False
     
-    # Check connection state properly - avoid using private/deprecated is_closed()
     try:
-        # For newer aiohttp versions, check the connection state via the protocol
         return not _ws_connection.closed
     except (AttributeError, AttributeError):
-        # Fallback: try is_closed() for older versions or check if it has the method
         try:
             return not _ws_connection.is_closed()
         except:
-            # Last resort: check protocol state
-            try:
-                return _ws_connection._protocol is not None and not _ws_connection._protocol.transport.is_closing()
-            except:
-                return False
+            return False

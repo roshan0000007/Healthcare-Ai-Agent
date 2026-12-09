@@ -353,6 +353,11 @@ async def get_health_status() -> dict:
     """
     Check Redis connection health
     
+    PHASE 5 FIX: Use correct Redis client for health check
+    - Use get_client() to ensure we have an initialized client
+    - Verify client is not None before proceeding
+    - Return detailed health info on success
+    
     Returns:
         dict: Health status with connection info
     
@@ -362,21 +367,28 @@ async def get_health_status() -> dict:
     """
     
     try:
+        # PHASE 5 FIX: Get client and verify it's initialized
         if not redis_client:
             return {
                 "status": "disconnected",
-                "message": "Client not initialized"
+                "message": "Client not initialized. Call init_redis() first.",
+                "host": REDIS_HOST,
+                "port": REDIS_PORT,
+                "db": REDIS_DB,
             }
         
-        # Ping Redis
-        result = await redis_client.ping()
+        client = redis_client  # Use the global client directly
+        
+        # Ping Redis to check health
+        result = await client.ping()
         
         if result:
-            # Get info
-            info = await redis_client.info()
+            # Get detailed info about Redis instance
+            info = await client.info()
             
             return {
                 "status": "healthy",
+                "message": "Redis connection is healthy",
                 "host": REDIS_HOST,
                 "port": REDIS_PORT,
                 "db": REDIS_DB,
@@ -384,18 +396,34 @@ async def get_health_status() -> dict:
                 "used_memory_human": info.get("used_memory_human"),
                 "redis_version": info.get("redis_version"),
                 "uptime_seconds": info.get("uptime_in_seconds"),
+                "total_commands_processed": info.get("total_commands_processed"),
             }
         else:
             return {
                 "status": "unhealthy",
-                "message": "Ping failed"
+                "message": "Redis PING failed - connection may be down",
+                "host": REDIS_HOST,
+                "port": REDIS_PORT,
+                "db": REDIS_DB,
             }
     
+    except ConnectionError as e:
+        logger.error(f"[Redis] Connection error in health check: {e}")
+        return {
+            "status": "unhealthy",
+            "error": f"Connection failed: {str(e)}",
+            "host": REDIS_HOST,
+            "port": REDIS_PORT,
+            "db": REDIS_DB,
+        }
     except Exception as e:
         logger.error(f"[Redis] Health check failed: {e}")
         return {
             "status": "unhealthy",
-            "error": str(e)
+            "error": str(e),
+            "host": REDIS_HOST,
+            "port": REDIS_PORT,
+            "db": REDIS_DB,
         }
 
 

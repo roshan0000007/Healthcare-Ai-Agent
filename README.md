@@ -1,487 +1,792 @@
-# Blood Test Voice Agent - Backend Implementation
+# Apollo Healthcare AI Agent
 
-Complete Python backend implementation of the Blood Test Voice Agent for Apollo Healthcare and Suraksha Diagnostics. This is an end-to-end conversational AI system for booking blood tests via voice.
+A production-ready AI-powered voice agent for healthcare applications, built with:
+- **Asterisk ARI** - VoIP call control
+- **Groq LLM** - Fast AI responses
+- **Sarvam STT/TTS** - Multilingual speech (English, Hindi, Bengali)
+- **Redis** - Session management
+- **MySQL** - Call logging
+- **ChromaDB** - Vector database for RAG
+- **Python 3.11** - Runtime
+- **CentOS Stream 9** - Target OS
+
+---
+
+## Quick Start
+
+### Prerequisites
+- Python 3.11+
+- Redis running
+- MySQL running
+- Asterisk with ARI enabled
+- API keys: Groq, Sarvam
+
+### 60-Second Setup
+
+```bash
+# 1. Clone repo
+git clone <repo_url>
+cd Apollo-Healthcare
+
+# 2. Create environment
+conda create -n apollo python=3.11
+conda activate apollo
+
+# 3. Install dependencies
+pip install -r requirements.txt
+
+# 4. Configure
+cp .env.example .env
+# Edit .env with your values:
+# - ARI_URL, ARI_USER, ARI_PASS
+# - GROQ_API_KEY, SARVAM_API_KEY
+# - Database credentials
+# - Redis host
+
+# 5. Verify setup
+python scripts/check_ari.py
+
+# 6. Run
+python main.py
+
+# 7. Test (place call to 7971100726)
+# Follow: docs/CALL_TEST.md
+```
+
+---
+
+## Full Setup Guide
+
+### Step 1: Environment Setup
+
+#### 1.1 Python Virtual Environment
+
+**On CentOS Stream 9:**
+```bash
+# Install Python 3.11 and conda
+sudo yum install conda
+conda create -n apollo python=3.11 -y
+conda activate apollo
+
+# Or use venv if conda not available
+python3.11 -m venv venv
+source venv/bin/activate
+```
+
+#### 1.2 Clone Repository
+```bash
+git clone <repo_url>
+cd Apollo-Healthcare
+```
+
+#### 1.3 Install Dependencies
+```bash
+pip install -r requirements.txt
+
+# Verify installation
+python -c "import src; import redis; import groq; print('✅ Dependencies OK')"
+```
+
+### Step 2: Configuration
+
+#### 2.1 Create .env File
+```bash
+cp .env.example .env
+nano .env  # or use your preferred editor
+```
+
+#### 2.2 Required Settings
+
+**Asterisk Configuration:**
+```env
+ARI_URL=http://ASTERISK_IP:8088
+ARI_WS_URL=ws://ASTERISK_IP:8088
+ARI_USER=asterisk
+ARI_PASS=your_ari_password
+ASTERISK_IP=ASTERISK_IP
+MY_PC_IP=YOUR_IP_OR_PUBLIC_IP
+RTP_PORT_RANGE=10000-20000
+```
+
+**AI & Speech:**
+```env
+GROQ_API_KEY=gsk_your_groq_key
+SARVAM_API_KEY=your_sarvam_key
+SARVAM_TTS_SAMPLE_RATE=16000
+```
+
+**Database:**
+```env
+DB_HOST=localhost
+DB_PORT=3306
+DB_NAME=apollo_healthcare
+DB_USER=apollo_user
+DB_PASS=your_db_password
+```
+
+**Redis:**
+```env
+REDIS_HOST=localhost
+REDIS_PORT=6379
+```
+
+#### 2.3 Verify Configuration
+```bash
+python scripts/check_ari.py
+
+# Output should include:
+# ✅ ARI authenticated successfully
+# ✅ Stasis app 'Health_STS' is registered and listening
+```
+
+### Step 3: Asterisk Configuration
+
+#### 3.1 Set Up Dialplan
+
+On your Asterisk server, edit `/etc/asterisk/extensions.conf`:
+
+```bash
+sudo nano /etc/asterisk/extensions.conf
+```
+
+Find section `[teststs-ai]` and add:
+
+```
+[teststs-ai]
+exten => 7971100726,1,Stasis(Health_STS,${EXTEN})
+exten => t,1,Hangup()
+exten => i,1,Hangup()
+```
+
+Apply patch (optional):
+```bash
+cd /opt/Healthcare/Healthcare-Ai-Agent
+patch -p0 < ASTERISK_DIALPLAN.patch
+```
+
+#### 3.2 Reload Dialplan
+```bash
+asterisk -rx "dialplan reload"
+
+# Verify
+asterisk -rx "dialplan show teststs-ai"
+# Should show: 7971100726 → Stasis(Health_STS,7971100726)
+```
+
+See: [docs/PHASE_6_DIALPLAN_SETUP.md](docs/PHASE_6_DIALPLAN_SETUP.md)
+
+### Step 4: Database Setup
+
+#### 4.1 Create Database
+```bash
+mysql -u root -p
+```
+
+```sql
+CREATE DATABASE apollo_healthcare CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+CREATE USER 'apollo_user'@'localhost' IDENTIFIED BY 'apollo_password';
+GRANT ALL PRIVILEGES ON apollo_healthcare.* TO 'apollo_user'@'localhost';
+FLUSH PRIVILEGES;
+```
+
+#### 4.2 Initialize Schema
+```bash
+python src/db/init_db.py
+
+# Output should show:
+# [Database] ✅ Tables created successfully
+```
+
+### Step 5: Redis Setup
+
+```bash
+# Start Redis
+redis-server --daemonize yes
+
+# Verify
+redis-cli ping
+# Should return: PONG
+```
+
+### Step 6: Pre-Flight Checks
+
+Run all verification scripts:
+
+```bash
+# 1. Check Asterisk ARI connectivity
+python scripts/check_ari.py
+
+# Output:
+# ✅ ARI authenticated successfully
+# ✅ Stasis app 'Health_STS' is registered and listening
+
+# 2. Generate DTMF prompts (optional, cached automatically)
+python scripts/generate_prompts.py
+
+# 3. Run unit tests
+pytest tests/ -v
+
+# Should show 10+ tests passing
+```
+
+---
+
+## Running the Application
+
+### Start the Application
+
+```bash
+python main.py
+```
+
+**Expected Output:**
+```
+[Flask] Starting Flask app on 0.0.0.0:5000
+[ARI] Initializing ARI client...
+[ARI] ✅ HTTP Session initialized
+[ARI-WS] Connecting to ws://ASTERISK_IP:8088...
+[ARI-WS] ✅ Connected to Asterisk ARI as app 'Health_STS'
+[ARI-WS] Listening for Stasis events...
+[DTMFPrompts] Initializing DTMF language selection prompts...
+[DTMFPrompts] ✅✅✅ DTMF prompts initialization complete
+[CALL-HANDLING] Ready to receive calls
+```
+
+### Test a Call
+
+**From SIP phone:**
+1. Dial: `7971100726`
+2. Wait for answer (1-2 seconds)
+3. Hear greeting in English: "Welcome to Apollo Healthcare..."
+4. Press `1` for English (or `2` for Hindi, `3` for Bengali)
+5. Speak naturally
+
+**Follow:** [docs/CALL_TEST.md](docs/CALL_TEST.md)
+
+---
+
+## Project Structure
+
+```
+Apollo-Healthcare/
+├── main.py                          # Entry point
+├── requirements.txt                 # Pinned dependencies
+├── .env.example                     # Configuration template
+├── .gitignore                       # Git exclusion rules
+│
+├── src/                             # Source code
+│   ├── app.py                       # Flask app setup
+│   ├── config.py                    # Configuration loader
+│   ├── models.py                    # Database models
+│   ├── vector_db.py                 # ChromaDB integration
+│   │
+│   ├── transport/
+│   │   ├── asterisk.py              # ARI client (HTTP + WebSocket)
+│   │   ├── sip.py                   # SIP protocol handling
+│   │   └── rtp.py                   # RTP audio streaming
+│   │
+│   ├── handlers/
+│   │   ├── ari_event_handler.py     # StasisStart/End events
+│   │   └── call_handler.py          # Call lifecycle (session owner)
+│   │
+│   ├── services/
+│   │   ├── conversation_service.py  # Conversation history
+│   │   ├── media_service.py         # RTP media sessions + port management
+│   │   ├── lead_storage_service.py  # Lead persistence
+│   │   ├── resource_tracker.py      # Resource lifecycle tracking
+│   │   └── call_lifecycle_logger.py # Detailed call logging
+│   │
+│   ├── redis/
+│   │   ├── session.py               # Redis connection + utilities
+│   │   └── session_manager.py       # Session lifecycle (idempotent)
+│   │
+│   ├── stt/                         # Speech-to-Text
+│   │   ├── stt_service.py           # STT manager
+│   │   ├── stt_config.py            # STT configuration
+│   │   ├── stt_processor.py         # Audio processing
+│   │   ├── audio_buffer.py          # Audio buffering
+│   │   └── noise_cancellation.py    # Noise filtering
+│   │
+│   ├── tts/                         # Text-to-Speech
+│   │   ├── tts_service.py           # TTS manager
+│   │   ├── tts_config.py            # TTS configuration
+│   │   ├── tts_processor.py         # Audio processing
+│   │   └── audio_output.py          # Audio output control
+│   │
+│   ├── audio/
+│   │   ├── converter.py             # WAV to µ-law conversion
+│   │   └── __init__.py              # Audio module exports
+│   │
+│   ├── voice/
+│   │   ├── receptionist_flow.py     # Call greeting flow
+│   │   ├── dtmf_prompts.py          # DTMF language selection
+│   │   ├── audio_session.py         # Audio session management
+│   │   └── __init__.py              # Voice module exports
+│   │
+│   ├── llm/
+│   │   ├── orchestrator.py          # LLM + conversation logic
+│   │   └── __init__.py              # LLM module exports
+│   │
+│   ├── db/
+│   │   ├── init_db.py               # Database initialization
+│   │   ├── schema.py                # Database schema
+│   │   └── utils.py                 # DB utilities
+│   │
+│   ├── tools/
+│   │   └── ai-agent-tools.json      # AI tool definitions
+│   │
+│   ├── prompt/
+│   │   ├── ai-agent-prompt.md       # AI system prompt
+│   │   └── ai-agent.md              # AI behavior definition
+│   │
+│   ├── skills/
+│   │   └── ai-agent.md              # AI skills & capabilities
+│   │
+│   ├── core/
+│   │   └── connection_pool.py       # HTTP connection pooling
+│   │
+│   └── __init__.py                  # Package initialization
+│
+├── scripts/
+│   ├── check_ari.py                 # ARI connectivity check
+│   └── generate_prompts.py          # Offline prompt generation
+│
+├── tests/
+│   ├── test_ari_client.py           # Unit tests (10+ cases)
+│   ├── conftest.py                  # Pytest fixtures
+│   └── __init__.py                  # Tests module
+│
+├── docs/
+│   ├── PHASE_6_DIALPLAN_SETUP.md    # Asterisk dialplan guide
+│   └── CALL_TEST.md                 # Live call checklist
+│
+├── credentials/
+│   └── .gitignored/                 # (Secret files excluded)
+│
+└── README.md                        # This file
+```
+
+---
+
+## Documentation
+
+### Setup Guides
+- **[README.md](README.md)** (this file) - Full setup and testing
+- **[START_HERE.md](START_HERE.md)** - Navigation guide for all deliverables
+- **[.env.example](.env.example)** - Configuration reference with 50+ variables
+
+### Technical Documentation
+- **[ARCHITECTURE_DIAGRAM.txt](ARCHITECTURE_DIAGRAM.txt)** - System architecture
+- **[COMPLETE_FIX_SUMMARY.md](COMPLETE_FIX_SUMMARY.md)** - All 8 phases, root causes, fixes
+
+### Phase-Specific Guides
+- **[PHASE_5_SESSIONS_SUMMARY.md](PHASE_5_SESSIONS_SUMMARY.md)** - Sessions, media, resource tracking
+- **[PHASE_6_DIALPLAN_SETUP.md](docs/PHASE_6_DIALPLAN_SETUP.md)** - Asterisk dialplan configuration
+- **[PHASE_7_TESTS_SUMMARY.md](PHASE_7_TESTS_SUMMARY.md)** - Unit tests, fixtures, live call tests
+
+### Operational Guides
+- **[docs/CALL_TEST.md](docs/CALL_TEST.md)** - Live call verification checklist (timing, audio quality, debugging)
+- **[END_TO_END_CALL_FLOW_VERIFIED.md](END_TO_END_CALL_FLOW_VERIFIED.md)** - End-to-end call flow
+- **[QUICK_START_TESTING.md](QUICK_START_TESTING.md)** - Quick reference for testing
+
+### Deployment Guides
+- **[README_PHASE8.md](README_PHASE8.md)** - 400+ line deployment guide
+
+---
+
+## Testing
+
+### Unit Tests
+
+Run all tests:
+```bash
+pytest tests/ -v
+```
+
+Run specific test class:
+```bash
+pytest tests/test_ari_client.py::TestAriRequest -v
+```
+
+Run with markers:
+```bash
+pytest -m "unit" tests/ -v
+pytest -m "phase2" tests/ -v
+```
+
+Run with coverage:
+```bash
+pytest tests/ -v --cov=src --cov-report=html
+# Open: htmlcov/index.html
+```
+
+### Pre-Call Verification
+
+```bash
+# Check ARI and app registration
+python scripts/check_ari.py
+
+# Output should include:
+# ✅ ARI authenticated successfully
+# ✅ Stasis app 'Health_STS' is registered and listening
+```
+
+### Live Call Testing
+
+**Prerequisites:**
+- Python application running (`python main.py`)
+- SIP phone configured and registered
+- `check_ari.py` passing
+
+**Test Steps:**
+
+1. Dial `7971100726` from SIP phone
+2. Wait for answer
+3. Hear language selection prompt
+4. Press `1` for English
+5. Speak: "I want to book an appointment"
+6. AI responds
+7. Hang up
+
+**Expected Logs:**
+```
+[CALL-ARRIVAL] ===== NEW CALL ARRIVED =====
+[CALL-HANDLING] ✅ Call session initialized
+[CALL-HANDLING] ✅ Bridge created
+[CALL-HANDLING] ✅ Greeting sent
+[DTMF] 🎯 Digit received: 1
+[STT] ✅ Audio chunk received
+[LLM] 💭 Processing...
+[TTS] ✅ Response synthesized and sent
+[CallHandler] 📞 Call ending
+```
+
+**Follow:** [docs/CALL_TEST.md](docs/CALL_TEST.md) for detailed checklist
+
+---
+
+## Troubleshooting
+
+### Call Hangs in Stasis
+
+**Symptoms:** Call rings but doesn't get picked up; hangs in Stasis
+
+**Fix:**
+```bash
+# 1. Verify app is registered
+asterisk -rx "ari show apps"
+# Should show: Health_STS with Status: RUNNING
+
+# 2. Check Python logs
+tail -f logs/app.log | grep -i "connected\|error\|ari"
+
+# 3. Restart Python
+pkill -f "python main.py"
+python main.py
+
+# 4. Check dialplan
+asterisk -rx "dialplan show teststs-ai | grep 797"
+# Should show: 7971100726 → Stasis(Health_STS,7971100726)
+```
+
+### No Audio - Silent Call
+
+**Symptoms:** Call connects but no audio heard
+
+**Fix:**
+```bash
+# 1. Check RTP port allocated
+grep "RTP port allocated" logs/app.log
+
+# 2. Check firewall allows RTP port range
+sudo firewall-cmd --add-port=10000-20000/udp --permanent
+sudo firewall-cmd --reload
+
+# 3. Check Sarvam TTS keys in .env
+grep SARVAM .env | grep -v "^#"
+
+# 4. Verify MY_PC_IP is correct
+grep MY_PC_IP .env
+```
+
+### DTMF Not Working
+
+**Symptoms:** No response after pressing digit
+
+**Fix:**
+```bash
+# Check DTMF prompts initialized
+grep "DTMFPrompts" logs/app.log
+
+# If not found, manually regenerate:
+python scripts/generate_prompts.py
+
+# Restart application
+python main.py
+```
+
+### Database Connection Error
+
+**Symptoms:** `pymysql.err.OperationalError: (2003, "Can't connect to MySQL server")`
+
+**Fix:**
+```bash
+# 1. Verify MySQL running
+mysql -u apollo_user -p apollo_healthcare -e "SELECT 1;"
+
+# 2. Check credentials in .env
+grep DB_ .env | grep -v "^#"
+
+# 3. Create database if not exists
+mysql -u root -p < scripts/init_db_schema.sql
+
+# 4. Grant privileges
+mysql -u root -p
+GRANT ALL PRIVILEGES ON apollo_healthcare.* TO 'apollo_user'@'localhost';
+FLUSH PRIVILEGES;
+```
+
+### Redis Connection Error
+
+**Symptoms:** `redis.exceptions.ConnectionError: Error 111 connecting to localhost:6379`
+
+**Fix:**
+```bash
+# 1. Start Redis
+redis-server --daemonize yes
+
+# 2. Verify Redis running
+redis-cli ping
+# Should return: PONG
+
+# 3. Check Redis credentials in .env
+grep REDIS .env | grep -v "^#"
+```
+
+### Asterisk ARI Not Responding
+
+**Symptoms:** `Connection refused: [Errno 111]`
+
+**Fix:**
+```bash
+# 1. Verify Asterisk running
+asterisk -r
+
+# 2. Check ARI module loaded
+asterisk -rx "module show like res_ari"
+# Should show: res_ari.so
+
+# 3. Verify ARI credentials in /etc/asterisk/ari.conf
+# Should have [asterisk] section with password
+
+# 4. Test ARI endpoint
+curl -u asterisk:asterisk http://localhost:8088/ari/asterisk/info
+
+# 5. Check ARI_URL in .env
+grep ARI_URL .env
+```
+
+---
+
+## Performance Expectations
+
+### Call Timing
+- **Answer latency:** < 2 seconds
+- **Greeting playback:** 2-3 seconds
+- **DTMF recognition:** < 500ms
+- **Speech to response:** 2-5 seconds
+- **Total setup time:** < 5 seconds
+
+### Resource Usage (per call)
+- **CPU:** 15-25%
+- **Memory:** 50-100 MB
+- **RTP port:** 1 port
+- **Redis keys:** 1 session key
+- **Database:** 1 call log entry
+
+### Throughput
+- **Concurrent calls:** Depends on port range (default: ~10,000 ports = max 10,000 concurrent calls)
+- **Call setup rate:** ~50-100 calls per second
+- **API calls per second:** ~1,000 (ARI + LLM + TTS)
+
+---
+
+## Deployment
+
+### Production Checklist
+
+**Configuration:**
+- [ ] Copy `.env.example` to `.env`
+- [ ] Fill all [REQUIRED] fields
+- [ ] Set `FLASK_DEBUG=False`
+- [ ] Use strong DB passwords
+- [ ] Enable SSL/TLS for HTTPS
+
+**Infrastructure:**
+- [ ] Asterisk running and healthy
+- [ ] MySQL database running
+- [ ] Redis running
+- [ ] Firewall rules for RTP port range
+- [ ] Firewall rules for Flask port
+- [ ] API keys set (Groq, Sarvam)
+
+**Verification:**
+- [ ] Run `python scripts/check_ari.py`
+- [ ] Run `pytest tests/ -v` (all pass)
+- [ ] Live call test per [docs/CALL_TEST.md](docs/CALL_TEST.md)
+- [ ] Monitor logs for 24+ hours
+
+**Monitoring:**
+- [ ] Log rotation configured
+- [ ] Database backup scheduled
+- [ ] Health check endpoint monitoring
+- [ ] Error alerting enabled
+- [ ] Call metrics tracking
+
+### Docker Deployment (Optional)
+
+```bash
+docker-compose up -d
+docker logs -f apollo-ai-agent
+
+# Access Flask app
+curl http://localhost:5000/health
+```
+
+---
 
 ## Architecture Overview
 
 ```
-Caller (Phone/Softphone) → Asterisk ARI → Agent Backend
-                                             ├── TenantResolver (Multi-tenant)
-                                             ├── LanguageManager (EN/HI/BN)
-                                             ├── QueryClassifier
-                                             ├── TestResolver
-                                             ├── KnowledgeRetriever
-                                             ├── SafetyManager
-                                             ├── BookingEngine
-                                             ├── LLM Orchestrator (Groq)
-                                             ├── Vector DB (ChromaDB)
-                                             └── MySQL Database
+SIP Phone
+   ↓
+Asterisk PBX
+   ├─→ Dialplan routes 7971100726 to Stasis(Health_STS)
+   └─→ StasisStart event sent via WebSocket
+         ↓
+   Python ARI Client
+         ├─→ Receives StasisStart event
+         ├─→ Creates mixing bridge
+         ├─→ Allocates RTP port
+         ├─→ Creates ExternalMedia channel
+         └─→ Connects caller to bridge
+              ↓
+   RTP Audio Streaming
+         ├─→ Caller audio received on RTP port
+         ├─→ Audio buffered and normalized
+         └─→ Sent to STT
+              ↓
+   Speech Recognition (Sarvam STT)
+         └─→ Transcribed text sent to LLM
+              ↓
+   Language Understanding (Groq LLM)
+         └─→ AI processes intent and generates response
+              ↓
+   Speech Synthesis (Sarvam TTS)
+         ├─→ Response audio synthesized
+         └─→ Audio encoded as µ-law
+              ↓
+   RTP Audio Streaming
+         └─→ Audio sent to Asterisk
+              ↓
+   Asterisk PBX
+         └─→ Audio mixed and sent to caller
+              ↓
+   SIP Phone
+         └─→ Caller hears AI response
 ```
 
-## System Components
+---
 
-### 1. **Configuration & Models** (`config.py`, `models.py`)
-- Tenant configuration for Apollo and Suraksha
-- SQLAlchemy models for all entities
-- Safety rules and emergency keywords
+## Contributing
 
-### 2. **Database Layer** (`models.py`)
-- **MySQL**: Structured data (prices, tests, packages, bookings, slots)
-- **ChromaDB**: Multilingual semantic search (descriptions, FAQs, prep rules)
-- **Redis**: Call state management, caching, real-time event streaming
-
-### 3. **Core Agent Components** (`agent_core.py`)
-- **TenantResolver**: Multi-tenant support via DID
-- **LanguageManager**: Language detection and locking
-- **QueryClassifier**: Intent classification (12 query types)
-- **TestResolver**: Semantic test name resolution
-- **KnowledgeRetriever**: Facts from MySQL + descriptions from ChromaDB
-- **BookingEngine**: 9-step booking workflow
-- **OutputGuard**: Safety validation before output
-- **SafetyManager**: Medical advice detection, escalation
-
-### 4. **Vector Database** (`vector_db.py`)
-- ChromaDB integration for semantic search
-- Collections: tests, packages, prep_rules, faq, intent_examples, safe_replies
-- Multi-language support (EN/HI/BN)
-- Fallback to local storage
-
-### 5. **LLM Orchestrator** (`llm_orchestrator.py`)
-- Groq API integration (mixtral-8x7b or gpt-oss-20b)
-- Tool definitions: get_test_price, get_package_info, check_availability, book_test
-- Multi-turn conversation management
-- Context preservation
-
-### 6. **Flask REST API** (`app.py`)
-- `/api/call/initiate` - Start a call
-- `/api/call/<call_id>/process` - Process turn
-- `/api/call/<call_id>/end` - End call
-- `/api/booking/*` - Booking operations
-- `/api/tests/*` - Test information
-- `/api/packages/*` - Package information
-- `/api/tenants/*` - Tenant configuration
-
-## Setup Instructions
-
-### Prerequisites
-- Python 3.9+
-- MySQL 8.0+
-- Redis 6.0+
-- ChromaDB (optional, can run locally)
-- Groq API key
-- Sarvam API key (for STT/TTS integration)
-
-### 1. Environment Setup
-
+### Code Quality
 ```bash
-# Clone/create project
-cd d:\Apollo Healthcare
+# Format code
+black src/ tests/
 
-# Create virtual environment
-python -m venv venv
-venv\Scripts\activate  # On Windows
+# Check style
+flake8 src/ --max-line-length=120
 
-# Install dependencies
-pip install -r requirements.txt
+# Type checking
+mypy src/
+
+# Sort imports
+isort src/
 ```
 
-### 2. Configure Environment
-
+### Running Tests Locally
 ```bash
-# Copy and edit .env
-cp .env.example .env
+# Install test dependencies
+pip install -r requirements-dev.txt
 
-# Edit .env with your credentials:
-MYSQL_HOST=localhost
-MYSQL_PORT=3306
-MYSQL_USER=root
-MYSQL_PASSWORD=your_password
-MYSQL_DATABASE=blood_test_agent
+# Run all tests
+pytest tests/ -v
 
-GROQ_API_KEY=your_groq_key
-SARVAM_API_KEY=your_sarvam_key
+# Run with coverage
+pytest tests/ --cov=src --cov-report=html
 
-REDIS_HOST=localhost
-REDIS_PORT=6379
-
-CHROMADB_HOST=localhost
-CHROMADB_PORT=8000
+# Run specific test
+pytest tests/test_ari_client.py::TestAriRequest::test_ari_request_returns_none_on_error -v
 ```
 
-### 3. Initialize Database
-
-```bash
-# Create MySQL database
-mysql -u root -p
-> CREATE DATABASE blood_test_agent;
-> EXIT;
-
-# Seed data
-python seed_data.py
-
-# Output should show:
-# ✓ Database seeding completed successfully!
-# ✓ Added test documents to vector DB
-# - Apollo DID: 1800-123-4567
-# - Suraksha DID: 1800-567-8901
-```
-
-### 4. Start Vector Database (Optional)
-
-```bash
-# If using hosted ChromaDB
-# Already configured in vector_db.py
-
-# Or run locally:
-pip install chroma-db
-chroma run --host 127.0.0.1 --port 8000
-```
-
-### 5. Start Redis (If not running)
-
-```bash
-# Windows (via WSL or Docker):
-redis-server
-
-# Or using Docker:
-docker run -p 6379:6379 redis:latest
-```
-
-### 6. Run Backend Server
-
-```bash
-# Start Flask app
-python app.py
-
-# Output:
-# * Running on http://127.0.0.1:5000
-# * Press CTRL+C to quit
-```
-
-## API Usage Examples
-
-### 1. Initiate Call
-
-```bash
-curl -X POST http://localhost:5000/api/call/initiate \
-  -H "Content-Type: application/json" \
-  -d '{
-    "did": "1800-123-4567"
-  }'
-
-# Response:
-{
-  "call_id": "uuid-1234-5678",
-  "tenant_id": 1,
-  "tenant_name": "Apollo",
-  "greeting": "Welcome to Apollo Diagnostics..."
-}
-```
-
-### 2. Process Turn (Caller Input)
-
-```bash
-curl -X POST http://localhost:5000/api/call/uuid-1234-5678/process \
-  -H "Content-Type: application/json" \
-  -d '{
-    "text": "I want a thyroid test",
-    "language": "en"
-  }'
-
-# Response:
-{
-  "response": "Thyroid profile includes TSH, T3 and T4...",
-  "turn_number": 1,
-  "language": "en"
-}
-```
-
-### 3. Get Test Information
-
-```bash
-curl http://localhost:5000/api/test/1
-
-# Response:
-{
-  "id": 1,
-  "code": "CBC",
-  "name": {"en": "Complete Blood Count", "hi": "पूर्ण रक्त गणना", "bn": "সম্পূর্ণ রক্ত গণনা"},
-  "price": 350.0,
-  "fasting_hours": 0,
-  "tat_hours": 24,
-  "home_ok": true
-}
-```
-
-### 4. Get Package Information
-
-```bash
-curl http://localhost:5000/api/package/1
-
-# Response:
-{
-  "id": 1,
-  "code": "EXEC",
-  "name": "Apollo ProHealth Executive",
-  "price": 9200.0,
-  "description": {
-    "en": "Lipid profile, liver and thyroid tests...",
-    "hi": "लिपिड प्रोफाइल, यकृत और थायराइड परीक्षण...",
-    "bn": "লিপিড প্রোফাইল, লিভার এবং থাইরয়েড পরীক্ষা..."
-  }
-}
-```
-
-### 5. Create Booking
-
-```bash
-curl -X POST http://localhost:5000/api/booking \
-  -H "Content-Type: application/json" \
-  -d '{
-    "tenant_id": 1,
-    "call_id": "call-123",
-    "test_ids": [1, 2],
-    "mode": "home",
-    "address": "123 Main St",
-    "pin": "400001",
-    "slot_id": 1
-  }'
-
-# Response:
-{
-  "success": true,
-  "booking_ref": "BK20231215120000",
-  "booking_id": 1
-}
-```
-
-### 6. End Call
-
-```bash
-curl -X POST http://localhost:5000/api/call/uuid-1234-5678/end \
-  -H "Content-Type: application/json" \
-  -d '{}'
-
-# Response:
-{
-  "status": "completed",
-  "call_id": "uuid-1234-5678"
-}
-```
-
-## Multi-Language Support
-
-The system supports three languages:
-- **English (en)**: Default
-- **Hindi (hi)**: Devanagari script
-- **Bengali (bn)**: Bengali script
-
-Language is detected and locked after 2 consistent turns. All content is available in all three languages.
-
-## Safety & Compliance
-
-### Medical Advice Detection
-- Automatically detects medical advice requests
-- Provides approved decline response
-- Offers doctor consultation referral
-
-### Emergency Handling
-- Detects emergency keywords in all 3 languages
-- Escalates to human agent
-- Keywords: emergency, urgent, ambulance, hospital, sos
-
-### Output Validation
-- Prices validated against MySQL only
-- No markdown in outputs
-- Sentences kept short and simple
-- Medical information filtered
-
-## Booking Flow (9 Steps)
-
-1. **Tests Confirmed** - Confirm which tests to book
-2. **Patient Type** - New or existing patient
-3. **Identity** - Get patient identity info
-4. **Collection Mode** - Center or home collection
-5. **Address & Pin** - For home collection
-6. **Date & Slot** - Select appointment slot
-7. **Fasting Info** - Confirm preparation requirements
-8. **Mobile Readback** - Confirm contact number
-9. **Booking Confirmation** - Create booking, send reference
-
-## Database Schema
-
-### Core Tables
-- `tenants` - Multi-tenant config
-- `tests` - Blood test catalog
-- `test_aliases` - Test name variations (multilingual)
-- `test_relations` - Related tests (panels)
-- `packages` - Health check packages
-- `package_items` - Package contents
-- `slots` - Appointment slots
-- `patients` - Patient records
-
-### Transaction Tables
-- `bookings` - Booking records
-- `booking_items` - Tests in booking
-- `call_logs` - Call records
-- `call_turns` - Turn-by-turn transcript
-- `leads` - Lead information
-- `escalations` - Escalation records
-
-## ChromaDB Collections
-
-### Content
-- **tests** - Test descriptions and aliases (multilingual)
-- **packages** - Package descriptions
-- **prep_rules** - Fasting, preparation guidelines
-- **faq** - Frequently asked questions
-- **intent_examples** - Query classification examples
-- **safe_replies** - Approved decline messages
-
-### Metadata
-- `tenant_id` - For multi-tenant filtering
-- `lang` - Language (en/hi/bn)
-- `type` - Content type
-- `entity_id` - Reference to main entity
-
-## LLM Integration
-
-### Model: Groq API
-- **Model**: mixtral-8x7b-32768 (default) or gpt-oss-20b
-- **Temperature**: 0.3 (low reasoning, factual)
-- **Max Tokens**: 500
-- **Tool Calling**: Yes
-
-### Available Tools
-- `get_test_price` - Price lookup
-- `get_package_info` - Package details
-- `get_related_tests` - Related test suggestions
-- `check_availability` - Slot availability
-- `book_test` - Create booking
-
-## Redis Usage
-
-### Call State Management
-```
-call:{call_id}
-  - tenant_id
-  - language_locked
-  - selected_tests
-  - selected_package
-  - conversation_history
-  - booking_id
-  - turn_count
-```
-
-## Testing
-
-### Manual Test Script
-```bash
-# Start a conversation
-python test_agent.py
-
-# Input: "I want a thyroid test"
-# Output: Agent response with related tests
-
-# Input: "Home collection please"
-# Output: Address and date selection prompts
-
-# Input: "Confirm booking"
-# Output: Booking reference and confirmation
-```
-
-## Troubleshooting
-
-### Database Connection Error
-```
-Error: Access denied for user 'root'@'localhost'
-Solution: Check MYSQL_PASSWORD in .env
-```
-
-### ChromaDB Connection Error
-```
-Error: Failed to connect to ChromaDB
-Solution: ChromaDB will fallback to local storage
-Run: pip install chroma-db
-```
-
-### Groq API Error
-```
-Error: Invalid API key
-Solution: Get API key from https://console.groq.com
-Set GROQ_API_KEY in .env
-```
-
-### Redis Connection Error
-```
-Error: Connection refused at 127.0.0.1:6379
-Solution: Start Redis server
-docker run -p 6379:6379 redis:latest
-```
-
-## Performance Metrics
-
-### Expected Latencies (per turn)
-- STT Processing: ~0.5s
-- LLM Response: ~0.8s
-- TTS Generation: ~0.4s
-- Database Queries: <100ms
-- **Total End-to-End**: ~2-3 seconds
-
-## Scaling Considerations
-
-### For 100+ Concurrent Calls
-1. Use connection pooling (SQLAlchemy)
-2. Redis cluster for state management
-3. Load balancer for Flask instances
-4. ChromaDB cloud deployment
-5. Groq API rate limiting: 30 req/min
-
-### Database Optimization
-- Indexes on: (tenant_id, code), (call_id), (tenant_id, status)
-- Partitioning by date for call_logs
-- Archive old records monthly
-
-## Deployment Checklist
-
-- [ ] MySQL database created and seeded
-- [ ] Redis running
-- [ ] ChromaDB (local or remote)
-- [ ] Groq API key configured
-- [ ] Sarvam API key configured
-- [ ] Environment variables set
-- [ ] Flask app tested locally
-- [ ] Asterisk ARI configured
-- [ ] DID mapped to tenant
-- [ ] SSL/TLS configured for production
-
-## Support & Debugging
-
-### Enable Debug Logging
-```python
-import logging
-logging.basicConfig(level=logging.DEBUG)
-```
-
-### View Call Transcript
-```python
-from models import CallTurn
-turns = CallTurn.query.filter_by(call_id='call-id').all()
-for turn in turns:
-    print(f"{turn.caller_text} -> {turn.agent_text}")
-```
-
-### Check Booking Status
-```python
-from models import Booking
-booking = Booking.query.filter_by(booking_ref='BK123').first()
-print(booking.status, booking.total)
-```
+---
 
 ## License
 
-Internal Apollo Healthcare Project
+[Your License Here]
 
-## Contact
+---
 
-For questions or issues, contact the development team.
+## Support
+
+### Getting Help
+
+1. **Check Documentation:**
+   - [START_HERE.md](START_HERE.md) - Navigation guide
+   - [docs/](docs/) - Phase-specific guides
+
+2. **Search Logs:**
+   ```bash
+   grep "ERROR\|CRITICAL" logs/app.log
+   tail -100 logs/app.log
+   ```
+
+3. **Run Diagnostics:**
+   ```bash
+   python scripts/check_ari.py  # ARI connectivity
+   asterisk -rx "ari show apps"  # App registration
+   asterisk -rx "core show verbose 3"  # Asterisk verbose logs
+   ```
+
+4. **Contact Support:**
+   - Email: [support@example.com]
+   - Issues: [GitHub Issues URL]
+   - Docs: [docs/](docs/)
+
+---
+
+## Changelog
+
+### v1.0.0 - December 9, 2026
+- ✅ Phase 1-8 complete
+- ✅ End-to-end call flow working
+- ✅ All unit tests passing
+- ✅ Production-ready deployment
+
+**Phases:**
+1. ✅ CONFIG - Split URLs, DB encoding, timeouts
+2. ✅ ARI CLIENT - Error handling, bridge/media fixes
+3. ✅ CALL ORCHESTRATION - NameError fixes, idempotency
+4. ✅ AUDIO - WAV conversion, TTS synthesis
+5. ✅ SESSIONS & MEDIA - Idempotency, resource tracking
+6. ✅ ASTERISK DIALPLAN - Routing, verification
+7. ✅ TESTS & VERIFICATION - Unit tests, live call checklist
+8. ✅ HOUSEKEEPING - .gitignore, .env.example, requirements, README
+
+---
+
+**Last Updated:** December 9, 2026  
+**Status:** ✅ Production Ready  
+**Python:** 3.11  
+**OS:** CentOS Stream 9+

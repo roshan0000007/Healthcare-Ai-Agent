@@ -4,7 +4,7 @@ Flask application - Main backend API for Blood Test Voice Agent
 
 from flask import Flask, request, jsonify
 from src.models import db, Tenant, Test, Package, Booking, CallLog, CallTurn, Lead
-from src.config import SQLALCHEMY_DATABASE_URI, SQLALCHEMY_TRACK_MODIFICATIONS, DEMO_MODE
+from src.config import SQLALCHEMY_DATABASE_URI, SQLALCHEMY_TRACK_MODIFICATIONS, DEMO_MODE, _DB_ENCODING_OK
 from src.agent_core import TenantResolver, CallStateManager, BookingEngine
 from src.llm.orchestrator import ConversationManager
 from src.vector_db import VectorDatabase
@@ -22,6 +22,12 @@ logger = logging.getLogger(__name__)
 app = Flask(__name__)
 app.config['SQLALCHEMY_DATABASE_URI'] = SQLALCHEMY_DATABASE_URI
 app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = SQLALCHEMY_TRACK_MODIFICATIONS
+
+# Check DB encoding at startup
+if _DB_ENCODING_OK:
+    logger.info("✓ DB password encoding: OK")
+else:
+    logger.error("✗ DB password encoding: FAILED - URI validation error")
 
 # Initialize database
 db.init_app(app)
