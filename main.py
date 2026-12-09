@@ -362,7 +362,38 @@ except Exception as e:
     logger.info("   App will continue but ARI will not be active")
 
 # ============================================================
-# STEP 7: START FLASK SERVER
+# STEP 7: INITIALIZE DTMF PROMPTS (Voice Greetings & Language Selection)
+# ============================================================
+logger.info("\n🎙️ Initializing DTMF Prompts & Voice Greetings...")
+
+try:
+    import asyncio
+    from src.voice.dtmf_prompts import init_dtmf_prompts
+    
+    # Initialize DTMF prompts in a temporary event loop
+    async def init_prompts_async():
+        """Initialize DTMF prompts"""
+        return await init_dtmf_prompts()
+    
+    # Create a temporary event loop to init prompts
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+    prompts_initialized = loop.run_until_complete(init_prompts_async())
+    loop.close()
+    
+    if prompts_initialized:
+        logger.info("✅ DTMF Prompts initialized successfully")
+        logger.info("   Language selection & greetings cached and ready")
+    else:
+        logger.warning("⚠️  DTMF prompts initialization returned False, but continuing...")
+    
+except Exception as e:
+    logger.error(f"❌ DTMF Prompts initialization failed: {e}", exc_info=True)
+    logger.error("   Calls will NOT have voice greetings - THIS IS CRITICAL!")
+    logger.error("   Please check TTS service configuration and API keys")
+
+# ============================================================
+# STEP 8: START FLASK SERVER
 # ============================================================
 logger.info("\n" + "=" * 80)
 logger.info("🚀 STARTING FLASK SERVER")
