@@ -317,6 +317,18 @@ try:
             logger.info("[ARI-THREAD] 🔄 Initializing ARI HTTP session...")
             ari_loop.run_until_complete(init_ari_session())
             
+            # STEP 6: Check handlers are registered (verify 3/3)
+            from src.transport.asterisk import _event_handlers
+            required_handlers = ["StasisStart", "StasisEnd", "ChannelDtmfReceived"]
+            registered_count = sum(1 for h in required_handlers if h in _event_handlers)
+            
+            if registered_count == 3:
+                logger.info(f"[STARTUP] ✅ ARI handlers ready: {registered_count}/3")
+            else:
+                missing = [h for h in required_handlers if h not in _event_handlers]
+                logger.error(f"[STARTUP] ❌ ARI handlers NOT ready: {registered_count}/3 - Missing: {missing}")
+                raise RuntimeError(f"Handler registration failed - missing: {missing}")
+            
             logger.info("[ARI-THREAD] 📡 Starting WebSocket listener...")
             started = ari_loop.run_until_complete(init_ari_websocket())
             

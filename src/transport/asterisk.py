@@ -34,6 +34,7 @@ _ws_connection: Optional[aiohttp.ClientWebSocketResponse] = None
 _event_handlers: Dict[str, Callable] = {}
 _ws_task: Optional[asyncio.Task] = None
 _session_initialized: bool = False
+_pending_tasks: set = set()
 
 _available_ports = set(range(RTP_START_PORT, RTP_END_PORT + 1, 2))
 _quarantined_ports: Dict[int, float] = {}
@@ -113,8 +114,13 @@ def _validate_ari_config() -> bool:
 
 async def init_ari_session():
     """
-    Initialize the ARI HTTP session
+    Initialize the ARI HTTP session and register event handlers
     Idempotent: safe to call multiple times, returns existing session if already initialized
+    
+    STEP 2 FIX:
+    - Call register_default_handlers() AFTER HTTP session created
+    - BEFORE WebSocket task starts
+    - Handlers must exist before first event arrives
     """
     global _ari_session, _port_lock, _session_initialized
     
@@ -137,6 +143,9 @@ async def init_ari_session():
         log.info(f"[ARI]    Stasis App: {STASIS_APP}")
         log.info(f"[ARI]    HTTP Timeout: {ARI_HTTP_TIMEOUT_S}s")
         log.info(f"[ARI]    Ready for bridge/ExternalMedia operations")
+        
+        # STEP 2: Register handlers BEFORE WebSocket connects
+        await register_default_handlers()
         
         return _ari_session
     except Exception as e:
@@ -356,11 +365,14 @@ async def _websocket_event_loop():
                             log.warning(f"[ARI-WS] JSON decode error: {e}")
 
                     elif msg.type == aiohttp.WSMsgType.ERROR:
-                        log.error(f"[ARI-WS] WebSocket error: {ws.exception()}")
+                        error = ws.exception()
+                        log.error(f"[ARI-WS] WebSocket error: {type(error).__name__}: {error}")
                         break
 
                     elif msg.type == aiohttp.WSMsgType.CLOSED:
-                        log.warning(f"[ARI-WS] WebSocket closed by server (code={ws.close_code})")
+                        close_code = ws.close_code
+                        close_reason = getattr(ws, 'close_reason', 'unknown')
+                        log.warning(f"[ARI-WS] WebSocket closed by server (code={close_code}, reason={close_reason})")
                         break
 
         except asyncio.CancelledError:
@@ -395,45 +407,146 @@ async def _websocket_event_loop():
     log.info("[ARI-WS] WebSocket event loop FINISHED")
 
 
+def _create_task_done_callback(task: asyncio.Task, event_type: str, event: Dict[str, Any]):
+    """
+    Callback for when a handler task completes
+    
+    Logs success/error and removes task from tracking set
+    Surfaces any exceptions from the handler
+    """
+    def callback(completed_task):
+        # Remove from pending tasks set
+        _pending_tasks.discard(completed_task)
+        
+        # Check if task was cancelled
+        if completed_task.cancelled():
+            log.info(f"[ARI-EVENT] ⚠️  Task cancelled for {event_type}")
+            return
+        
+        # Check if task raised an exception
+        exception = completed_task.exception()
+        if exception:
+            channel_id = event.get("channel", {}).get("id", "unknown")
+            log.error(f"[ARI-EVENT] ❌ EXCEPTION in {event_type} handler for {channel_id}", exc_info=exception)
+            return
+        
+        # Success
+        channel_id = event.get("channel", {}).get("id", "unknown")
+        log.info(f"[ARI-EVENT] {event_type} completed for {channel_id}")
+    
+    return callback
+
+
 async def _dispatch_event(event: Dict[str, Any]):
     """
-    Dispatch ARI events to registered handlers asynchronously
+    Dispatch ARI events to registered handlers with proper error handling
     
-    PHASE 2 FIX:
-    - Runs handlers with asyncio.create_task to avoid blocking
+    STEP 3 & 4 FIX:
+    - Log EVERY event at INFO level (not debug)
+    - Look up handler in _event_handlers dict
+    - If no handler: log WARNING with registered types list
+    - If handler exists: create task and track it
+    - Attach done callback to surface exceptions
+    - On success: log at INFO
+    - On error: log at ERROR with traceback
+    - Never swallow exceptions
     """
     try:
         event_type = event.get("type")
+        channel_id = event.get("channel", {}).get("id", "unknown")
         
-        # Log critical events
-        if event_type in ["StasisStart", "StasisEnd", "ChannelDtmfReceived"]:
-            log.warning(f"[ARI-EVENT] 🎯 Event: {event_type}")
-            if event_type == "StasisStart":
-                channel = event.get("channel", {})
-                log.warning(f"[ARI-EVENT]   Channel: {channel.get('id', 'N/A')}")
-                log.warning(f"[ARI-EVENT]   Caller: {channel.get('caller', {}).get('number', 'N/A')}")
-
-        if event_type in _event_handlers:
-            handler = _event_handlers[event_type]
-            # Create task to avoid blocking event loop
-            asyncio.create_task(handler(event))
-        else:
-            log.debug(f"[ARI-EVENT] No handler for: {event_type}")
+        # Log EVERY event at INFO level
+        log.info(f"[ARI-EVENT] received {event_type} channel={channel_id}")
+        
+        # Look up handler
+        handler = _event_handlers.get(event_type)
+        
+        if handler is None:
+            # No handler registered for this event type
+            registered_types = sorted(_event_handlers.keys()) if _event_handlers else []
+            log.warning(f"[ARI-EVENT] No handler for {event_type} (registered: {registered_types})")
+            return
+        
+        # Create task and keep strong reference
+        task = asyncio.create_task(handler(event))
+        _pending_tasks.add(task)
+        
+        # Attach done callback to surface exceptions
+        callback = _create_task_done_callback(task, event_type, event)
+        task.add_done_callback(callback)
 
     except Exception as e:
-        log.error(f"[ARI-WS] Event dispatch error: {e}", exc_info=True)
+        log.error(f"[ARI-WS] Event dispatch error", exc_info=e)
 
 
 def register_event_handler(event_type: str, handler: Callable):
     """
-    Register a handler for a specific ARI event type
+    Register a handler for a specific ARI event type (idempotent)
     
     Args:
         event_type: e.g., "StasisStart", "StasisEnd", "ChannelDtmfReceived"
         handler: async callable that receives the event dict
     """
+    if event_type in _event_handlers:
+        log.warning(f"[ARI-WS] ⚠️  Handler already registered for {event_type}, replacing")
+    
     _event_handlers[event_type] = handler
     log.info(f"[ARI-WS] Handler registered for event type: {event_type}")
+
+
+async def register_default_handlers():
+    """
+    Register the three critical event handlers for Stasis app
+    
+    This function:
+    - Imports route_ari_event (avoid circular imports at module load)
+    - Registers StasisStart, StasisEnd, ChannelDtmfReceived
+    - Verifies all three handlers exist after registration
+    - Logs the sorted list of registered handlers
+    - Raises RuntimeError if any handler is missing
+    
+    Call this BEFORE the WebSocket connects to ensure handlers are ready
+    
+    Raises:
+        RuntimeError: If any required handler fails to register
+    """
+    try:
+        # Import here to avoid circular import at module load time
+        from ..handlers.ari_event_handler import route_ari_event
+        
+        # Register the three critical event types
+        # Each is a small async wrapper that calls route_ari_event
+        
+        async def handle_stasis_start(event: Dict[str, Any]) -> bool:
+            return await route_ari_event("StasisStart", event)
+        
+        async def handle_stasis_end(event: Dict[str, Any]) -> bool:
+            return await route_ari_event("StasisEnd", event)
+        
+        async def handle_channel_dtmf_received(event: Dict[str, Any]) -> bool:
+            return await route_ari_event("ChannelDtmfReceived", event)
+        
+        register_event_handler("StasisStart", handle_stasis_start)
+        register_event_handler("StasisEnd", handle_stasis_end)
+        register_event_handler("ChannelDtmfReceived", handle_channel_dtmf_received)
+        
+        # Verify all three are registered
+        required_types = ["StasisStart", "StasisEnd", "ChannelDtmfReceived"]
+        missing = [t for t in required_types if t not in _event_handlers]
+        
+        if missing:
+            raise RuntimeError(f"[ARI-WS] ❌ Handler registration failed - missing: {missing}")
+        
+        # Log sorted list of registered handlers
+        sorted_handlers = sorted(_event_handlers.keys())
+        log.info(f"[ARI-WS] Handlers registered: {sorted_handlers}")
+        
+    except RuntimeError as e:
+        log.error(str(e))
+        raise
+    except Exception as e:
+        log.error(f"[ARI-WS] ❌ Failed to register default handlers: {e}", exc_info=True)
+        raise
 
 
 async def send_ari_command(channel_id: str, command: str, params: Optional[Dict] = None) -> tuple[bool, Dict[str, Any]]:

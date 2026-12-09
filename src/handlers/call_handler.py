@@ -1037,10 +1037,6 @@ class CallHandler:
                 log.error(f"[CallHandler] Error processing call end: {e}", exc_info=True)
                 return False
 
-        except Exception as e:
-            log.error(f"[CallHandler] on_call_end error: {e}")
-            return False
-
     async def get_call_status(self, call_id: str) -> Optional[Dict[str, Any]]:
         """Get current call status"""
         try:

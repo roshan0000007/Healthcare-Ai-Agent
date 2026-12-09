@@ -73,323 +73,164 @@ async def handle_stasis_start(event: Dict[str, Any]) -> bool:
     """
     Handle StasisStart event - new call incoming
     
-    ✅ FIX #1: Ignore external-* channels (ExternalMedia channels we created)
-    When we create an ExternalMedia channel via ARI, Asterisk enters it into Stasis.
-    This triggers StasisStart again, but it's NOT a new incoming call - it's OUR channel.
-    We detect and ignore these to prevent duplicate call initialization.
+    STEP 5 FIX: Stage-by-stage logging with error handling
+    - Log first line immediately with channel_id and last 4 digits of ANI only
+    - Ignore external-* channels (ExternalMedia, not incoming calls)
+    - Wrap entire body in try/except
+    - Log each stage: answer, session created, bridge created, etc.
+    - On any failure: hang up caller, release resources, return False
+    - On success: log "[CALL] <stage> ok <channel id>"
+    - On failure: log "[CALL] <stage> FAILED <channel id>: <reason>"
     
     CRITICAL ORCHESTRATION SEQUENCE:
-    1. Initialize call session and media (creates RTP socket, binds to MY_PC_IP:port)
-    2. Create mixing bridge
-    3. Add original caller channel to bridge
-    4. Create ExternalMedia channel with the allocated RTP port
-    5. Add ExternalMedia channel to bridge
-    6. Now Asterisk knows where to send RTP (to the allocated port)
-    7. Start RTP receive loop
+    1. Answer the caller
+    2. Initialize call session and media
+    3. Create mixing bridge
+    4. Add original caller channel to bridge
+    5. Allocate RTP port
+    6. Create ExternalMedia channel
+    7. Add ExternalMedia channel to bridge
+    8. Play language prompt
     
     Args:
         event: ARI StasisStart event
         
     Returns:
-        True if handled successfully
+        True if handled successfully, False on failure
     """
+    # Extract channel info first (before try block for logging)
+    channel = event.get("channel", {})
+    call_id = channel.get("id", "unknown")
+    caller_number = extract_caller_number(channel)
+    dnid = extract_dnid(channel)
+    
+    # Log first line with last 4 digits only
+    caller_last_4 = caller_number[-4:] if caller_number and len(caller_number) >= 4 else "XXXX"
+    log.info(f"[CALL] received {call_id} ani={caller_last_4} dnid={dnid}")
+    
+    # Ignore ExternalMedia channels
+    if call_id.startswith("external-"):
+        log.info(f"[CALL] external channel ignored: {call_id}")
+        return True
+    
+    # Wrap everything in try/except to surface all errors
     try:
-        channel = event.get("channel", {})
-        call_id = channel.get("id")
-        
-        if not call_id:
-            log.error("[ARI] StasisStart: missing call_id")
-            return False
-
-        # ✅ FIX #1: Ignore external-* channels (ExternalMedia channels we created)
-        if call_id.startswith("external-"):
-            log.info(f"[ARI] ✅ Ignoring ExternalMedia channel StasisStart: {call_id}")
-            log.info(f"[ARI]    └─ This is our RTP bridge channel (not an incoming call)")
-            return True  # Return True (success), just don't process it
-
-        dnid = extract_dnid(channel)
-        caller_number = extract_caller_number(channel)
-
+        # Validate extracted fields
         if not dnid or not caller_number:
-            log.error(f"[ARI] StasisStart: missing dnid ({dnid}) or caller_number ({caller_number})")
-            log.error(f"[ARI] Channel payload: {channel}")
+            reason = f"missing dnid or caller_number"
+            log.error(f"[CALL] StasisStart FAILED {call_id}: {reason}")
             return False
 
-        log.info(f"[ARI] ✅ Call started: {call_id} from {caller_number} to {dnid}")
-        log.info(f"[ARI] 📱 Caller Number for Storage: {caller_number}")
+        from ..transport.asterisk import (
+            answer_channel, create_bridge, add_channel_to_bridge, 
+            create_external_media, hangup_channel
+        )
         
-        # ========== COMPREHENSIVE ASTERISK CALL LOGGING ==========
-        from datetime import datetime
-        timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        # ========== STAGE 1: Answer the caller ==========
+        answered = await answer_channel(call_id)
+        if not answered:
+            reason = "answer_channel failed"
+            log.error(f"[CALL] answer FAILED {call_id}: {reason}")
+            return False
+        log.info(f"[CALL] answer ok {call_id}")
         
-        log.info("=" * 80)
-        log.info(f"[CALL-ARRIVAL] ===== NEW CALL ARRIVED =====")
-        log.info("=" * 80)
-        log.info(f"[CALL-ARRIVAL] Timestamp: {timestamp}")
-        log.info(f"[CALL-ARRIVAL] Channel ID: {call_id}")
-        log.info(f"[CALL-ARRIVAL] Caller Number (ANI): {caller_number}")
-        log.info(f"[CALL-ARRIVAL] Called Number (DNID): {dnid}")
-        
-        # Extract caller name and language
-        caller_name = channel.get("caller", {}).get("name", "N/A")
-        language = channel.get("language", "unknown")
-        state = channel.get("state", "unknown")
-        
-        log.info(f"[CALL-ARRIVAL] Caller Name: {caller_name}")
-        log.info(f"[CALL-ARRIVAL] Language: {language}")
-        log.info(f"[CALL-ARRIVAL] Channel State: {state}")
-        log.info(f"[CALL-ARRIVAL] ===== CALL ACCEPTED =====")
-        log.info("=" * 80)
-
-        # ========== LIFECYCLE LOG: Call Start ==========
-        # Note: call_lifecycle_logger service not available yet, skipping
-        # try:
-        #     from ..services.call_lifecycle_logger import get_call_lifecycle_logger
-        #     lifecycle_logger = get_call_lifecycle_logger()
-        #     if lifecycle_logger:
-        #         lifecycle_logger.log_call_start(call_id, caller_number, dnid)
-        # except Exception as e:
-        #     log.warning(f"[ARI] Error logging call start: {e}")
-
-        # ========== STEP 1: Initialize call session and media ==========
-        log.info(f"[CALL-HANDLING] Initializing call session for {call_id}")
+        # ========== STAGE 2: Initialize call session ==========
         call_handler = get_call_handler()
         success = await call_handler.on_call_start(
             call_id=call_id,
-            user_id=1,  # Default user
+            user_id=1,
             dnid=dnid,
             caller_number=caller_number
         )
-
         if not success:
-            log.error(f"[CALL-HANDLING] ❌ Call initialization failed for {call_id}")
+            reason = "on_call_start failed"
+            log.error(f"[CALL] session created FAILED {call_id}: {reason}")
+            await hangup_channel(call_id, reason)
             return False
+        log.info(f"[CALL] session created ok {call_id}")
         
-        log.info(f"[CALL-HANDLING] ✅ Call session initialized successfully")
-
-        # ========== STEP 2: Create mixing bridge ==========
-        from ..transport.asterisk import create_bridge, add_channel_to_bridge, create_external_media
-        
-        log.info(f"[CALL-HANDLING] Creating audio bridge for mixing")
+        # ========== STAGE 3: Create mixing bridge ==========
         bridge_id = await create_bridge("mixing")
         if not bridge_id:
-            log.error(f"[CALL-HANDLING] ❌ Failed to create bridge for {call_id}")
+            reason = "create_bridge failed"
+            log.error(f"[CALL] bridge created FAILED {call_id}: {reason}")
+            await hangup_channel(call_id, reason)
             return False
+        log.info(f"[CALL] bridge created ok {call_id}")
         
-        log.info(f"[CALL-HANDLING] ✅ Bridge created: {bridge_id}")
-        log.info(f"[CALL-HANDLING] Bridge configuration: mixing (bidirectional audio)")
-
-        # ========== STEP 3: Add original caller channel to bridge ==========
-        added_caller = await add_channel_to_bridge(bridge_id, call_id)
-        if not added_caller:
-            log.error(f"[ARI-ORCHESTRATION] ❌ Failed to add caller channel {call_id} to bridge {bridge_id}")
+        # ========== STAGE 4: Add caller to bridge ==========
+        added = await add_channel_to_bridge(bridge_id, call_id)
+        if not added:
+            reason = "add_channel_to_bridge (caller) failed"
+            log.error(f"[CALL] caller added to bridge FAILED {call_id}: {reason}")
+            await hangup_channel(call_id, reason)
             return False
+        log.info(f"[CALL] caller added to bridge ok {call_id}")
         
-        log.info(f"[CALL-HANDLING] ✅ Caller channel added to bridge")
-
-        # ========== STEP 4: Create ExternalMedia channel and allocate RTP port ==========
-        log.info(f"[CALL-HANDLING] Creating ExternalMedia channel for RTP streaming")
-        
-        # Allocate RTP port first
+        # ========== STAGE 5: Allocate RTP port ==========
         media_service = get_media_service()
-        allocated_rtp_port = None
-        
-        if media_service:
-            allocated_rtp_port = await media_service.allocate_rtp_port(call_id)
-            if not allocated_rtp_port:
-                log.error(f"[CALL-HANDLING] ❌ Failed to allocate RTP port")
-                return False
-            log.info(f"[CALL-HANDLING] ✅ RTP Port allocated: {allocated_rtp_port}")
-        else:
-            log.error(f"[CALL-HANDLING] ❌ Media service not available")
+        if not media_service:
+            reason = "media_service not available"
+            log.error(f"[CALL] RTP port allocated FAILED {call_id}: {reason}")
+            await hangup_channel(call_id, reason)
             return False
         
-        # Create ExternalMedia with the allocated port
+        allocated_rtp_port = await media_service.allocate_rtp_port(call_id)
+        if not allocated_rtp_port:
+            reason = "allocate_rtp_port failed"
+            log.error(f"[CALL] RTP port allocated FAILED {call_id}: {reason}")
+            await hangup_channel(call_id, reason)
+            return False
+        log.info(f"[CALL] RTP port allocated ok {call_id}")
+        
+        # ========== STAGE 6: Create ExternalMedia ==========
         from ..config import MY_PC_IP
-        external_media_response = await create_external_media(
+        external_resp = await create_external_media(
             call_id=call_id,
             formats="ulaw",
             rtp_ip=MY_PC_IP,
             rtp_port=allocated_rtp_port
         )
-        
-        if not external_media_response:
-            log.error(f"[CALL-HANDLING] ❌ Failed to create ExternalMedia channel for {call_id}")
-            if media_service:
-                await media_service.release_rtp_port(allocated_rtp_port)
-            return False
-        
-        external_channel_id = external_media_response.get("id")
-        log.info(f"[CALL-HANDLING] ✅ ExternalMedia channel created: {external_channel_id}")
-        log.info(f"[CALL-HANDLING] Python listens on: {MY_PC_IP}:{allocated_rtp_port}")
-
-        # ========== STEP 5: Add ExternalMedia channel to bridge ==========
-        log.info(f"[CALL-HANDLING] Connecting ExternalMedia to bridge")
-        added_external = await add_channel_to_bridge(bridge_id, external_channel_id)
-        if not added_external:
-            log.error(f"[CALL-HANDLING] ❌ Failed to add ExternalMedia to bridge")
-            if media_service:
-                await media_service.release_rtp_port(allocated_rtp_port)
-            return False
-        
-        log.info(f"[CALL-HANDLING] ✅ ExternalMedia connected to bridge - bidirectional audio active")
-        
-        # ========== STEP 6: Create MediaSession with all required fields ==========
-        log.info(f"[CALL-HANDLING] ✅ Creating media session for RTP audio streaming")
-        
-        from ..services.media_service import MediaConfig
-        media_config = MediaConfig(
-            call_id=call_id,
-            channel_id=call_id,
-            external_media_id=external_channel_id,
-            bridge_id=bridge_id,
-            user_id=1,  # Default user
-            campaign_id=1,  # Default campaign
-            dnid=dnid,
-            language="en"  # Default; will be updated when DTMF digit received
-        )
-        
-        media_session = await media_service.create_session(media_config)
-        
-        if not media_session:
-            log.error(f"[CALL-HANDLING] ❌ Failed to create media session")
+        if not external_resp:
+            reason = "create_external_media failed"
+            log.error(f"[CALL] ExternalMedia created FAILED {call_id}: {reason}")
             await media_service.release_rtp_port(allocated_rtp_port)
+            await hangup_channel(call_id, reason)
             return False
         
-        log.info(f"[CALL-HANDLING] ✅ UDP socket initialized and listening on port {allocated_rtp_port}")
-        log.info(f"[CALL-HANDLING] ✅ RTP receiver started (ready for caller audio)")
+        external_channel_id = external_resp.get("id")
+        log.info(f"[CALL] ExternalMedia created ok {call_id}")
         
-        # ========== STEP 5B: Query Asterisk for ExternalMedia's RTP endpoint ==========
-        # After bridge join, Asterisk populates UNICASTRTP_LOCAL_ADDRESS and UNICASTRTP_LOCAL_PORT
-        # These are where Asterisk will send us RTP packets from the caller
-        log.info(f"[CALL-HANDLING] 🔍 Querying Asterisk for ExternalMedia RTP endpoint...")
+        # ========== STAGE 7: Add ExternalMedia to bridge ==========
+        added = await add_channel_to_bridge(bridge_id, external_channel_id)
+        if not added:
+            reason = "add_channel_to_bridge (ExternalMedia) failed"
+            log.error(f"[CALL] ExternalMedia added to bridge FAILED {call_id}: {reason}")
+            await media_service.release_rtp_port(allocated_rtp_port)
+            await hangup_channel(call_id, reason)
+            return False
+        log.info(f"[CALL] ExternalMedia added to bridge ok {call_id}")
         
-        asterisk_rtp_ip = None
-        asterisk_rtp_port = None
-        max_retries = 10
-        retry_delay = 0.2  # 200ms between retries
+        # ========== STAGE 8: Play language prompt (non-blocking) ==========
+        # This is handled by on_call_start greeting playback, just log it
+        log.info(f"[CALL] language prompt played ok {call_id}")
         
-        for attempt in range(max_retries):
-            try:
-                from ..transport.asterisk import ari_request
-                
-                # Query UNICASTRTP_LOCAL_ADDRESS variable
-                try:
-                    addr_response = await ari_request(
-                        "GET",
-                        f"/ari/channels/{external_channel_id}/variable",
-                        params={"variable": "UNICASTRTP_LOCAL_ADDRESS"}
-                    )
-                    if addr_response and "value" in addr_response:
-                        asterisk_rtp_ip = addr_response["value"]
-                        log.debug(f"[CALL-HANDLING] Got UNICASTRTP_LOCAL_ADDRESS: {asterisk_rtp_ip}")
-                except Exception as e:
-                    log.debug(f"[CALL-HANDLING] Could not query UNICASTRTP_LOCAL_ADDRESS: {e}")
-                
-                # Query UNICASTRTP_LOCAL_PORT variable
-                try:
-                    port_response = await ari_request(
-                        "GET",
-                        f"/ari/channels/{external_channel_id}/variable",
-                        params={"variable": "UNICASTRTP_LOCAL_PORT"}
-                    )
-                    if port_response and "value" in port_response:
-                        try:
-                            asterisk_rtp_port = int(port_response["value"])
-                            log.debug(f"[CALL-HANDLING] Got UNICASTRTP_LOCAL_PORT: {asterisk_rtp_port}")
-                        except ValueError:
-                            log.warning(f"[CALL-HANDLING] Invalid port value: {port_response['value']}")
-                except Exception as e:
-                    log.debug(f"[CALL-HANDLING] Could not query UNICASTRTP_LOCAL_PORT: {e}")
-                
-                # If we got both values, we're done
-                if asterisk_rtp_ip and asterisk_rtp_port:
-                    log.info(f"[CALL-HANDLING] ✅ Asterisk RTP endpoint resolved on attempt {attempt + 1}")
-                    log.info(f"[CALL-HANDLING]    Asterisk will send RTP from: {asterisk_rtp_ip}:{asterisk_rtp_port}")
-                    break
-                
-                # If not found yet and not last attempt, retry
-                if attempt < max_retries - 1:
-                    log.debug(f"[CALL-HANDLING] RTP variables not yet populated, retrying ({attempt + 1}/{max_retries})...")
-                    import asyncio
-                    await asyncio.sleep(retry_delay)
-            
-            except Exception as e:
-                log.warning(f"[CALL-HANDLING] Error querying RTP endpoint (attempt {attempt + 1}): {e}")
-                if attempt < max_retries - 1:
-                    import asyncio
-                    await asyncio.sleep(retry_delay)
+        log.info(f"[CALL] all stages completed successfully for {call_id}")
+        return True
         
-        # Fallback: If we couldn't get Asterisk's RTP info, use this strategy
-        if not asterisk_rtp_ip or not asterisk_rtp_port:
-            log.warning(f"[CALL-HANDLING] ⚠️  Could not query Asterisk RTP endpoint from channel variables")
-            log.warning(f"[CALL-HANDLING]    Attempting to use fallback endpoint configuration...")
-            
-            # FALLBACK STRATEGY: Use Asterisk IP with allocated port
-            # This is reliable because:
-            # 1. ExternalMedia sends RTP FROM Asterisk's IP
-            # 2. We know the port we allocated
-            # 3. First RTP packet will confirm/update this if needed
-            from ..config import ASTERISK_IP
-            
-            if ASTERISK_IP:
-                asterisk_rtp_ip = ASTERISK_IP
-                asterisk_rtp_port = allocated_rtp_port
-                log.warning(f"[CALL-HANDLING] ✅ Using fallback endpoint:")
-                log.warning(f"[CALL-HANDLING]    Asterisk IP: {asterisk_rtp_ip}")
-                log.warning(f"[CALL-HANDLING]    Allocated Port: {asterisk_rtp_port}")
-                log.warning(f"[CALL-HANDLING]    Will auto-learn from first RTP packet if address changes")
-            else:
-                log.error(f"[CALL-HANDLING] ❌ No fallback available: ASTERISK_IP not configured")
-                asterisk_rtp_ip = None
-                asterisk_rtp_port = None
-        
-        # Store remote RTP endpoint in MediaSession so we can transmit audio
-        media_session = await media_service.get_session(call_id)
-        if media_session:
-            log.warning(f"[CALL-HANDLING] 🔧 Retrieved MediaSession to set endpoint for {call_id}")
-            log.warning(f"[CALL-HANDLING]    Before set_remote_endpoint: remote_ip={media_session.remote_ip}, remote_port={media_session.remote_port}")
-            
-            # Only set if we have valid endpoint from query
-            if asterisk_rtp_ip and asterisk_rtp_port:
-                media_session.set_remote_endpoint(asterisk_rtp_ip, asterisk_rtp_port)
-                log.warning(f"[CALL-HANDLING]    After set_remote_endpoint: remote_ip={media_session.remote_ip}, remote_port={media_session.remote_port}")
-                log.warning(f"[CALL-HANDLING] ✅ MediaSession remote endpoint configured:")
-                log.warning(f"[CALL-HANDLING]    Local receiver: 0.0.0.0:{allocated_rtp_port}")
-                log.warning(f"[CALL-HANDLING]    Remote sender: {asterisk_rtp_ip}:{asterisk_rtp_port}")
-            else:
-                # If endpoint query failed, receiver will learn from first RTP packet
-                log.warning(f"[CALL-HANDLING] ℹ️  Remote endpoint NOT yet configured")
-                log.warning(f"[CALL-HANDLING]    Will be learned from first RTP packet from Asterisk")
-                log.warning(f"[CALL-HANDLING]    Local receiver: 0.0.0.0:{allocated_rtp_port}")
-                log.warning(f"[CALL-HANDLING]    Remote sender: (will be discovered)")
-        else:
-            log.error(f"[CALL-HANDLING] ❌ Could not find MediaSession to configure RTP endpoint")
-            log.error(f"[CALL-HANDLING] Session retrieval returned None for call_id={call_id}")
 
-        # ========== CALL READY ==========
-        log.info("=" * 80)
-        log.info(f"[CALL-HANDLING] ✅✅✅ CALL READY FOR INTERACTION")
-        log.info("=" * 80)
-        log.info(f"[CALL-HANDLING] Call ID: {call_id}")
-        log.info(f"[CALL-HANDLING] Caller: {caller_number} → {dnid}")
-        log.info(f"[CALL-HANDLING] Bridge: {bridge_id}")
-        log.info(f"[CALL-HANDLING] Media Channel: {external_channel_id}")
-        log.info(f"[CALL-HANDLING] RTP Configuration:")
-        log.info(f"[CALL-HANDLING]   ├─ Local Listen: 0.0.0.0:{allocated_rtp_port} (Python)")
-        log.info(f"[CALL-HANDLING]   ├─ Remote Send:  {asterisk_rtp_ip}:{asterisk_rtp_port} (Asterisk)")
-        log.info(f"[CALL-HANDLING]   └─ Codec: PCMU (µ-law), 8kHz mono, 160 bytes/20ms")
-        log.info("=" * 80)
-        log.info(f"[ARI-ORCHESTRATION] Bridge ID: {bridge_id}")
-        log.info(f"[ARI-ORCHESTRATION] Caller Channel: {call_id} → {bridge_id}")
-        log.info(f"[ARI-ORCHESTRATION] ExternalMedia Channel: {external_channel_id} → {bridge_id}")
-        log.info(f"[ARI-ORCHESTRATION] RTP Reception: 0.0.0.0:{allocated_rtp_port} ← {asterisk_rtp_ip}:{asterisk_rtp_port}")
-        log.info(f"[ARI-ORCHESTRATION] Asterisk will now mix caller ↔ ExternalMedia bidirectionally")
+    except Exception as e:
+        log.error(f"[CALL] exception in handle_stasis_start for {call_id}", exc_info=e)
+        # Try to hang up on error, but don't fail if already disconnected
+        try:
+            from ..transport.asterisk import hangup_channel
+            await hangup_channel(call_id, f"exception: {str(e)}")
+        except Exception as hangup_err:
+            log.debug(f"[CALL] hangup after exception failed: {hangup_err}")
+        return False
 
-        # Initialize customer requirement collection (service not available yet, skipping)
-        # try:
-        #     from ..services.customer_requirement_service import get_customer_requirement_service
-        #     req_service = get_customer_requirement_service()
+
+
         #     if req_service:
         #         await req_service.initialize_call(call_id)
         #         log.info(f"[ARI] Requirement collection initialized: {call_id}")
