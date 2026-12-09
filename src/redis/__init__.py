@@ -19,6 +19,7 @@ from .session import (
     get_call_session,
     update_call_session,
     delete_call_session,
+    build_call_session_key,
 )
 
 from .session_manager import (
@@ -43,6 +44,7 @@ __all__ = [
     'get_call_session',
     'update_call_session',
     'delete_call_session',
+    'build_call_session_key',
     'CallSessionManager',
     'get_session_manager',
     'init_session_manager',

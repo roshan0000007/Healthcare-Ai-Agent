@@ -230,15 +230,7 @@ async def handle_stasis_start(event: Dict[str, Any]) -> bool:
         
         external_channel_id = external_media_response.get("id")
         log.info(f"[CALL-HANDLING] ✅ ExternalMedia channel created: {external_channel_id}")
-        log.info(f"[CALL-HANDLING] RTP Endpoint: 180.150.251.61:{allocated_rtp_port}")
-        
-        # Store remote RTP endpoint in MediaSession so we can transmit audio
-        media_session = await media_service.get_session(call_id)
-        if media_session:
-            media_session.set_remote_endpoint("180.150.251.61", allocated_rtp_port)
-            log.info(f"[CALL-HANDLING] ✅ MediaSession remote endpoint configured for RTP transmission")
-        else:
-            log.warning(f"[CALL-HANDLING] ⚠️ Could not find MediaSession to configure RTP endpoint")
+        log.info(f"[CALL-HANDLING] Python listens on: 180.150.251.61:{allocated_rtp_port}")
 
         # ========== STEP 5: Add ExternalMedia channel to bridge ==========
         log.info(f"[CALL-HANDLING] Connecting ExternalMedia to bridge")
@@ -248,6 +240,85 @@ async def handle_stasis_start(event: Dict[str, Any]) -> bool:
             return False
         
         log.info(f"[CALL-HANDLING] ✅ ExternalMedia connected to bridge - bidirectional audio active")
+        
+        # ========== STEP 5B: Query Asterisk for ExternalMedia's RTP endpoint ==========
+        # After bridge join, Asterisk populates UNICASTRTP_LOCAL_ADDRESS and UNICASTRTP_LOCAL_PORT
+        # These are where Asterisk will send us RTP packets from the caller
+        log.info(f"[CALL-HANDLING] 🔍 Querying Asterisk for ExternalMedia RTP endpoint...")
+        
+        asterisk_rtp_ip = None
+        asterisk_rtp_port = None
+        max_retries = 10
+        retry_delay = 0.2  # 200ms between retries
+        
+        for attempt in range(max_retries):
+            try:
+                from ..transport.asterisk import ari_request
+                
+                # Query UNICASTRTP_LOCAL_ADDRESS variable
+                try:
+                    addr_response = await ari_request(
+                        "GET",
+                        f"/ari/channels/{external_channel_id}/variable",
+                        params={"variable": "UNICASTRTP_LOCAL_ADDRESS"}
+                    )
+                    if addr_response and "value" in addr_response:
+                        asterisk_rtp_ip = addr_response["value"]
+                        log.debug(f"[CALL-HANDLING] Got UNICASTRTP_LOCAL_ADDRESS: {asterisk_rtp_ip}")
+                except Exception as e:
+                    log.debug(f"[CALL-HANDLING] Could not query UNICASTRTP_LOCAL_ADDRESS: {e}")
+                
+                # Query UNICASTRTP_LOCAL_PORT variable
+                try:
+                    port_response = await ari_request(
+                        "GET",
+                        f"/ari/channels/{external_channel_id}/variable",
+                        params={"variable": "UNICASTRTP_LOCAL_PORT"}
+                    )
+                    if port_response and "value" in port_response:
+                        try:
+                            asterisk_rtp_port = int(port_response["value"])
+                            log.debug(f"[CALL-HANDLING] Got UNICASTRTP_LOCAL_PORT: {asterisk_rtp_port}")
+                        except ValueError:
+                            log.warning(f"[CALL-HANDLING] Invalid port value: {port_response['value']}")
+                except Exception as e:
+                    log.debug(f"[CALL-HANDLING] Could not query UNICASTRTP_LOCAL_PORT: {e}")
+                
+                # If we got both values, we're done
+                if asterisk_rtp_ip and asterisk_rtp_port:
+                    log.info(f"[CALL-HANDLING] ✅ Asterisk RTP endpoint resolved on attempt {attempt + 1}")
+                    log.info(f"[CALL-HANDLING]    Asterisk will send RTP from: {asterisk_rtp_ip}:{asterisk_rtp_port}")
+                    break
+                
+                # If not found yet and not last attempt, retry
+                if attempt < max_retries - 1:
+                    log.debug(f"[CALL-HANDLING] RTP variables not yet populated, retrying ({attempt + 1}/{max_retries})...")
+                    import asyncio
+                    await asyncio.sleep(retry_delay)
+            
+            except Exception as e:
+                log.warning(f"[CALL-HANDLING] Error querying RTP endpoint (attempt {attempt + 1}): {e}")
+                if attempt < max_retries - 1:
+                    import asyncio
+                    await asyncio.sleep(retry_delay)
+        
+        # Fallback: If we couldn't get Asterisk's RTP info, we'll learn from first RTP packet
+        if not asterisk_rtp_ip or not asterisk_rtp_port:
+            log.warning(f"[CALL-HANDLING] ⚠️  Could not query Asterisk RTP endpoint from channel variables")
+            log.warning(f"[CALL-HANDLING]    Will auto-learn from first incoming RTP packet")
+            log.warning(f"[CALL-HANDLING]    (This is normal if Asterisk hasn't populated the variables yet)")
+            asterisk_rtp_ip = "127.0.0.1"  # Placeholder - will be learned from first packet
+            asterisk_rtp_port = allocated_rtp_port  # Placeholder - will be learned from first packet
+        
+        # Store remote RTP endpoint in MediaSession so we can transmit audio
+        media_session = await media_service.get_session(call_id)
+        if media_session:
+            media_session.set_remote_endpoint(asterisk_rtp_ip, asterisk_rtp_port)
+            log.info(f"[CALL-HANDLING] ✅ MediaSession remote endpoint configured:")
+            log.info(f"[CALL-HANDLING]    Local receiver: 0.0.0.0:{allocated_rtp_port}")
+            log.info(f"[CALL-HANDLING]    Remote sender: {asterisk_rtp_ip}:{asterisk_rtp_port}")
+        else:
+            log.error(f"[CALL-HANDLING] ❌ Could not find MediaSession to configure RTP endpoint")
 
         # ========== CALL READY ==========
         log.info("=" * 80)
@@ -257,12 +328,15 @@ async def handle_stasis_start(event: Dict[str, Any]) -> bool:
         log.info(f"[CALL-HANDLING] Caller: {caller_number} → {dnid}")
         log.info(f"[CALL-HANDLING] Bridge: {bridge_id}")
         log.info(f"[CALL-HANDLING] Media Channel: {external_channel_id}")
-        log.info(f"[CALL-HANDLING] RTP Port: {allocated_rtp_port}")
+        log.info(f"[CALL-HANDLING] RTP Configuration:")
+        log.info(f"[CALL-HANDLING]   ├─ Local Listen: 0.0.0.0:{allocated_rtp_port} (Python)")
+        log.info(f"[CALL-HANDLING]   ├─ Remote Send:  {asterisk_rtp_ip}:{asterisk_rtp_port} (Asterisk)")
+        log.info(f"[CALL-HANDLING]   └─ Codec: PCMU (µ-law), 8kHz mono, 160 bytes/20ms")
         log.info("=" * 80)
         log.info(f"[ARI-ORCHESTRATION] Bridge ID: {bridge_id}")
         log.info(f"[ARI-ORCHESTRATION] Caller Channel: {call_id} → {bridge_id}")
         log.info(f"[ARI-ORCHESTRATION] ExternalMedia Channel: {external_channel_id} → {bridge_id}")
-        log.info(f"[ARI-ORCHESTRATION] RTP Reception Point: 180.150.251.61:{allocated_rtp_port}")
+        log.info(f"[ARI-ORCHESTRATION] RTP Reception: 0.0.0.0:{allocated_rtp_port} ← {asterisk_rtp_ip}:{asterisk_rtp_port}")
         log.info(f"[ARI-ORCHESTRATION] Asterisk will now mix caller ↔ ExternalMedia bidirectionally")
 
         # Initialize customer requirement collection (service not available yet, skipping)

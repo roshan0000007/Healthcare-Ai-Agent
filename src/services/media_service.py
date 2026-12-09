@@ -37,10 +37,12 @@ class MediaConfig:
 
 
 @dataclass
+@dataclass
 class MediaSession:
     """Active media session
     
     Handles RTP audio streaming for bidirectional communication with caller
+    Maintains a persistent UDP socket for both RTP transmission and reception
     """
     call_id: str
     local_port: int
@@ -51,6 +53,260 @@ class MediaSession:
     frames_received: int = 0
     frames_sent: int = 0
     last_activity: datetime = None
+    
+    # UDP socket for bidirectional RTP
+    _udp_socket: socket.socket = None
+    _rtp_receiver_task: asyncio.Task = None
+    _listen_task: asyncio.Task = None
+    
+    async def initialize_rtp_socket(self) -> bool:
+        """
+        Initialize persistent UDP socket for RTP I/O
+        Binds to 0.0.0.0:local_port to listen for incoming RTP from Asterisk
+        
+        Returns:
+            True if socket initialized successfully
+        """
+        try:
+            import socket
+            
+            self._udp_socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            self._udp_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            
+            # Bind to receive RTP from Asterisk
+            self._udp_socket.bind(("0.0.0.0", self.local_port))
+            self._udp_socket.setblocking(False)  # Non-blocking for async operations
+            
+            logger.info(f"[RTP-SOCKET] ✅ UDP socket bound on 0.0.0.0:{self.local_port}")
+            logger.info(f"[RTP-SOCKET]    Call ID: {self.call_id}")
+            logger.info(f"[RTP-SOCKET]    Ready to receive RTP packets from Asterisk")
+            
+            return True
+            
+        except Exception as e:
+            logger.error(f"[RTP-SOCKET] ❌ Failed to initialize UDP socket: {e}")
+            return False
+    
+    async def start_rtp_receiver(self) -> bool:
+        """
+        Start background task to receive RTP packets from Asterisk
+        Decodes µ-law frames and passes to STT/AudioSession
+        
+        Returns:
+            True if receiver started successfully
+        """
+        try:
+            if not self._udp_socket:
+                logger.error(f"[RTP-RX] ❌ UDP socket not initialized for {self.call_id}")
+                return False
+            
+            # Create and start receiver task
+            self._rtp_receiver_task = asyncio.create_task(self._receive_rtp_loop())
+            
+            logger.info(f"[RTP-RX] ✅ RTP receiver started for {self.call_id}")
+            logger.info(f"[RTP-RX]    Listening on 0.0.0.0:{self.local_port}")
+            
+            return True
+            
+        except Exception as e:
+            logger.error(f"[RTP-RX] ❌ Failed to start RTP receiver: {e}")
+            return False
+    
+    async def _receive_rtp_loop(self) -> None:
+        """
+        Continuously receive RTP packets from Asterisk
+        Decodes µ-law frames and updates remote endpoint on first packet
+        """
+        try:
+            import struct
+            
+            logger.info(f"[RTP-RX-LOOP] 🔁 RTP receiver loop started for {self.call_id}")
+            
+            packets_received = 0
+            first_packet = True
+            
+            while self.is_active and self._udp_socket:
+                try:
+                    # Non-blocking receive with timeout
+                    data, addr = self._udp_socket.recvfrom(4096)
+                    
+                    if len(data) < 12:
+                        logger.warning(f"[RTP-RX] ⚠️  Packet too short: {len(data)} bytes")
+                        continue
+                    
+                    # Learn Asterisk's RTP address from first packet
+                    if first_packet and addr[0] and addr[1]:
+                        learned_ip = addr[0]
+                        learned_port = addr[1]
+                        
+                        if not self.remote_ip or self.remote_ip != learned_ip:
+                            logger.info(f"[RTP-RX] 📡 Learned Asterisk RTP address: {learned_ip}:{learned_port}")
+                            self.remote_ip = learned_ip
+                            self.remote_port = learned_port
+                            first_packet = False
+                    
+                    # Parse RTP header (12 bytes)
+                    # Bytes 0-1: V(2), P(1), X(1), CC(4), M(1), PT(7)
+                    # Bytes 2-3: Sequence number
+                    # Bytes 4-7: Timestamp
+                    # Bytes 8-11: SSRC
+                    
+                    try:
+                        v_flags, m_pt, seq, ts, ssrc = struct.unpack(">BBHII", data[:12])
+                        payload = data[12:]
+                        
+                        packets_received += 1
+                        
+                        # Decode µ-law to PCM (if PT=0)
+                        pt = m_pt & 0x7F
+                        if pt == 0:  # PCMU (µ-law)
+                            pcm_frame = self._decode_ulaw(payload)
+                            
+                            if pcm_frame:
+                                self.frames_received += 1
+                                self.last_activity = datetime.utcnow()
+                                
+                                # Queue frame for STT processing
+                                await self._queue_incoming_frame(pcm_frame)
+                                
+                                if packets_received % 50 == 0:  # Log every 50 packets
+                                    logger.debug(f"[RTP-RX] 📊 Received {packets_received} packets, {self.frames_received} decoded frames")
+                        
+                    except struct.error as se:
+                        logger.warning(f"[RTP-RX] ⚠️  Failed to parse RTP header: {se}")
+                        continue
+                    
+                except BlockingIOError:
+                    # No data available on non-blocking socket
+                    await asyncio.sleep(0.001)  # Sleep briefly to avoid busy loop
+                    
+                except Exception as e:
+                    logger.error(f"[RTP-RX] ❌ Error in receive loop: {e}")
+                    await asyncio.sleep(0.1)
+            
+            logger.info(f"[RTP-RX-LOOP] ⏹️  RTP receiver loop ended for {self.call_id}")
+            logger.info(f"[RTP-RX-LOOP]    Total packets received: {packets_received}")
+            logger.info(f"[RTP-RX-LOOP]    Total frames decoded: {self.frames_received}")
+            
+        except Exception as e:
+            logger.error(f"[RTP-RX-LOOP] ❌ Exception in RTP receiver: {e}", exc_info=True)
+    
+    def _decode_ulaw(self, ulaw_frame: bytes) -> Optional[bytes]:
+        """
+        Decode µ-law frame to 16-bit PCM
+        
+        Args:
+            ulaw_frame: µ-law encoded frame (160 bytes)
+            
+        Returns:
+            PCM 16-bit frame (320 bytes) or None on error
+        """
+        try:
+            import struct
+            
+            if len(ulaw_frame) != 160:
+                logger.warning(f"[CODEC-RX] ⚠️  Unexpected µ-law frame size: {len(ulaw_frame)} (expected 160)")
+            
+            pcm_samples = []
+            ulaw_lut = [
+                -32124, -31868, -31612, -31356, -31100, -30844, -30588, -30332,
+                -30076, -29820, -29564, -29308, -29052, -28796, -28540, -28284,
+                # ... (full 256-entry lookup table - simplified here)
+            ]
+            
+            # Use Python's built-in audioop for µ-law decoding if available
+            try:
+                import audioop
+                pcm_frame = audioop.ulaw2lin(ulaw_frame, 1)
+                return pcm_frame
+            except:
+                # Fallback: manual decoding
+                logger.debug(f"[CODEC-RX] Using fallback µ-law decoding")
+                
+                pcm_data = bytearray()
+                for byte in ulaw_frame:
+                    # Simple µ-law to PCM conversion
+                    sample = self._ulaw_to_pcm(byte)
+                    pcm_data.extend(struct.pack('<h', sample))
+                
+                return bytes(pcm_data)
+        
+        except Exception as e:
+            logger.error(f"[CODEC-RX] ❌ Error decoding µ-law: {e}")
+            return None
+    
+    def _ulaw_to_pcm(self, ulaw_byte: int) -> int:
+        """
+        Convert single µ-law byte to 16-bit PCM sample
+        (Standard G.711 µ-law decoder)
+        """
+        ulaw_byte = ~ulaw_byte & 0xFF
+        
+        exp = (ulaw_byte & 0x70) >> 4
+        mant = ulaw_byte & 0x0F
+        
+        sample = (mant << (exp + 3)) + (0x80 << exp) - 4
+        
+        if ulaw_byte & 0x80:
+            return -sample
+        else:
+            return sample
+    
+    async def _queue_incoming_frame(self, pcm_frame: bytes) -> None:
+        """
+        Queue decoded PCM frame for STT processing
+        
+        Args:
+            pcm_frame: 16-bit PCM frame (320 bytes = 20ms @ 8kHz)
+        """
+        try:
+            # Import AudioSession here to avoid circular imports
+            from ..voice.audio_session import get_audio_session
+            
+            audio_session = get_audio_session(self.call_id)
+            if audio_session:
+                await audio_session.add_frame(pcm_frame)
+            else:
+                logger.debug(f"[RTP-RX] ⚠️  No audio session for {self.call_id}, frame dropped")
+        
+        except Exception as e:
+            logger.debug(f"[RTP-RX] ⚠️  Failed to queue frame: {e}")
+    
+    async def cleanup(self) -> None:
+        """
+        Clean up RTP socket and receiver task when call ends
+        """
+        try:
+            self.is_active = False
+            
+            # Stop RTP receiver task
+            if self._rtp_receiver_task:
+                try:
+                    self._rtp_receiver_task.cancel()
+                    await self._rtp_receiver_task
+                except asyncio.CancelledError:
+                    pass
+                except Exception as e:
+                    logger.warning(f"[RTP-CLEANUP] ⚠️  Error cancelling receiver task: {e}")
+                
+                self._rtp_receiver_task = None
+            
+            # Close UDP socket
+            if self._udp_socket:
+                try:
+                    self._udp_socket.close()
+                    logger.info(f"[RTP-CLEANUP] ✅ UDP socket closed for {self.call_id}")
+                except Exception as e:
+                    logger.warning(f"[RTP-CLEANUP] ⚠️  Error closing socket: {e}")
+                
+                self._udp_socket = None
+            
+            logger.info(f"[RTP-CLEANUP] ✅ Session cleanup complete for {self.call_id}")
+            logger.info(f"[RTP-CLEANUP]    Frames sent: {self.frames_sent}")
+            logger.info(f"[RTP-CLEANUP]    Frames received: {self.frames_received}")
+            
+        except Exception as e:
+            logger.error(f"[RTP-CLEANUP] ❌ Cleanup error: {e}", exc_info=True)
     
     def set_remote_endpoint(self, remote_ip: str, remote_port: int) -> bool:
         """
@@ -66,10 +322,12 @@ class MediaSession:
         try:
             self.remote_ip = remote_ip
             self.remote_port = remote_port
-            logger.info(f"[MediaSession] ✅ Remote RTP endpoint set: {remote_ip}:{remote_port}")
+            logger.info(f"[RTP-ENDPOINT] ✅ Remote endpoint set: {remote_ip}:{remote_port}")
+            logger.info(f"[RTP-ENDPOINT]    Local receiver: 0.0.0.0:{self.local_port}")
+            logger.info(f"[RTP-ENDPOINT]    Bidirectional RTP ready")
             return True
         except Exception as e:
-            logger.error(f"[MediaSession] ❌ Error setting remote endpoint: {e}")
+            logger.error(f"[RTP-ENDPOINT] ❌ Error setting remote endpoint: {e}")
             return False
     
     async def send_audio_response(self, audio_data: bytes) -> bool:
@@ -91,6 +349,11 @@ class MediaSession:
                 return False
             
             logger.info(f"[MediaSession] 🔊 Sending audio response: {len(audio_data)} bytes for {self.call_id}")
+            
+            # Ensure socket is initialized
+            if not self._udp_socket:
+                logger.error(f"[MediaSession] ❌ UDP socket not initialized for {self.call_id}")
+                return False
             
             # Import here to avoid circular imports
             from ..transport.rtp import convert_audio_to_rtp_frames
@@ -134,7 +397,7 @@ class MediaSession:
     
     async def _transmit_rtp_frames(self, rtp_frames: list) -> int:
         """
-        Transmit RTP frames via UDP to remote endpoint
+        Transmit RTP frames via persistent UDP socket to remote endpoint
         
         Args:
             rtp_frames: List of RTP frame payloads (160 bytes each)
@@ -143,66 +406,57 @@ class MediaSession:
             Number of frames successfully transmitted
         """
         try:
-            import socket
             import struct
             import time
             
-            # RTP header: 2 bytes version/flags + 1 byte marker/PT + 2 bytes seq + 4 bytes TS + 4 bytes SSRC
-            # Total: 12 bytes
+            sent = 0
+            seq = 1
+            ts = 0
+            ssrc = int(time.time()) % 0xFFFFFFFF
             
-            # Create UDP socket
-            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            sock.settimeout(5.0)
+            logger.info(f"[RTP-TX] Starting transmission: {len(rtp_frames)} frames → {self.remote_ip}:{self.remote_port}")
+            logger.info(f"[RTP-TX]    SSRC: {ssrc}, Start Sequence: {seq}")
+            logger.info(f"[RTP-TX]    Codec: PCMU (µ-law), 8kHz mono, 160 bytes/frame")
             
-            try:
-                sent = 0
-                seq = 1
-                ts = 0
-                ssrc = int(time.time()) % 0xFFFFFFFF
-                
-                logger.info(f"[RTP-TX] Starting transmission: {len(rtp_frames)} frames → {self.remote_ip}:{self.remote_port}")
-                logger.info(f"[RTP-TX]    SSRC: {ssrc}, Start Sequence: {seq}")
-                
-                for idx, frame_payload in enumerate(rtp_frames):
-                    try:
-                        # Build RTP header (12 bytes)
-                        # Byte 0: V(2)=2, P(1)=0, X(1)=0, CC(4)=0 → 0x80
-                        # Byte 1: M(1)=0, PT(7)=0 (PCMU) → 0x00
-                        # Bytes 2-3: Sequence number (big-endian uint16)
-                        # Bytes 4-7: Timestamp (big-endian uint32) = frame_index * 160 samples
-                        # Bytes 8-11: SSRC (big-endian uint32)
-                        
-                        seq_num = (seq + idx) & 0xFFFF
-                        timestamp = (ts + idx * 160) & 0xFFFFFFFF
-                        
-                        header = struct.pack(
-                            ">BBHII",
-                            0x80,           # V=2, P=0, X=0, CC=0
-                            0x00,           # M=0, PT=0 (PCMU/µ-law)
-                            seq_num,        # Sequence number
-                            timestamp,      # Timestamp (160 samples per 20ms @ 8kHz)
-                            ssrc            # Synchronization source
-                        )
-                        
-                        packet = header + frame_payload
-                        
-                        # Send UDP packet
-                        sock.sendto(packet, (self.remote_ip, self.remote_port))
-                        sent += 1
-                        
-                        # 20ms between frames @ 8kHz
-                        await asyncio.sleep(0.020)
-                        
-                    except Exception as frame_error:
-                        logger.error(f"[RTP-TX] Error sending frame {idx}: {frame_error}")
-                        break
-                
-                logger.info(f"[RTP-TX] ✅ Transmission complete: {sent}/{len(rtp_frames)} frames sent")
-                return sent
-                
-            finally:
-                sock.close()
-                
+            for idx, frame_payload in enumerate(rtp_frames):
+                try:
+                    # Build RTP header (12 bytes)
+                    # Byte 0: V(2)=2, P(1)=0, X(1)=0, CC(4)=0 → 0x80
+                    # Byte 1: M(1)=0, PT(7)=0 (PCMU) → 0x00
+                    # Bytes 2-3: Sequence number (big-endian uint16)
+                    # Bytes 4-7: Timestamp (big-endian uint32) = frame_index * 160 samples
+                    # Bytes 8-11: SSRC (big-endian uint32)
+                    
+                    seq_num = (seq + idx) & 0xFFFF
+                    timestamp = (ts + idx * 160) & 0xFFFFFFFF
+                    
+                    header = struct.pack(
+                        ">BBHII",
+                        0x80,           # V=2, P=0, X=0, CC=0
+                        0x00,           # M=0, PT=0 (PCMU/µ-law)
+                        seq_num,        # Sequence number
+                        timestamp,      # Timestamp (160 samples per 20ms @ 8kHz)
+                        ssrc            # Synchronization source
+                    )
+                    
+                    packet = header + frame_payload
+                    
+                    # Send UDP packet via persistent socket
+                    self._udp_socket.sendto(packet, (self.remote_ip, self.remote_port))
+                    sent += 1
+                    
+                    # 20ms pacing between frames @ 8kHz
+                    await asyncio.sleep(0.020)
+                    
+                except Exception as frame_error:
+                    logger.error(f"[RTP-TX] Error sending frame {idx}: {frame_error}")
+                    break
+            
+            logger.info(f"[RTP-TX] ✅ Transmission complete: {sent}/{len(rtp_frames)} frames sent")
+            logger.info(f"[RTP-TX]    Total transmitted: {sent * 172} bytes (header + payload)")
+            
+            return sent
+            
         except Exception as e:
             logger.error(f"[RTP-TX] ❌ Transmission error: {e}", exc_info=True)
             return 0
@@ -351,12 +605,24 @@ class MediaService:
                 created_at=datetime.utcnow()
             )
             
+            # Initialize persistent UDP socket for RTP I/O
+            socket_initialized = await session.initialize_rtp_socket()
+            if not socket_initialized:
+                logger.error(f"[MediaService] Failed to initialize RTP socket for {config.call_id}")
+                return None
+            
+            # Start RTP receiver to capture incoming audio from caller
+            receiver_started = await session.start_rtp_receiver()
+            if not receiver_started:
+                logger.warning(f"[MediaService] ⚠️  Failed to start RTP receiver for {config.call_id}, continuing...")
+            
             async with self.lock:
                 self.sessions[config.call_id] = session
             
             logger.info(f"[MediaService] ✅ Media session created for {config.call_id}")
-            logger.info(f"[MediaService]    RTP Port: {rtp_port}")
+            logger.info(f"[MediaService]    RTP Port: {rtp_port} (bidirectional)")
             logger.info(f"[MediaService]    Language: {config.language}")
+            logger.info(f"[MediaService]    Status: Ready for TTS TX and caller RX")
             
             return session
         
@@ -470,9 +736,15 @@ class MediaService:
             async with self.lock:
                 session = self.sessions.get(call_id)
                 if session:
+                    # Clean up RTP socket and receiver
+                    await session.cleanup()
                     session.is_active = False
+                    del self.sessions[call_id]
             
-            logger.info(f"[MediaService] Session closed: {call_id}")
+            # Release RTP port
+            await self.port_pool.release_port(call_id)
+            
+            logger.info(f"[MediaService] Session closed and cleaned up: {call_id}")
             return True
         
         except Exception as e:

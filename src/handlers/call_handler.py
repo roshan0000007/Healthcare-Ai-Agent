@@ -335,7 +335,7 @@ class CallHandler:
                             call_id=call_id,
                             text=greeting_text,
                             language='en',
-                            timeout_seconds=8  # 8-second timeout for TTS API
+                            timeout_seconds=20  # 20-second timeout for TTS API (greeting can be longer)
                         )
                         
                         if tts_result and tts_result.get('success'):
@@ -360,7 +360,7 @@ class CallHandler:
                             log.warning(f"[CallHandler] ⚠️ Greeting synthesis failed: {error_msg}")
                             
                     except asyncio.TimeoutError:
-                        log.warning(f"[CallHandler] ⚠️ Greeting synthesis timeout (8 seconds)")
+                        log.warning(f"[CallHandler] ⚠️ Greeting synthesis timeout (20 seconds)")
                     except Exception as e:
                         log.error(f"[CallHandler] ❌ Error playing greeting: {e}", exc_info=True)
                 

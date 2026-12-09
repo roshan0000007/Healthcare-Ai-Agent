@@ -53,7 +53,7 @@ async def init_dtmf_prompts():
                     text=lang_selection_text,
                     language="en",
                     voice="priya",
-                    timeout_seconds=8
+                    timeout_seconds=20
                 )
                 
                 if result.get('success') and result.get('audio_data'):
@@ -75,7 +75,7 @@ async def init_dtmf_prompts():
                     text=greeting_en_text,
                     language="en",
                     voice="priya",
-                    timeout_seconds=8
+                    timeout_seconds=20
                 )
                 
                 if result.get('success') and result.get('audio_data'):
@@ -97,7 +97,7 @@ async def init_dtmf_prompts():
                     text=greeting_hi_text,
                     language="hi",
                     voice="priya",
-                    timeout_seconds=8
+                    timeout_seconds=20
                 )
                 
                 if result.get('success') and result.get('audio_data'):
@@ -119,7 +119,7 @@ async def init_dtmf_prompts():
                     text=greeting_bn_text,
                     language="bn",
                     voice="priya",
-                    timeout_seconds=8
+                    timeout_seconds=20
                 )
                 
                 if result.get('success') and result.get('audio_data'):

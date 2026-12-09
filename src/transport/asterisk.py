@@ -925,4 +925,20 @@ def get_ari_session() -> Optional[aiohttp.ClientSession]:
 def is_ari_websocket_connected() -> bool:
     """Check if WebSocket is connected"""
     global _ws_connection
-    return _ws_connection is not None and not _ws_connection.is_closed()
+    if _ws_connection is None:
+        return False
+    
+    # Check connection state properly - avoid using private/deprecated is_closed()
+    try:
+        # For newer aiohttp versions, check the connection state via the protocol
+        return not _ws_connection.closed
+    except (AttributeError, AttributeError):
+        # Fallback: try is_closed() for older versions or check if it has the method
+        try:
+            return not _ws_connection.is_closed()
+        except:
+            # Last resort: check protocol state
+            try:
+                return _ws_connection._protocol is not None and not _ws_connection._protocol.transport.is_closing()
+            except:
+                return False

@@ -344,7 +344,7 @@ class ReceptionistFlow:
                 text=text,
                 language=self.language,
                 voice=self.voice_config['voice'],
-                timeout_seconds=2  # 2-second max (pre-cached preferred)
+                timeout_seconds=15  # 15-second max (pre-cached preferred but allow time for API)
             )
             
             if result.get('success'):
