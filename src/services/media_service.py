@@ -263,7 +263,7 @@ class MediaSession:
             # Import AudioSession here to avoid circular imports
             from ..voice.audio_session import get_audio_session
             
-            audio_session = get_audio_session(self.call_id)
+            audio_session = await get_audio_session(self.call_id)
             if audio_session:
                 await audio_session.add_frame(pcm_frame)
             else:
@@ -388,12 +388,20 @@ class MediaSession:
             
             logger.warning(f"[RTP-TX] ✅ Converted to {len(rtp_frames)} RTP frames")
             
-            # Actually transmit RTP frames via UDP
+            # Wait for remote endpoint if not yet discovered
             if not self.remote_ip or not self.remote_port:
-                logger.error(f"[RTP-TX] ❌ No remote RTP endpoint configured for {self.call_id}")
-                logger.error(f"[RTP-TX]    remote_ip={self.remote_ip}, remote_port={self.remote_port}")
-                logger.error(f"[RTP-TX]    THIS MEANS set_remote_endpoint() WAS NEVER CALLED OR FAILED")
-                return False
+                logger.warning(f"[RTP-TX] ⏳ Remote endpoint not yet configured, waiting for auto-learn from first RTP packet...")
+                # Wait up to 5 seconds for endpoint to be discovered from incoming RTP
+                for attempt in range(50):  # 50 * 100ms = 5 seconds
+                    if self.remote_ip and self.remote_port:
+                        logger.warning(f"[RTP-TX] ✅ Remote endpoint discovered: {self.remote_ip}:{self.remote_port}")
+                        break
+                    await asyncio.sleep(0.1)
+                else:
+                    logger.error(f"[RTP-TX] ❌ Timeout waiting for remote RTP endpoint discovery after 5 seconds")
+                    logger.error(f"[RTP-TX]    remote_ip={self.remote_ip}, remote_port={self.remote_port}")
+                    logger.error(f"[RTP-TX]    Asterisk should have sent an RTP packet by now")
+                    return False
             
             logger.warning(f"[RTP-TX] 🎯 Remote endpoint VERIFIED: {self.remote_ip}:{self.remote_port}")
             logger.warning(f"[RTP-TX] Starting frame transmission to {self.remote_ip}:{self.remote_port}...")

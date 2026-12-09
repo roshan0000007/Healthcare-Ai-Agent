@@ -325,8 +325,11 @@ async def handle_stasis_start(event: Dict[str, Any]) -> bool:
             log.warning(f"[CALL-HANDLING] ⚠️  Could not query Asterisk RTP endpoint from channel variables")
             log.warning(f"[CALL-HANDLING]    Will auto-learn from first incoming RTP packet")
             log.warning(f"[CALL-HANDLING]    (This is normal if Asterisk hasn't populated the variables yet)")
-            asterisk_rtp_ip = "127.0.0.1"  # Placeholder - will be learned from first packet
-            asterisk_rtp_port = allocated_rtp_port  # Placeholder - will be learned from first packet
+            log.warning(f"[CALL-HANDLING]    Waiting for first RTP packet to discover Asterisk's address...")
+            # DO NOT set placeholders like 127.0.0.1 or allocated_rtp_port
+            # Leave as None - will be learned from first RTP packet sender address
+            asterisk_rtp_ip = None
+            asterisk_rtp_port = None
         
         # Store remote RTP endpoint in MediaSession so we can transmit audio
         media_session = await media_service.get_session(call_id)
@@ -334,12 +337,19 @@ async def handle_stasis_start(event: Dict[str, Any]) -> bool:
             log.warning(f"[CALL-HANDLING] 🔧 Retrieved MediaSession to set endpoint for {call_id}")
             log.warning(f"[CALL-HANDLING]    Before set_remote_endpoint: remote_ip={media_session.remote_ip}, remote_port={media_session.remote_port}")
             
-            media_session.set_remote_endpoint(asterisk_rtp_ip, asterisk_rtp_port)
-            
-            log.warning(f"[CALL-HANDLING]    After set_remote_endpoint: remote_ip={media_session.remote_ip}, remote_port={media_session.remote_port}")
-            log.warning(f"[CALL-HANDLING] ✅ MediaSession remote endpoint configured:")
-            log.warning(f"[CALL-HANDLING]    Local receiver: 0.0.0.0:{allocated_rtp_port}")
-            log.warning(f"[CALL-HANDLING]    Remote sender: {asterisk_rtp_ip}:{asterisk_rtp_port}")
+            # Only set if we have valid endpoint from query
+            if asterisk_rtp_ip and asterisk_rtp_port:
+                media_session.set_remote_endpoint(asterisk_rtp_ip, asterisk_rtp_port)
+                log.warning(f"[CALL-HANDLING]    After set_remote_endpoint: remote_ip={media_session.remote_ip}, remote_port={media_session.remote_port}")
+                log.warning(f"[CALL-HANDLING] ✅ MediaSession remote endpoint configured:")
+                log.warning(f"[CALL-HANDLING]    Local receiver: 0.0.0.0:{allocated_rtp_port}")
+                log.warning(f"[CALL-HANDLING]    Remote sender: {asterisk_rtp_ip}:{asterisk_rtp_port}")
+            else:
+                # If endpoint query failed, receiver will learn from first RTP packet
+                log.warning(f"[CALL-HANDLING] ℹ️  Remote endpoint NOT yet configured")
+                log.warning(f"[CALL-HANDLING]    Will be learned from first RTP packet from Asterisk")
+                log.warning(f"[CALL-HANDLING]    Local receiver: 0.0.0.0:{allocated_rtp_port}")
+                log.warning(f"[CALL-HANDLING]    Remote sender: (will be discovered)")
         else:
             log.error(f"[CALL-HANDLING] ❌ Could not find MediaSession to configure RTP endpoint")
             log.error(f"[CALL-HANDLING] Session retrieval returned None for call_id={call_id}")
