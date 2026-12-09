@@ -651,6 +651,53 @@ class MediaService:
             logger.error(f"[MediaService] Error creating session: {e}")
             return None
     
+    async def allocate_rtp_port(self, call_id: str = None) -> Optional[int]:
+        """
+        Allocate an RTP port for a call
+        
+        Args:
+            call_id: Optional call ID for tracking (can be generated)
+            
+        Returns:
+            Allocated port number or None if failed
+        """
+        if not call_id:
+            # Generate temporary ID for port allocation
+            import uuid
+            call_id = f"temp_{uuid.uuid4().hex[:8]}"
+        
+        try:
+            port = await self.port_pool.allocate_port(call_id)
+            if port:
+                logger.info(f"[MediaService] ✅ RTP port allocated: {port} for {call_id}")
+            else:
+                logger.error(f"[MediaService] ❌ Failed to allocate RTP port for {call_id}")
+            return port
+        except Exception as e:
+            logger.error(f"[MediaService] Error allocating RTP port: {e}")
+            return None
+    
+    async def release_rtp_port(self, call_id: str) -> bool:
+        """
+        Release an RTP port allocation
+        
+        Args:
+            call_id: Call ID associated with the port
+            
+        Returns:
+            True if released successfully
+        """
+        try:
+            result = await self.port_pool.release_port(call_id)
+            if result:
+                logger.info(f"[MediaService] ✅ RTP port released for {call_id}")
+            else:
+                logger.warning(f"[MediaService] ⚠️  Could not release port for {call_id}")
+            return result
+        except Exception as e:
+            logger.error(f"[MediaService] Error releasing RTP port: {e}")
+            return False
+    
     async def get_session(self, call_id: str) -> Optional[MediaSession]:
         """Get media session by call_id"""
         async with self.lock:

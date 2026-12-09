@@ -195,7 +195,7 @@ async def handle_stasis_start(event: Dict[str, Any]) -> bool:
         allocated_rtp_port = None
         
         if media_service:
-            allocated_rtp_port = await media_service.allocate_rtp_port()
+            allocated_rtp_port = await media_service.allocate_rtp_port(call_id)
             if not allocated_rtp_port:
                 log.error(f"[CALL-HANDLING] ❌ Failed to allocate RTP port")
                 return False
