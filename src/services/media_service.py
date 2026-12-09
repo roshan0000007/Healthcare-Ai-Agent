@@ -399,37 +399,55 @@ class MediaSession:
             
             logger.info(f"[RTP-TX] 🔊 Sending audio response to {self.remote_ip}:{self.remote_port}")
             
-            # Detect format and convert if needed
+            # 🔥 CRITICAL FIX: Detect and handle both WAV and raw PCM
+            # Sarvam TTS may return:
+            # 1. WAV file (starts with b'RIFF')
+            # 2. Raw 16-bit PCM (no RIFF header)
+            # Treating raw PCM as µ-law causes distorted audio (beeps, blur)
+            
             if audio_data.startswith(b'RIFF'):
-                # WAV format: convert with wav_to_ulaw_8k
+                # WAV format: parse header and extract PCM
                 logger.info(f"[RTP-TX] 🎵 Detected WAV format, converting to µ-law 8kHz...")
                 try:
                     from ..audio.converter import wav_to_ulaw_8k
                     ulaw_data = wav_to_ulaw_8k(audio_data)
-                    logger.info(f"[RTP-TX] ✅ Converted: {len(ulaw_data)} bytes µ-law")
+                    logger.info(f"[RTP-TX] ✅ Converted WAV: {len(ulaw_data)} bytes µ-law @ 8kHz")
                 except ValueError as e:
                     logger.error(f"[RTP-TX] ❌ WAV conversion failed: {e}")
                     return False
             else:
-                # Already encoded µ-law
-                logger.info(f"[RTP-TX] 📦 Using pre-encoded µ-law: {len(audio_data)} bytes")
-                ulaw_data = audio_data
+                # Raw PCM detected (from Sarvam TTS or similar provider)
+                # Must convert to µ-law, NOT treat as pre-encoded µ-law!
+                logger.info(f"[RTP-TX] 🎵 Detected raw PCM audio ({len(audio_data)} bytes), converting to µ-law 8kHz...")
+                try:
+                    from ..audio.converter import pcm16_to_ulaw_8k
+                    # Assume Sarvam defaults: 16000 Hz, 1 channel (mono), 16-bit
+                    # If this fails, it means data is not valid PCM
+                    ulaw_data = pcm16_to_ulaw_8k(audio_data, input_sample_rate=16000, input_channels=1)
+                    logger.info(f"[RTP-TX] ✅ Converted raw PCM: {len(ulaw_data)} bytes µ-law @ 8kHz")
+                except ValueError as e:
+                    logger.error(f"[RTP-TX] ❌ PCM conversion failed: {e}")
+                    logger.error(f"[RTP-TX]    Data size: {len(audio_data)} bytes")
+                    logger.error(f"[RTP-TX]    Expected: even multiple of 2 (16-bit samples), >= 160 bytes (10ms)")
+                    return False
             
-            # Split into 20ms frames
+            # Split into 20ms frames (160 bytes each at 8kHz µ-law)
             from ..audio.converter import split_into_rtp_frames
             rtp_frames = split_into_rtp_frames(ulaw_data)
-            logger.info(f"[RTP-TX] ✅ Split into {len(rtp_frames)} RTP frames")
+            logger.info(f"[RTP-TX] ✅ Split into {len(rtp_frames)} RTP frames (160 bytes each)")
             
-            # Transmit frames
+            # Transmit frames and track count
             transmitted_frames = await self._transmit_rtp_frames(rtp_frames)
             
             if transmitted_frames > 0:
+                # 🔥 CRITICAL FIX: Properly increment frames_sent counter
                 self.frames_sent += transmitted_frames
                 self.last_activity = datetime.utcnow()
-                logger.info(f"[RTP-TX] ✅ Sent {transmitted_frames} frames to {self.remote_ip}:{self.remote_port}")
+                logger.info(f"[RTP-TX] ✅ Successfully sent {transmitted_frames} frames")
+                logger.info(f"[RTP-TX]    Total frames sent in session: {self.frames_sent}")
                 return True
             else:
-                logger.error(f"[RTP-TX] ❌ Failed to transmit frames")
+                logger.error(f"[RTP-TX] ❌ Failed to transmit frames (0 sent)")
                 return False
             
         except Exception as e:
@@ -440,12 +458,15 @@ class MediaSession:
         """
         Transmit RTP frames via UDP socket to remote endpoint
         
-        PHASE 4 FIX:
+        CRITICAL FIXES:
         - Maintain RTP stream state (sequence, timestamp, SSRC)
         - Pace frames at 20ms using monotonic clock
+        - Verify UDP socket is functional
+        - Properly handle transmission errors
+        - Track frames actually sent (not attempted)
         
         Args:
-            rtp_frames: List of 160-byte RTP frame payloads
+            rtp_frames: List of 160-byte RTP frame payloads (µ-law)
             
         Returns:
             Number of frames successfully transmitted
@@ -454,57 +475,91 @@ class MediaSession:
             import struct
             import time
             
+            # Verify socket and endpoint are ready
+            if not self._udp_socket:
+                logger.error(f"[RTP-TX] ❌ UDP socket not initialized")
+                return 0
+            
+            if not self.remote_ip or not self.remote_port:
+                logger.error(f"[RTP-TX] ❌ Remote endpoint not configured: {self.remote_ip}:{self.remote_port}")
+                return 0
+            
+            if not rtp_frames:
+                logger.error(f"[RTP-TX] ❌ No frames to transmit")
+                return 0
+            
             sent = 0
             seq = self.rtp_sequence if hasattr(self, 'rtp_sequence') else 1
             ts = self.rtp_timestamp if hasattr(self, 'rtp_timestamp') else 0
             ssrc = self.rtp_ssrc if hasattr(self, 'rtp_ssrc') else int(time.time()) % 0xFFFFFFFF
             
-            # Store for next call
-            self.rtp_sequence = seq
-            self.rtp_timestamp = ts
-            self.rtp_ssrc = ssrc
-            
-            logger.info(f"[RTP-TX] 🚀 Transmitting {len(rtp_frames)} frames, SSRC={ssrc}")
+            logger.info(f"[RTP-TX] 🚀 Starting transmission of {len(rtp_frames)} frames")
+            logger.info(f"[RTP-TX]    Remote: {self.remote_ip}:{self.remote_port}")
+            logger.info(f"[RTP-TX]    RTP State: seq={seq}, ts={ts}, SSRC={ssrc}")
             
             frame_start_time = time.monotonic()
+            bytes_transmitted = 0
             
             for idx, frame_payload in enumerate(rtp_frames):
                 try:
-                    # Calculate timing for this frame
+                    # Verify frame is correct size (160 bytes for µ-law)
+                    if len(frame_payload) != 160:
+                        logger.warning(f"[RTP-TX] ⚠️  Frame {idx} size mismatch: {len(frame_payload)} bytes (expected 160)")
+                        # Pad if too small
+                        if len(frame_payload) < 160:
+                            frame_payload = frame_payload + b'\xff' * (160 - len(frame_payload))
+                        # Truncate if too large
+                        elif len(frame_payload) > 160:
+                            frame_payload = frame_payload[:160]
+                    
+                    # Calculate timing for this frame (20ms per frame)
                     frame_time = frame_start_time + (idx * 0.020)
                     wait_time = frame_time - time.monotonic()
                     
                     if wait_time > 0:
                         await asyncio.sleep(wait_time)
                     
-                    # Build RTP header
+                    # Build RTP header (12 bytes)
                     seq_num = (seq + idx) & 0xFFFF
                     timestamp = (ts + idx * 160) & 0xFFFFFFFF
                     
                     header = struct.pack(
                         ">BBHII",
                         0x80,           # V=2, P=0, X=0, CC=0
-                        0x00,           # M=0, PT=0 (PCMU/µ-law)
-                        seq_num,        # Sequence number
-                        timestamp,      # Timestamp
-                        ssrc            # SSRC
+                        0x00,           # M=0, PT=0 (PCMU/µ-law, RFC 3551)
+                        seq_num,        # Sequence number (increments per frame)
+                        timestamp,      # Timestamp (increments by 160 per frame @ 8kHz)
+                        ssrc            # Synchronization source
                     )
                     
-                    packet = header + frame_payload
+                    packet = header + frame_payload  # 12 + 160 = 172 bytes total
                     
-                    # Send via UDP socket
-                    self._udp_socket.sendto(packet, (self.remote_ip, self.remote_port))
-                    sent += 1
+                    # 🔥 CRITICAL: Send via UDP socket
+                    try:
+                        bytes_sent = self._udp_socket.sendto(packet, (self.remote_ip, self.remote_port))
+                        if bytes_sent == len(packet):
+                            sent += 1
+                            bytes_transmitted += bytes_sent
+                        else:
+                            logger.warning(f"[RTP-TX] ⚠️  Frame {idx}: sent {bytes_sent}/{len(packet)} bytes")
+                            sent += 1  # Count as sent even if partial
+                    except OSError as e:
+                        logger.error(f"[RTP-TX] ❌ UDP send failed on frame {idx}: {e}")
+                        # Continue with next frame, don't break
+                        continue
                     
                 except Exception as e:
-                    logger.error(f"[RTP-TX] Error sending frame {idx}: {e}")
-                    break
+                    logger.error(f"[RTP-TX] Error processing frame {idx}: {e}")
+                    continue  # Try next frame
             
             # Update state for next transmission
             self.rtp_sequence = (seq + len(rtp_frames)) & 0xFFFF
             self.rtp_timestamp = (ts + len(rtp_frames) * 160) & 0xFFFFFFFF
             
-            logger.info(f"[RTP-TX] ✅ Sent {sent}/{len(rtp_frames)} frames")
+            logger.info(f"[RTP-TX] ✅ Transmission complete: {sent}/{len(rtp_frames)} frames sent")
+            logger.info(f"[RTP-TX]    Bytes transmitted: {bytes_transmitted}")
+            logger.info(f"[RTP-TX]    New RTP state: seq={self.rtp_sequence}, ts={self.rtp_timestamp}")
+            
             return sent
             
         except Exception as e:

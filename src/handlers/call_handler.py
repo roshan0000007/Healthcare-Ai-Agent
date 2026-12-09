@@ -63,7 +63,7 @@ async def _background_cleanup_task(call_id: str, services_dict: Dict[str, Any]) 
     Background cleanup task - runs asynchronously without blocking call end
     
     Performs cleanup that doesn't need to complete before call ends:
-    - Log final statistics
+    - Log final statistics (including RTP frame counters)
     - Cleanup service resources
     - Cache invalidation
     
@@ -73,6 +73,34 @@ async def _background_cleanup_task(call_id: str, services_dict: Dict[str, Any]) 
     """
     try:
         log.info(f"[CallHandler] 🔄 Background cleanup started for {call_id}")
+        
+        # 🔥 CRITICAL: Log media statistics (frame counters)
+        try:
+            from ..services.media_service import get_media_service
+            media_service = get_media_service()
+            if media_service:
+                media_session = await media_service.get_session(call_id)
+                if media_session:
+                    frames_sent = getattr(media_session, 'frames_sent', 0)
+                    frames_received = getattr(media_session, 'frames_received', 0)
+                    local_port = getattr(media_session, 'local_port', 'unknown')
+                    
+                    log.info(f"[MediaService] 📊 Final RTP Statistics for {call_id}:")
+                    log.info(f"[MediaService]    Frames sent (TX): {frames_sent}")
+                    log.info(f"[MediaService]    Frames received (RX): {frames_received}")
+                    log.info(f"[MediaService]    Local RTP port: {local_port}")
+                    
+                    if frames_sent == 0 and frames_received == 0:
+                        log.warning(f"[MediaService] ⚠️  No RTP activity detected (frames sent=0, received=0)")
+                    elif frames_sent > 0:
+                        log.info(f"[MediaService] ✅ Audio successfully transmitted ({frames_sent} frames)")
+                    
+                else:
+                    log.warning(f"[CallHandler] ⚠️ Media session not found for statistics")
+            else:
+                log.warning(f"[CallHandler] ⚠️ Media service not available for statistics")
+        except Exception as e:
+            log.debug(f"[CallHandler] ⚠️ Error logging media statistics: {e}")
         
         # Cleanup STT session
         try:
