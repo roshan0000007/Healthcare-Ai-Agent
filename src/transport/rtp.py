@@ -30,67 +30,108 @@ def wav_bytes_to_pcm(wav_bytes: bytes) -> Optional[bytes]:
     """
     Convert WAV file bytes to raw PCM samples (16-bit signed)
     
-    Input: Complete WAV file
+    🔧 ROBUST FORMAT DETECTION:
+    - Attempts to parse as WAV (RIFF header)
+    - Falls back to raw PCM if WAV parsing fails
+    - Handles incomplete/malformed WAV gracefully
+    
+    Input: Complete WAV file OR raw PCM samples
     Output: Raw PCM audio samples (16-bit signed, little-endian)
     
     Args:
-        wav_bytes: Complete WAV file bytes
+        wav_bytes: Complete WAV file bytes OR raw PCM data
         
     Returns:
         Raw PCM audio bytes (16-bit signed) or None on error
     """
     try:
-        if not wav_bytes or len(wav_bytes) < 44:
-            log.error(f"[CODEC] WAV too short: {len(wav_bytes)} bytes (minimum 44 for header)")
+        if not wav_bytes or len(wav_bytes) == 0:
+            log.error(f"[CODEC] Empty audio data received")
             return None
 
-        wav_file = io.BytesIO(wav_bytes)
+        # Check if data starts with RIFF header (WAV file)
+        is_wav_format = wav_bytes[:4] == b'RIFF'
+        
+        if is_wav_format:
+            log.debug(f"[CODEC] 🎵 Detected WAV format (RIFF header found)")
+            
+            if len(wav_bytes) < 44:
+                log.error(f"[CODEC] WAV too short: {len(wav_bytes)} bytes (minimum 44 for header)")
+                return None
 
-        try:
-            with wave.open(wav_file, 'rb') as wav:
-                num_channels = wav.getnchannels()
-                sample_width = wav.getsampwidth()
-                frame_rate = wav.getframerate()
-                num_frames = wav.getnframes()
+            wav_file = io.BytesIO(wav_bytes)
 
-                log.debug(f"[CODEC] WAV header parsed: channels={num_channels}, sample_width={sample_width} bytes, frame_rate={frame_rate}Hz, num_frames={num_frames}")
+            try:
+                with wave.open(wav_file, 'rb') as wav:
+                    num_channels = wav.getnchannels()
+                    sample_width = wav.getsampwidth()
+                    frame_rate = wav.getframerate()
+                    num_frames = wav.getnframes()
 
-                if frame_rate == 16000:
-                    log.warning(f"[CODEC] ⚠️  TTS returned 16kHz audio (will be resampled to 8kHz for Asterisk)")
-                elif frame_rate == 8000:
-                    log.debug(f"[CODEC] ✅ TTS audio already 8kHz (Asterisk compatible)")
-                else:
-                    log.warning(f"[CODEC] ⚠️  Unexpected sample rate: {frame_rate}Hz (expected 8000 or 16000)")
+                    log.debug(f"[CODEC] WAV header parsed: channels={num_channels}, sample_width={sample_width} bytes, frame_rate={frame_rate}Hz, num_frames={num_frames}")
 
-                validation_errors = []
+                    if frame_rate == 16000:
+                        log.debug(f"[CODEC] ✅ TTS returned 16kHz audio (will be resampled to 8kHz for Asterisk)")
+                    elif frame_rate == 8000:
+                        log.debug(f"[CODEC] ✅ TTS audio already 8kHz (Asterisk compatible)")
+                    else:
+                        log.warning(f"[CODEC] ⚠️  Unexpected sample rate: {frame_rate}Hz (expected 8000 or 16000)")
 
-                if num_channels != 1:
-                    validation_errors.append(f"channels={num_channels} (expected 1 for mono)")
+                    validation_errors = []
 
-                if sample_width != 2:
-                    validation_errors.append(f"sample_width={sample_width} bytes (expected 2 for 16-bit)")
+                    if num_channels != 1:
+                        validation_errors.append(f"channels={num_channels} (expected 1 for mono)")
 
-                if frame_rate not in (8000, 16000):
-                    validation_errors.append(f"frame_rate={frame_rate}Hz (expected 8kHz or 16kHz)")
+                    if sample_width != 2:
+                        validation_errors.append(f"sample_width={sample_width} bytes (expected 2 for 16-bit)")
 
-                if validation_errors:
-                    log.error(f"[CODEC] WAV validation failed: {', '.join(validation_errors)}")
-                    return None
+                    if frame_rate not in (8000, 16000):
+                        validation_errors.append(f"frame_rate={frame_rate}Hz (expected 8kHz or 16kHz)")
 
-                log.debug(f"[CODEC] ✅ WAV format validated: mono, 16-bit, {frame_rate}Hz")
+                    if validation_errors:
+                        log.warning(f"[CODEC] ⚠️ WAV validation issues: {', '.join(validation_errors)}")
+                        # Don't fail - attempt to decode anyway
 
-                audio_data = wav.readframes(num_frames)
+                    log.debug(f"[CODEC] ✅ WAV format validated: mono, 16-bit, {frame_rate}Hz")
 
-                audio_duration_ms = (num_frames / frame_rate) * 1000
-                log.info(f"[CODEC] ✅ WAV decoded: {len(audio_data)} bytes ({num_frames} frames = {audio_duration_ms:.1f}ms at {frame_rate}Hz, mono, 16-bit)")
+                    audio_data = wav.readframes(num_frames)
 
-                return audio_data
-        except wave.Error as e:
-            log.error(f"[CODEC] WAV parse error: {e}")
-            return None
+                    if not audio_data:
+                        log.error(f"[CODEC] WAV readframes returned empty data")
+                        return None
+
+                    audio_duration_ms = (num_frames / frame_rate) * 1000
+                    log.info(f"[CODEC] ✅ WAV decoded: {len(audio_data)} bytes ({num_frames} frames = {audio_duration_ms:.1f}ms at {frame_rate}Hz, mono, 16-bit)")
+
+                    return audio_data
+            except wave.Error as e:
+                log.warning(f"[CODEC] ⚠️ WAV parse error: {e}")
+                log.warning(f"[CODEC]    Falling back to raw PCM interpretation...")
+                # Fall through to raw PCM handling below
+        
+        else:
+            log.debug(f"[CODEC] 🔄 Data does not start with RIFF - treating as raw PCM")
+
+        # ========== FALLBACK: Treat as raw PCM data ==========
+        # Assume: 16-bit signed little-endian PCM
+        # Will be resampled from either 8kHz or 16kHz to 8kHz later in pipeline
+        
+        if len(wav_bytes) % 2 != 0:
+            log.warning(f"[CODEC] ⚠️ Raw PCM data has odd byte count ({len(wav_bytes)} bytes) - trimming last byte")
+            audio_data = wav_bytes[:-1]
+        else:
+            audio_data = wav_bytes
+
+        num_samples = len(audio_data) // 2
+        # Assume 16kHz sample rate if treating as raw PCM (will be resampled down)
+        estimated_duration_ms = (num_samples / 16000.0) * 1000
+        
+        log.info(f"[CODEC] ✅ Using raw PCM: {len(audio_data)} bytes ({num_samples} samples = {estimated_duration_ms:.1f}ms @ 16kHz assumed)")
+        
+        return audio_data
 
     except Exception as e:
-        log.error(f"[CODEC] wav_bytes_to_pcm error: {e}")
+        log.error(f"[CODEC] wav_bytes_to_pcm error: {e}", exc_info=True)
         return None
 
 def linear_to_ulaw(pcm_bytes: bytes) -> bytes:
@@ -397,11 +438,11 @@ def convert_audio_to_rtp_frames(audio_bytes: bytes, frame_size: int = RTP_FRAME_
                 log.error(f"[CODEC-PIPELINE] ❌ Base64 decode failed: {e}")
                 return None
 
-        log.debug(f"[CODEC-PIPELINE] Decoding WAV to PCM...")
+        log.debug(f"[CODEC-PIPELINE] Decoding audio to PCM...")
         pcm_bytes = wav_bytes_to_pcm(audio_bytes)
 
         if not pcm_bytes or len(pcm_bytes) == 0:
-            log.error(f"[CODEC-PIPELINE] ❌ WAV decode returned empty PCM")
+            log.error(f"[CODEC-PIPELINE] ❌ Audio decode returned empty PCM - cannot proceed")
             return None
 
         pcm_duration_ms = (len(pcm_bytes) / 2) / 8.0

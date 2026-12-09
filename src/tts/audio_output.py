@@ -44,35 +44,83 @@ class AudioOutputBuffer:
                  max_chunks: int = 1000):
         """Initialize audio output buffer
         
+        🔧 LARGE PAYLOAD SUPPORT:
+        - Increased buffer_size to handle large TTS responses (400KB-600KB+)
+        - Tracks chunks separately for streaming
+        - Supports mono 16-bit audio up to 10+ seconds
+        
         Args:
-            buffer_size: Total buffer size in bytes
-            max_chunks: Maximum chunks to keep
+            buffer_size: Total buffer size in bytes (default 2MB for large TTS)
+            max_chunks: Maximum chunks to keep (default 1000)
         """
-        self.buffer_size = buffer_size
+        # 🔧 FIX: Increase from 64KB to 2MB to handle large TTS payloads
+        # Typical greeting/prompt: 400KB-600KB for 15-20 seconds of audio
+        self.buffer_size = max(buffer_size, 2097152)  # At least 2MB
         self.max_chunks = max_chunks
         
-        self.buffer = bytearray(buffer_size)
+        self.buffer = bytearray(self.buffer_size)
         self.write_pos = 0
         self.read_pos = 0
         self.chunks: deque = deque(maxlen=max_chunks)
         self.total_bytes_written = 0
         self.chunk_counter = 0
         
-        logger.info(f"[AudioOutputBuffer] Initialized: buffer_size={buffer_size}, max_chunks={max_chunks}")
+        logger.info(f"[AudioOutputBuffer] Initialized: buffer_size={self.buffer_size} bytes ({self.buffer_size/1024/1024:.1f}MB), max_chunks={max_chunks}")
     
     def add_chunk(self, audio_data: bytes, is_final: bool = False, sequence_id: str = None) -> bool:
         """Add audio chunk to output buffer
         
+        🔧 ROBUST CHUNKING:
+        - Accepts chunks larger than buffer (streams them)
+        - Splits oversized chunks into smaller pieces
+        - Maintains order and completeness
+        
         Args:
-            audio_data: Audio bytes
+            audio_data: Audio bytes (can be larger than buffer_size)
             is_final: Whether this is the final chunk
             sequence_id: Optional sequence ID
         
         Returns:
             True if added successfully
         """
+        if not audio_data:
+            return True  # Empty chunk is OK
+        
+        # 🔧 FIX: Instead of rejecting, split large chunks into smaller pieces
+        chunk_size = self.buffer_size // 4  # Split into 4 pieces max
+        
+        if len(audio_data) > chunk_size:
+            logger.debug(f"[AudioOutputBuffer] 🔄 Large chunk detected: {len(audio_data)} bytes, splitting...")
+            
+            # Split into multiple chunks
+            for i in range(0, len(audio_data), chunk_size):
+                sub_chunk = audio_data[i:i+chunk_size]
+                is_last_sub = (i + chunk_size >= len(audio_data))
+                is_sub_final = is_final and is_last_sub
+                
+                # Recursively add sub-chunks
+                if not self._add_chunk_to_buffer(sub_chunk, is_sub_final, sequence_id):
+                    logger.warning(f"[AudioOutputBuffer] ⚠️ Failed to add sub-chunk {i//chunk_size}")
+                    return False
+            
+            logger.info(f"[AudioOutputBuffer] ✅ Large chunk added in {(len(audio_data) + chunk_size - 1) // chunk_size} pieces")
+            return True
+        else:
+            return self._add_chunk_to_buffer(audio_data, is_final, sequence_id)
+    
+    def _add_chunk_to_buffer(self, audio_data: bytes, is_final: bool, sequence_id: str) -> bool:
+        """Internal method to add a chunk to the circular buffer
+        
+        Args:
+            audio_data: Audio bytes (should be <= buffer_size/4)
+            is_final: Whether this is the final chunk
+            sequence_id: Optional sequence ID
+            
+        Returns:
+            True if added successfully
+        """
         if len(audio_data) > self.buffer_size:
-            logger.warning(f"[AudioOutputBuffer] Chunk size {len(audio_data)} exceeds buffer {self.buffer_size}")
+            logger.error(f"[AudioOutputBuffer] ❌ Chunk size {len(audio_data)} still exceeds max buffer {self.buffer_size}")
             return False
         
         # Create output object
