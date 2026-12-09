@@ -801,12 +801,30 @@ async def create_external_media(call_id: str, formats: str = "ulaw", rtp_ip: str
         response = await ari_request("POST", "/ari/channels/externalMedia", payload=external_media_data)
 
         if response and "id" in response:
+            # Normal response with channel ID
             channel_id = response["id"]
             log.info(f"[ARI-EXTERNAL-MEDIA] ✅ Successfully created ExternalMedia channel: {channel_id}")
             log.info(f"[ARI-EXTERNAL-MEDIA]    For Call: {call_id}")
             log.info(f"[ARI-EXTERNAL-MEDIA]    RTP Endpoint: {external_host}")
             log.debug(f"[ARI-EXTERNAL-MEDIA]    Full Response: {response}")
             return response
+        elif response == {}:
+            # Empty response (204 No Content) - treated as success for ExternalMedia
+            # Asterisk sometimes returns 204 for successful ExternalMedia creation
+            # We use the channelId we sent as the channel ID
+            channel_id = external_media_data["channelId"]
+            log.info(f"[ARI-EXTERNAL-MEDIA] ✅ ExternalMedia created (204 No Content response - benign)")
+            log.info(f"[ARI-EXTERNAL-MEDIA]    Channel ID: {channel_id}")
+            log.info(f"[ARI-EXTERNAL-MEDIA]    For Call: {call_id}")
+            log.info(f"[ARI-EXTERNAL-MEDIA]    RTP Endpoint: {external_host}")
+            
+            # Return a synthesized response with the channel ID we sent
+            return {
+                "id": channel_id,
+                "name": channel_id,
+                "state": "Up",
+                "source": "ExternalMedia (auto-generated)"
+            }
         else:
             log.error(f"[ARI-EXTERNAL-MEDIA] ❌ Failed to create ExternalMedia channel for {call_id}")
             log.error(f"[ARI-EXTERNAL-MEDIA] Response: {response}")
