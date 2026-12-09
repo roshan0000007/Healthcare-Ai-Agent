@@ -345,19 +345,26 @@ class MediaSession:
         """
         try:
             if not audio_data:
-                logger.warning(f"[MediaSession] ⚠️ No audio data to send for {self.call_id}")
+                logger.error(f"[MediaSession] ❌ No audio data to send for {self.call_id}")
                 return False
             
-            logger.info(f"[MediaSession] 🔊 Sending audio response: {len(audio_data)} bytes for {self.call_id}")
+            logger.warning(f"[RTP-TX-START] 🔊🔊🔊 ===== AUDIO TRANSMISSION STARTING =====")
+            logger.warning(f"[RTP-TX-START] Call ID: {self.call_id}")
+            logger.warning(f"[RTP-TX-START] Audio size: {len(audio_data)} bytes")
+            logger.warning(f"[RTP-TX-START] Socket initialized: {self._udp_socket is not None}")
+            logger.warning(f"[RTP-TX-START] Remote endpoint: {self.remote_ip}:{self.remote_port}")
+            logger.warning(f"[RTP-TX-START] ==========================================")
             
             # Ensure socket is initialized
             if not self._udp_socket:
-                logger.error(f"[MediaSession] ❌ UDP socket not initialized for {self.call_id}")
+                logger.error(f"[RTP-TX] ❌ UDP socket not initialized for {self.call_id}")
+                logger.error(f"[RTP-TX] Socket value: {self._udp_socket}")
                 return False
             
             # Import here to avoid circular imports
             from ..transport.rtp import convert_audio_to_rtp_frames
             
+            logger.info(f"[RTP-TX] Converting audio to RTP frames...")
             # Convert TTS audio (WAV PCM 16-bit @ 16kHz) to RTP frames (PCMU @ 8kHz)
             rtp_frames = convert_audio_to_rtp_frames(
                 audio_data,
@@ -367,32 +374,36 @@ class MediaSession:
             )
             
             if not rtp_frames:
-                logger.error(f"[MediaSession] ❌ Failed to convert audio to RTP frames for {self.call_id}")
+                logger.error(f"[RTP-TX] ❌ Failed to convert audio to RTP frames for {self.call_id}")
+                logger.error(f"[RTP-TX] rtp_frames result: {rtp_frames}")
                 return False
             
-            logger.info(f"[MediaSession] ✅ Converted to {len(rtp_frames)} RTP frames for transmission")
+            logger.warning(f"[RTP-TX] ✅ Converted to {len(rtp_frames)} RTP frames")
             
             # Actually transmit RTP frames via UDP
             if not self.remote_ip or not self.remote_port:
-                logger.error(f"[MediaSession] ❌ No remote RTP endpoint configured for {self.call_id}")
-                logger.error(f"[MediaSession]    remote_ip={self.remote_ip}, remote_port={self.remote_port}")
+                logger.error(f"[RTP-TX] ❌ No remote RTP endpoint configured for {self.call_id}")
+                logger.error(f"[RTP-TX]    remote_ip={self.remote_ip}, remote_port={self.remote_port}")
                 return False
             
+            logger.warning(f"[RTP-TX] Starting frame transmission to {self.remote_ip}:{self.remote_port}...")
             transmitted_frames = await self._transmit_rtp_frames(rtp_frames)
             
             if transmitted_frames > 0:
                 self.frames_sent += transmitted_frames
                 self.last_activity = datetime.utcnow()
-                logger.info(f"[RTP-TX] ✅ Sent {transmitted_frames} RTP frames to {self.remote_ip}:{self.remote_port}")
-                logger.info(f"[RTP-TX]    Total bytes: {transmitted_frames * 160}")
-                logger.info(f"[RTP-TX]    Duration: {transmitted_frames * 20}ms ({transmitted_frames * 20 / 1000:.2f}s)")
+                logger.warning(f"[RTP-TX-SUCCESS] ✅✅✅ Audio transmission SUCCESSFUL")
+                logger.warning(f"[RTP-TX-SUCCESS] Frames sent: {transmitted_frames}/{len(rtp_frames)}")
+                logger.warning(f"[RTP-TX-SUCCESS] Total bytes: {transmitted_frames * 160}")
+                logger.warning(f"[RTP-TX-SUCCESS] Duration: {transmitted_frames * 20}ms ({transmitted_frames * 20 / 1000:.2f}s)")
+                logger.warning(f"[RTP-TX-SUCCESS] ==================================")
                 return True
             else:
-                logger.error(f"[RTP-TX] ❌ Failed to transmit {len(rtp_frames)} RTP frames")
+                logger.error(f"[RTP-TX] ❌ Failed to transmit frames - 0 frames sent out of {len(rtp_frames)}")
                 return False
             
         except Exception as e:
-            logger.error(f"[MediaSession] ❌ Error sending audio: {e}", exc_info=True)
+            logger.error(f"[RTP-TX] ❌ Exception in send_audio_response: {e}", exc_info=True)
             return False
     
     async def _transmit_rtp_frames(self, rtp_frames: list) -> int:

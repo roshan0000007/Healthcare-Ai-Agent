@@ -394,14 +394,24 @@ async def _dispatch_event(event: Dict[str, Any]):
     try:
         event_type = event.get("type")
         
-        # Log all events
-        log.info(f"[ARI-EVENT] 📨 Received event: {event_type}")
+        # Log all events - including StasisStart which is CRITICAL
+        if event_type in ["StasisStart", "StasisEnd", "ChannelDtmfReceived"]:
+            log.warning(f"[ARI-EVENT] 🎯🎯🎯 ===== CRITICAL EVENT RECEIVED =====")
+            log.warning(f"[ARI-EVENT] Event type: {event_type}")
+            log.warning(f"[ARI-EVENT] Event data keys: {list(event.keys())}")
+            if event_type == "StasisStart":
+                channel = event.get("channel", {})
+                log.warning(f"[ARI-EVENT] Channel ID: {channel.get('id', 'N/A')}")
+                log.warning(f"[ARI-EVENT] Caller: {channel.get('caller', {}).get('number', 'N/A')}")
+                log.warning(f"[ARI-EVENT] ===================================")
+        else:
+            log.info(f"[ARI-EVENT] 📨 Received event: {event_type}")
 
         if event_type in _event_handlers:
             handler = _event_handlers[event_type]
             log.debug(f"[ARI-EVENT] 🔄 Dispatching {event_type} to registered handler")
-            await handler(event)
-            log.debug(f"[ARI-EVENT] ✅ Handler completed for {event_type}")
+            result = await handler(event)
+            log.info(f"[ARI-EVENT] ✅ Handler completed for {event_type}: {result}")
         else:
             log.warning(f"[ARI-EVENT] ⚠️  No handler registered for event type: {event_type}")
             log.debug(f"[ARI-EVENT]    Available handlers: {list(_event_handlers.keys())}")

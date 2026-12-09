@@ -372,17 +372,25 @@ async def handle_stasis_start(event: Dict[str, Any]) -> bool:
             # Get pre-generated language selection prompt (cached from ARI WebSocket init)
             selection_audio = get_language_selection_audio()
             
-            if selection_audio and media_session:
-                log.info(f"[ARI]    ├─ Sending {len(selection_audio)} bytes of language selection prompt to caller")
-                log.info(f"[ARI]    ├─ Prompt: 'Please select your language. Press 1 for English, Press 2 for Hindi, Press 3 for Bengali.'")
+            if selection_audio:
+                log.warning(f"[ARI] 🔊🔊🔊 ===== SENDING LANGUAGE SELECTION AUDIO =====")
+                log.warning(f"[ARI] Audio size: {len(selection_audio)} bytes")
+                log.warning(f"[ARI] Duration: ~{len(selection_audio) / 32000:.2f} seconds (at 16kHz 16-bit)")
+                log.warning(f"[ARI] MediaSession available: {media_session is not None}")
+                if media_session:
+                    log.warning(f"[ARI] Remote endpoint: {media_session.remote_ip}:{media_session.remote_port}")
+                log.warning(f"[ARI] ===================================")
+                
                 await media_session.send_audio_response(selection_audio)
-                log.info(f"[ARI]    ✅ Language selection prompt sent to caller")
-                log.info(f"[ARI]    └─ Now waiting for DTMF digit (1=English, 2=Hindi, 3=Bengali)")
+                log.warning(f"[ARI] ✅✅✅ Language selection prompt SENT to caller")
+                log.warning(f"[ARI] └─ Now waiting for DTMF digit (1=English, 2=Hindi, 3=Bengali)")
             else:
-                log.warning(f"[ARI]    ⚠️ Could not get language selection audio (not cached), continuing anyway")
+                log.error(f"[ARI] ❌ Language selection audio is None - PROMPT NOT CACHED")
+                log.error(f"[ARI] This means init_dtmf_prompts() failed or never ran")
+                log.warning(f"[ARI] Continuing without prompt...")
         except Exception as e:
-            log.warning(f"[ARI] Error playing language selection prompt: {e}", exc_info=True)
-            # Don't fail - DTMF will still be captured by ARI
+            log.error(f"[ARI] ❌ Error playing language selection prompt: {e}", exc_info=True)
+            log.error(f"[ARI] Call will continue but no audio played")
         
         
         # ========== STEP 7: Start listening WITHOUT language (wait for DTMF) ==========
@@ -680,18 +688,29 @@ async def route_ari_event(event_type: str, event: Dict[str, Any]) -> bool:
     """
     try:
         if event_type == "StasisStart":
-            return await handle_stasis_start(event)
+            log.info(f"[ARI-DISPATCHER] 🎯 Routing StasisStart event to handler")
+            result = await handle_stasis_start(event)
+            log.info(f"[ARI-DISPATCHER] ✅ StasisStart handler completed with result: {result}")
+            return result
         
         elif event_type == "StasisEnd":
-            return await handle_stasis_end(event)
+            log.info(f"[ARI-DISPATCHER] 🎯 Routing StasisEnd event to handler")
+            result = await handle_stasis_end(event)
+            log.info(f"[ARI-DISPATCHER] ✅ StasisEnd handler completed with result: {result}")
+            return result
         
         elif event_type == "ChannelDtmfReceived":
-            return await handle_channel_dtmf_received(event)
+            log.info(f"[ARI-DISPATCHER] 🎯 Routing ChannelDtmfReceived event to handler")
+            result = await handle_channel_dtmf_received(event)
+            log.info(f"[ARI-DISPATCHER] ✅ ChannelDtmfReceived handler completed with result: {result}")
+            return result
         
         else:
             log.debug(f"[ARI] Unhandled event type: {event_type}")
             return False
 
     except Exception as e:
-        log.error(f"[ARI] Event routing error: {e}")
+        log.error(f"[ARI] Event routing error: {e}", exc_info=True)
+        log.error(f"[ARI] Event type: {event_type}")
+        log.error(f"[ARI] Event data: {event}")
         return False
