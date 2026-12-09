@@ -63,28 +63,60 @@ class TTSProcessor:
         """
         self.config = config
         self.session: Optional[aiohttp.ClientSession] = None
+        self._session_loop = None  # Track which event loop the session was created in
         
         logger.info(f"[TTSProcessor] Initialized: provider={config.provider.value}, voice={config.voice}, language={config.language}")
     
-    async def initialize(self):
-        """Initialize async session - MUST be called in the event loop where synthesis will run"""
-        if self.session is None:
-            # Create session with explicit connector to handle event loop binding correctly
-            # This ensures the session is bound to the currently running event loop
+    async def _ensure_session(self):
+        """Ensure session is created in the current event loop
+        
+        CRITICAL: This handles event loop changes by detecting when the loop has changed
+        and recreating the session in the new loop context. This prevents "Event loop is closed" errors.
+        """
+        import asyncio
+        
+        try:
+            current_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            current_loop = None
+        
+        # If session exists and loop hasn't changed, reuse it
+        if self.session is not None and self._session_loop is current_loop:
+            return
+        
+        # Loop has changed or session doesn't exist - recreate
+        if self.session is not None:
             try:
-                connector = aiohttp.TCPConnector(limit=10, limit_per_host=5)
-                self.session = aiohttp.ClientSession(connector=connector)
-                logger.info("[TTSProcessor] Async session initialized with explicit connector")
+                await self.session.close()
+                logger.debug("[TTSProcessor] ✅ Closed stale session from previous event loop")
             except Exception as e:
-                logger.error(f"[TTSProcessor] Failed to create session: {e}")
-                raise
+                logger.debug(f"[TTSProcessor] Error closing stale session: {e}")
+            self.session = None
+        
+        # Create new session in current loop
+        try:
+            connector = aiohttp.TCPConnector(limit=10, limit_per_host=5)
+            self.session = aiohttp.ClientSession(connector=connector)
+            self._session_loop = current_loop
+            logger.info(f"[TTSProcessor] ✅ Created new session in event loop {id(current_loop)}")
+        except Exception as e:
+            logger.error(f"[TTSProcessor] Failed to create session: {e}")
+            raise
+    
+    async def initialize(self):
+        """Initialize async session - will be called on first synthesis in the ARI thread"""
+        await self._ensure_session()
     
     async def close(self):
         """Close async session"""
         if self.session:
-            await self.session.close()
+            try:
+                await self.session.close()
+                logger.info("[TTSProcessor] Async session closed")
+            except Exception as e:
+                logger.debug(f"[TTSProcessor] Error closing session: {e}")
             self.session = None
-            logger.info("[TTSProcessor] Async session closed")
+            self._session_loop = None
     
     async def synthesize(self, text: str, language: str = None, voice: str = None) -> Optional[TTSAudio]:
         """Synthesize text to speech
@@ -98,7 +130,8 @@ class TTSProcessor:
             TTSAudio or None if error
         """
         try:
-            await self.initialize()
+            # CRITICAL: Ensure session exists in current event loop (not stale from main thread)
+            await self._ensure_session()
             
             # Use provided or config defaults
             if language is None:
@@ -280,8 +313,8 @@ class TTSBatchProcessor:
         logger.info(f"[TTSBatchProcessor] Initialized: max_concurrent={max_concurrent}")
     
     async def initialize(self):
-        """Initialize processor"""
-        await self.processor.initialize()
+        """Initialize processor - will ensure session in correct event loop"""
+        await self.processor._ensure_session()
     
     async def close(self):
         """Close processor"""
