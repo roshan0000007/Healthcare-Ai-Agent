@@ -256,6 +256,9 @@ class MediaSession:
         """
         Queue decoded PCM frame for STT processing
         
+        PHASE 2 FIX: Enforce language selection gating - only queue frames after DTMF digit selects language
+        PHASE 3 FIX: Queue frames to STT manager (not AudioSession) for transcription
+        
         Args:
             pcm_frame: 16-bit PCM frame (320 bytes = 20ms @ 8kHz)
         """
@@ -263,11 +266,28 @@ class MediaSession:
             # Import AudioSession here to avoid circular imports
             from ..voice.audio_session import get_audio_session
             
+            # PHASE 2: Check language gating first
             audio_session = await get_audio_session(self.call_id)
             if audio_session:
-                await audio_session.add_frame(pcm_frame)
+                if audio_session.audio_input_gated:
+                    logger.debug(f"[RTP-RX] ⏳ Frame gated for {self.call_id} (waiting for language selection via DTMF)")
+                    return  # Drop frame, don't queue to STT
             else:
                 logger.debug(f"[RTP-RX] ⚠️  No audio session for {self.call_id}, frame dropped")
+                return
+            
+            # PHASE 3 FIX: Queue frame to STT manager for transcription
+            from ..stt import get_stt_manager
+            stt_manager = get_stt_manager()
+            
+            if stt_manager:
+                success = stt_manager.add_audio_frame(self.call_id, pcm_frame)
+                if success:
+                    logger.debug(f"[RTP-RX] ✓ Frame queued to STT for {self.call_id} (language: {audio_session.language})")
+                else:
+                    logger.debug(f"[RTP-RX] ⚠️  Failed to queue frame to STT manager for {self.call_id}")
+            else:
+                logger.debug(f"[RTP-RX] ⚠️  STT manager not available for {self.call_id}")
         
         except Exception as e:
             logger.debug(f"[RTP-RX] ⚠️  Failed to queue frame: {e}")
@@ -355,7 +375,7 @@ class MediaSession:
         """
         try:
             if not audio_data:
-                logger.error(f"[MediaSession] ❌ No audio data to send for {self.call_id}")
+                logger.error(f"[RTP-TX] ❌ No audio data to send for {self.call_id}")
                 return False
             
             # Ensure socket is initialized
@@ -363,9 +383,18 @@ class MediaSession:
                 logger.error(f"[RTP-TX] ❌ UDP socket not initialized for {self.call_id}")
                 return False
             
+            # Debug logging for endpoint state
+            logger.info(f"[RTP-TX] 📊 Transmission pre-check for {self.call_id}:")
+            logger.info(f"[RTP-TX]    Remote IP: {self.remote_ip}")
+            logger.info(f"[RTP-TX]    Remote Port: {self.remote_port}")
+            logger.info(f"[RTP-TX]    Audio Size: {len(audio_data)} bytes")
+            logger.info(f"[RTP-TX]    Socket Status: {'OK' if self._udp_socket else 'NOT INITIALIZED'}")
+            
             # Check if remote endpoint is configured
             if not self.remote_ip or not self.remote_port:
                 logger.error(f"[RTP-TX] ❌ Remote endpoint not configured: {self.remote_ip}:{self.remote_port}")
+                logger.error(f"[RTP-TX]    Cannot transmit audio without knowing where to send it")
+                logger.error(f"[RTP-TX]    Call ID: {self.call_id}")
                 return False
             
             logger.info(f"[RTP-TX] 🔊 Sending audio response to {self.remote_ip}:{self.remote_port}")

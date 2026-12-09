@@ -320,16 +320,29 @@ async def handle_stasis_start(event: Dict[str, Any]) -> bool:
                     import asyncio
                     await asyncio.sleep(retry_delay)
         
-        # Fallback: If we couldn't get Asterisk's RTP info, we'll learn from first RTP packet
+        # Fallback: If we couldn't get Asterisk's RTP info, use this strategy
         if not asterisk_rtp_ip or not asterisk_rtp_port:
             log.warning(f"[CALL-HANDLING] ⚠️  Could not query Asterisk RTP endpoint from channel variables")
-            log.warning(f"[CALL-HANDLING]    Will auto-learn from first incoming RTP packet")
-            log.warning(f"[CALL-HANDLING]    (This is normal if Asterisk hasn't populated the variables yet)")
-            log.warning(f"[CALL-HANDLING]    Waiting for first RTP packet to discover Asterisk's address...")
-            # DO NOT set placeholders like 127.0.0.1 or allocated_rtp_port
-            # Leave as None - will be learned from first RTP packet sender address
-            asterisk_rtp_ip = None
-            asterisk_rtp_port = None
+            log.warning(f"[CALL-HANDLING]    Attempting to use fallback endpoint configuration...")
+            
+            # FALLBACK STRATEGY: Use Asterisk IP with allocated port
+            # This is reliable because:
+            # 1. ExternalMedia sends RTP FROM Asterisk's IP
+            # 2. We know the port we allocated
+            # 3. First RTP packet will confirm/update this if needed
+            from ..config import ASTERISK_IP
+            
+            if ASTERISK_IP:
+                asterisk_rtp_ip = ASTERISK_IP
+                asterisk_rtp_port = allocated_rtp_port
+                log.warning(f"[CALL-HANDLING] ✅ Using fallback endpoint:")
+                log.warning(f"[CALL-HANDLING]    Asterisk IP: {asterisk_rtp_ip}")
+                log.warning(f"[CALL-HANDLING]    Allocated Port: {asterisk_rtp_port}")
+                log.warning(f"[CALL-HANDLING]    Will auto-learn from first RTP packet if address changes")
+            else:
+                log.error(f"[CALL-HANDLING] ❌ No fallback available: ASTERISK_IP not configured")
+                asterisk_rtp_ip = None
+                asterisk_rtp_port = None
         
         # Store remote RTP endpoint in MediaSession so we can transmit audio
         media_session = await media_service.get_session(call_id)
@@ -395,18 +408,33 @@ async def handle_stasis_start(event: Dict[str, Any]) -> bool:
             # Get pre-generated language selection prompt (cached from ARI WebSocket init)
             selection_audio = get_language_selection_audio()
             
+            # Debug: Check if audio was successfully loaded
+            log.warning(f"[ARI] 🔍 Language selection audio check:")
+            log.warning(f"[ARI]    Audio object: {type(selection_audio)}")
+            log.warning(f"[ARI]    Audio is None: {selection_audio is None}")
+            if selection_audio:
+                log.warning(f"[ARI]    Audio size: {len(selection_audio)} bytes")
+            
             if selection_audio:
                 log.warning(f"[ARI] 🔊🔊🔊 ===== SENDING LANGUAGE SELECTION AUDIO =====")
                 log.warning(f"[ARI] Audio size: {len(selection_audio)} bytes")
                 log.warning(f"[ARI] Duration: ~{len(selection_audio) / 32000:.2f} seconds (at 16kHz 16-bit)")
                 log.warning(f"[ARI] MediaSession available: {media_session is not None}")
                 if media_session:
-                    log.warning(f"[ARI] Remote endpoint: {media_session.remote_ip}:{media_session.remote_port}")
+                    log.warning(f"[ARI] Remote endpoint before send: {media_session.remote_ip}:{media_session.remote_port}")
                 log.warning(f"[ARI] ===================================")
                 
-                await media_session.send_audio_response(selection_audio)
-                log.warning(f"[ARI] ✅✅✅ Language selection prompt SENT to caller")
-                log.warning(f"[ARI] └─ Now waiting for DTMF digit (1=English, 2=Hindi, 3=Bengali)")
+                # Actually send the audio
+                send_result = await media_session.send_audio_response(selection_audio)
+                
+                # Check result
+                if send_result:
+                    log.warning(f"[ARI] ✅✅✅ Language selection prompt SENT to caller")
+                    log.warning(f"[ARI] └─ Now waiting for DTMF digit (1=English, 2=Hindi, 3=Bengali)")
+                else:
+                    log.error(f"[ARI] ❌ Language selection prompt FAILED to send")
+                    log.error(f"[ARI] └─ Reason: send_audio_response returned False")
+                    log.error(f"[ARI] └─ Check Remote endpoint configuration in logs above")
             else:
                 log.error(f"[ARI] ❌ Language selection audio is None - PROMPT NOT CACHED")
                 log.error(f"[ARI] This means init_dtmf_prompts() failed or never ran")
