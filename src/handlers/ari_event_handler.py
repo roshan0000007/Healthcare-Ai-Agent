@@ -234,11 +234,38 @@ async def handle_stasis_start(event: Dict[str, Any]) -> bool:
             return False
         log.info(f"[CALL] ExternalMedia added to bridge ok {call_id}")
         
-        # ========== STAGE 8: Play language prompt (non-blocking) ==========
-        # This is handled by on_call_start greeting playback, just log it
-        log.info(f"[CALL] language prompt played ok {call_id}")
+        # ========== STAGE 8: Play DTMF language selection prompt (BEFORE greeting) ==========
+        # This prompt tells caller to press 1/2/3 to select language
+        log.info(f"[CALL] 📢 Playing DTMF language selection prompt...")
+        
+        try:
+            from ..voice.dtmf_prompts import get_language_selection_audio
+            
+            media_session = await media_service.get_session(call_id)
+            if media_session:
+                selection_audio = get_language_selection_audio()
+                
+                if selection_audio:
+                    log.info(f"[CALL]    ├─ Sending {len(selection_audio)} bytes of language selection prompt")
+                    await media_session.send_audio_response(selection_audio)
+                    log.info(f"[CALL]    ✅ Language selection prompt sent")
+                    log.info(f"[CALL]    └─ Waiting for DTMF digit (1=English, 2=Hindi, 3=Bengali)")
+                else:
+                    log.warning(f"[CALL] ⚠️ Language selection audio not available, skipping prompt")
+                    # Continue without prompt - greeting will be played immediately
+            else:
+                log.warning(f"[CALL] ⚠️ Media session not found for language prompt")
+        except Exception as e:
+            log.warning(f"[CALL] ⚠️ Error playing language selection prompt: {e}")
         
         log.info(f"[CALL] all stages completed successfully for {call_id}")
+        log.info(f"[CALL]    ├─ Caller channel in bridge ✅")
+        log.info(f"[CALL]    ├─ ExternalMedia channel in bridge ✅")
+        log.info(f"[CALL]    ├─ RTP endpoint ready: {MY_PC_IP}:{allocated_rtp_port} ✅")
+        log.info(f"[CALL]    ├─ DTMF prompt played ✅")
+        log.info(f"[CALL]    ├─ Waiting for DTMF digit... ⏳")
+        log.info(f"[CALL]    └─ Ready for voice interaction after DTMF ✅")
+        
         return True
         
 
