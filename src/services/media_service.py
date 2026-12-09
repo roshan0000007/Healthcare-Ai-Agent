@@ -320,11 +320,17 @@ class MediaSession:
             True if endpoint was set successfully
         """
         try:
+            logger.warning(f"[RTP-ENDPOINT] 🔧 Setting remote endpoint for {self.call_id}")
+            logger.warning(f"[RTP-ENDPOINT]    Old: remote_ip={self.remote_ip}, remote_port={self.remote_port}")
+            logger.warning(f"[RTP-ENDPOINT]    New: remote_ip={remote_ip}, remote_port={remote_port}")
+            
             self.remote_ip = remote_ip
             self.remote_port = remote_port
-            logger.info(f"[RTP-ENDPOINT] ✅ Remote endpoint set: {remote_ip}:{remote_port}")
-            logger.info(f"[RTP-ENDPOINT]    Local receiver: 0.0.0.0:{self.local_port}")
-            logger.info(f"[RTP-ENDPOINT]    Bidirectional RTP ready")
+            
+            logger.warning(f"[RTP-ENDPOINT] ✅ Remote endpoint SET for {self.call_id}")
+            logger.warning(f"[RTP-ENDPOINT]    Local receiver: 0.0.0.0:{self.local_port}")
+            logger.warning(f"[RTP-ENDPOINT]    Remote sender: {remote_ip}:{remote_port}")
+            logger.warning(f"[RTP-ENDPOINT]    Bidirectional RTP ready")
             return True
         except Exception as e:
             logger.error(f"[RTP-ENDPOINT] ❌ Error setting remote endpoint: {e}")
@@ -352,7 +358,9 @@ class MediaSession:
             logger.warning(f"[RTP-TX-START] Call ID: {self.call_id}")
             logger.warning(f"[RTP-TX-START] Audio size: {len(audio_data)} bytes")
             logger.warning(f"[RTP-TX-START] Socket initialized: {self._udp_socket is not None}")
-            logger.warning(f"[RTP-TX-START] Remote endpoint: {self.remote_ip}:{self.remote_port}")
+            logger.warning(f"[RTP-TX-START] ⚠️  Current endpoint state:")
+            logger.warning(f"[RTP-TX-START]    remote_ip = {self.remote_ip}")
+            logger.warning(f"[RTP-TX-START]    remote_port = {self.remote_port}")
             logger.warning(f"[RTP-TX-START] ==========================================")
             
             # Ensure socket is initialized
@@ -384,8 +392,10 @@ class MediaSession:
             if not self.remote_ip or not self.remote_port:
                 logger.error(f"[RTP-TX] ❌ No remote RTP endpoint configured for {self.call_id}")
                 logger.error(f"[RTP-TX]    remote_ip={self.remote_ip}, remote_port={self.remote_port}")
+                logger.error(f"[RTP-TX]    THIS MEANS set_remote_endpoint() WAS NEVER CALLED OR FAILED")
                 return False
             
+            logger.warning(f"[RTP-TX] 🎯 Remote endpoint VERIFIED: {self.remote_ip}:{self.remote_port}")
             logger.warning(f"[RTP-TX] Starting frame transmission to {self.remote_ip}:{self.remote_port}...")
             transmitted_frames = await self._transmit_rtp_frames(rtp_frames)
             

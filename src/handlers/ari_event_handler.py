@@ -167,35 +167,6 @@ async def handle_stasis_start(event: Dict[str, Any]) -> bool:
         
         log.info(f"[CALL-HANDLING] ✅ Call session initialized successfully")
 
-        # Get the media session to access the allocated RTP port
-        media_service = get_media_service()
-        media_session = None
-        allocated_rtp_port = None
-        
-        if media_service:
-            log.info(f"[CALL-HANDLING] ✅ Creating media session for RTP audio streaming")
-            
-            # Create media session (this initializes UDP socket and RTP receiver)
-            from ..services.media_service import MediaConfig
-            media_config = MediaConfig(
-                call_id=call_id,
-                language="en"  # Default; will be updated when DTMF digit received
-            )
-            
-            media_session = await media_service.create_session(media_config)
-            
-            if media_session and media_session.local_port:
-                allocated_rtp_port = media_session.local_port
-                log.info(f"[CALL-HANDLING] ✅ RTP Port allocated: {allocated_rtp_port}")
-                log.info(f"[CALL-HANDLING] ✅ UDP socket initialized and listening")
-                log.info(f"[CALL-HANDLING] ✅ RTP receiver started (ready for caller audio)")
-            else:
-                log.warning(f"[CALL-HANDLING] ⚠️ Could not get RTP port from media session")
-        
-        if not allocated_rtp_port:
-            log.error(f"[CALL-HANDLING] ❌ Failed to allocate RTP port for {call_id}")
-            return False
-
         # ========== STEP 2: Create mixing bridge ==========
         from ..transport.asterisk import create_bridge, add_channel_to_bridge, create_external_media
         
@@ -208,16 +179,6 @@ async def handle_stasis_start(event: Dict[str, Any]) -> bool:
         log.info(f"[CALL-HANDLING] ✅ Bridge created: {bridge_id}")
         log.info(f"[CALL-HANDLING] Bridge configuration: mixing (bidirectional audio)")
 
-        # ========== LIFECYCLE LOG: Bridge Ready ==========
-        # Note: call_lifecycle_logger service not available yet, skipping
-        # try:
-        #     from ..services.call_lifecycle_logger import get_call_lifecycle_logger
-        #     lifecycle_logger = get_call_lifecycle_logger()
-        #     if lifecycle_logger:
-        #         lifecycle_logger.log_bridge_ready(call_id, bridge_id)
-        # except Exception as e:
-        #     log.warning(f"[ARI] Error logging bridge ready: {e}")
-
         # ========== STEP 3: Add original caller channel to bridge ==========
         added_caller = await add_channel_to_bridge(bridge_id, call_id)
         if not added_caller:
@@ -226,31 +187,77 @@ async def handle_stasis_start(event: Dict[str, Any]) -> bool:
         
         log.info(f"[CALL-HANDLING] ✅ Caller channel added to bridge")
 
-        # ========== STEP 4: Create ExternalMedia channel with RTP port ==========
+        # ========== STEP 4: Create ExternalMedia channel and allocate RTP port ==========
         log.info(f"[CALL-HANDLING] Creating ExternalMedia channel for RTP streaming")
+        
+        # Allocate RTP port first
+        media_service = get_media_service()
+        allocated_rtp_port = None
+        
+        if media_service:
+            allocated_rtp_port = await media_service.allocate_rtp_port()
+            if not allocated_rtp_port:
+                log.error(f"[CALL-HANDLING] ❌ Failed to allocate RTP port")
+                return False
+            log.info(f"[CALL-HANDLING] ✅ RTP Port allocated: {allocated_rtp_port}")
+        else:
+            log.error(f"[CALL-HANDLING] ❌ Media service not available")
+            return False
+        
+        # Create ExternalMedia with the allocated port
+        from ..config import MY_PC_IP
         external_media_response = await create_external_media(
             call_id=call_id,
             formats="ulaw",
-            rtp_ip="180.150.251.61",  # MY_PC_IP from config
+            rtp_ip=MY_PC_IP,
             rtp_port=allocated_rtp_port
         )
         
         if not external_media_response:
             log.error(f"[CALL-HANDLING] ❌ Failed to create ExternalMedia channel for {call_id}")
+            if media_service:
+                await media_service.release_rtp_port(allocated_rtp_port)
             return False
         
         external_channel_id = external_media_response.get("id")
         log.info(f"[CALL-HANDLING] ✅ ExternalMedia channel created: {external_channel_id}")
-        log.info(f"[CALL-HANDLING] Python listens on: 180.150.251.61:{allocated_rtp_port}")
+        log.info(f"[CALL-HANDLING] Python listens on: {MY_PC_IP}:{allocated_rtp_port}")
 
         # ========== STEP 5: Add ExternalMedia channel to bridge ==========
         log.info(f"[CALL-HANDLING] Connecting ExternalMedia to bridge")
         added_external = await add_channel_to_bridge(bridge_id, external_channel_id)
         if not added_external:
             log.error(f"[CALL-HANDLING] ❌ Failed to add ExternalMedia to bridge")
+            if media_service:
+                await media_service.release_rtp_port(allocated_rtp_port)
             return False
         
         log.info(f"[CALL-HANDLING] ✅ ExternalMedia connected to bridge - bidirectional audio active")
+        
+        # ========== STEP 6: Create MediaSession with all required fields ==========
+        log.info(f"[CALL-HANDLING] ✅ Creating media session for RTP audio streaming")
+        
+        from ..services.media_service import MediaConfig
+        media_config = MediaConfig(
+            call_id=call_id,
+            channel_id=call_id,
+            external_media_id=external_channel_id,
+            bridge_id=bridge_id,
+            user_id=1,  # Default user
+            campaign_id=1,  # Default campaign
+            dnid=dnid,
+            language="en"  # Default; will be updated when DTMF digit received
+        )
+        
+        media_session = await media_service.create_session(media_config)
+        
+        if not media_session:
+            log.error(f"[CALL-HANDLING] ❌ Failed to create media session")
+            await media_service.release_rtp_port(allocated_rtp_port)
+            return False
+        
+        log.info(f"[CALL-HANDLING] ✅ UDP socket initialized and listening on port {allocated_rtp_port}")
+        log.info(f"[CALL-HANDLING] ✅ RTP receiver started (ready for caller audio)")
         
         # ========== STEP 5B: Query Asterisk for ExternalMedia's RTP endpoint ==========
         # After bridge join, Asterisk populates UNICASTRTP_LOCAL_ADDRESS and UNICASTRTP_LOCAL_PORT
@@ -324,12 +331,18 @@ async def handle_stasis_start(event: Dict[str, Any]) -> bool:
         # Store remote RTP endpoint in MediaSession so we can transmit audio
         media_session = await media_service.get_session(call_id)
         if media_session:
+            log.warning(f"[CALL-HANDLING] 🔧 Retrieved MediaSession to set endpoint for {call_id}")
+            log.warning(f"[CALL-HANDLING]    Before set_remote_endpoint: remote_ip={media_session.remote_ip}, remote_port={media_session.remote_port}")
+            
             media_session.set_remote_endpoint(asterisk_rtp_ip, asterisk_rtp_port)
-            log.info(f"[CALL-HANDLING] ✅ MediaSession remote endpoint configured:")
-            log.info(f"[CALL-HANDLING]    Local receiver: 0.0.0.0:{allocated_rtp_port}")
-            log.info(f"[CALL-HANDLING]    Remote sender: {asterisk_rtp_ip}:{asterisk_rtp_port}")
+            
+            log.warning(f"[CALL-HANDLING]    After set_remote_endpoint: remote_ip={media_session.remote_ip}, remote_port={media_session.remote_port}")
+            log.warning(f"[CALL-HANDLING] ✅ MediaSession remote endpoint configured:")
+            log.warning(f"[CALL-HANDLING]    Local receiver: 0.0.0.0:{allocated_rtp_port}")
+            log.warning(f"[CALL-HANDLING]    Remote sender: {asterisk_rtp_ip}:{asterisk_rtp_port}")
         else:
             log.error(f"[CALL-HANDLING] ❌ Could not find MediaSession to configure RTP endpoint")
+            log.error(f"[CALL-HANDLING] Session retrieval returned None for call_id={call_id}")
 
         # ========== CALL READY ==========
         log.info("=" * 80)
