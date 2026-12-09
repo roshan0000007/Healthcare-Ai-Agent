@@ -108,19 +108,27 @@ async def handle_stasis_start(event: Dict[str, Any]) -> bool:
     caller_last_4 = caller_number[-4:] if caller_number and len(caller_number) >= 4 else "XXXX"
     log.info(f"[CALL] received {call_id} ani={caller_last_4} dnid={dnid}")
     
-    # Ignore ExternalMedia channels
+    # URGENT FIX: Check if this is an ExternalMedia channel StasisStart
     if call_id.startswith("external-"):
-        log.info(f"[CALL] external channel ignored: {call_id}")
+        log.info(f"[CALL] external channel received: {call_id}")
+        
+        # Extract the actual call_id from external-<call_id>
+        actual_call_id = call_id[9:]  # Remove "external-" prefix
+        
+        # Mark ExternalMedia as ready
+        from ..transport.asterisk import mark_external_media_ready
+        await mark_external_media_ready(actual_call_id, call_id)
+        
+        log.info(f"[CALL] external channel marked ready, not processing as new call")
         return True
     
-    # Wrap everything in try/except to surface all errors
+    # Validate extracted fields
+    if not dnid or not caller_number:
+        reason = f"missing dnid or caller_number"
+        log.error(f"[CALL] StasisStart FAILED {call_id}: {reason}")
+        return False
+    
     try:
-        # Validate extracted fields
-        if not dnid or not caller_number:
-            reason = f"missing dnid or caller_number"
-            log.error(f"[CALL] StasisStart FAILED {call_id}: {reason}")
-            return False
-
         from ..transport.asterisk import (
             answer_channel, create_bridge, add_channel_to_bridge, 
             create_external_media, hangup_channel
@@ -201,6 +209,21 @@ async def handle_stasis_start(event: Dict[str, Any]) -> bool:
         external_channel_id = external_resp.get("id")
         log.info(f"[CALL] ExternalMedia created ok {call_id}")
         
+        # URGENT FIX: Register channel mapping
+        from ..transport.asterisk import register_call_channels
+        await register_call_channels(call_id, call_id, external_channel_id)
+        
+        # URGENT FIX: Wait for ExternalMedia StasisStart before adding to bridge
+        log.info(f"[CALL] Waiting for ExternalMedia StasisStart...")
+        from ..transport.asterisk import wait_external_media_ready
+        external_ready = await wait_external_media_ready(call_id, timeout_seconds=5)
+        if not external_ready:
+            reason = "ExternalMedia did not join Stasis app within 5 seconds"
+            log.error(f"[CALL] ExternalMedia added to bridge FAILED {call_id}: {reason}")
+            await media_service.release_rtp_port(allocated_rtp_port)
+            await hangup_channel(call_id, reason)
+            return False
+        
         # ========== STAGE 7: Add ExternalMedia to bridge ==========
         added = await add_channel_to_bridge(bridge_id, external_channel_id)
         if not added:
@@ -227,116 +250,6 @@ async def handle_stasis_start(event: Dict[str, Any]) -> bool:
             await hangup_channel(call_id, f"exception: {str(e)}")
         except Exception as hangup_err:
             log.debug(f"[CALL] hangup after exception failed: {hangup_err}")
-        return False
-
-
-
-        #     if req_service:
-        #         await req_service.initialize_call(call_id)
-        #         log.info(f"[ARI] Requirement collection initialized: {call_id}")
-        # except Exception as e:
-        #     log.warning(f"[ARI] Failed to initialize requirements: {e}")
-        
-        
-        # ========== STEP 6: Play INITIAL language selection message ==========
-        # Play language selection prompt to caller FIRST (in English)
-        # This prompts them to press 1 for English, 2 for Hindi, 3 for Bengali
-        log.info(f"[ARI] 📢 Playing INITIAL language selection message: {call_id}")
-        
-        try:
-            from ..voice.dtmf_prompts import get_language_selection_audio
-            
-            # Get pre-generated language selection prompt (cached from ARI WebSocket init)
-            selection_audio = get_language_selection_audio()
-            
-            # Debug: Check if audio was successfully loaded
-            log.warning(f"[ARI] 🔍 Language selection audio check:")
-            log.warning(f"[ARI]    Audio object: {type(selection_audio)}")
-            log.warning(f"[ARI]    Audio is None: {selection_audio is None}")
-            if selection_audio:
-                log.warning(f"[ARI]    Audio size: {len(selection_audio)} bytes")
-            
-            if selection_audio:
-                log.warning(f"[ARI] 🔊🔊🔊 ===== SENDING LANGUAGE SELECTION AUDIO =====")
-                log.warning(f"[ARI] Audio size: {len(selection_audio)} bytes")
-                log.warning(f"[ARI] Duration: ~{len(selection_audio) / 32000:.2f} seconds (at 16kHz 16-bit)")
-                log.warning(f"[ARI] MediaSession available: {media_session is not None}")
-                if media_session:
-                    log.warning(f"[ARI] Remote endpoint before send: {media_session.remote_ip}:{media_session.remote_port}")
-                log.warning(f"[ARI] ===================================")
-                
-                # Actually send the audio
-                send_result = await media_session.send_audio_response(selection_audio)
-                
-                # Check result
-                if send_result:
-                    log.warning(f"[ARI] ✅✅✅ Language selection prompt SENT to caller")
-                    log.warning(f"[ARI] └─ Now waiting for DTMF digit (1=English, 2=Hindi, 3=Bengali)")
-                else:
-                    log.error(f"[ARI] ❌ Language selection prompt FAILED to send")
-                    log.error(f"[ARI] └─ Reason: send_audio_response returned False")
-                    log.error(f"[ARI] └─ Check Remote endpoint configuration in logs above")
-            else:
-                log.error(f"[ARI] ❌ Language selection audio is None - PROMPT NOT CACHED")
-                log.error(f"[ARI] This means init_dtmf_prompts() failed or never ran")
-                log.warning(f"[ARI] Continuing without prompt...")
-        except Exception as e:
-            log.error(f"[ARI] ❌ Error playing language selection prompt: {e}", exc_info=True)
-            log.error(f"[ARI] Call will continue but no audio played")
-        
-        
-        # ========== STEP 7: Start listening WITHOUT language (wait for DTMF) ==========
-        # Audio input is GATED until caller presses a DTMF digit
-        # Once digit is received, language is set and audio listening is unblocked
-        log.info(f"[ARI] 🎤 Starting audio listening (GATED - waiting for DTMF language selection)")
-        log.info(f"[ARI]    ├─ Language: PENDING (waiting for digit)")
-        log.info(f"[ARI]    ├─ Audio input is GATED (not flowing to LLM)")
-        log.info(f"[ARI]    ├─ Caller must press DTMF (1, 2, or 3)")
-        log.info(f"[ARI]    └─ Once digit received, language is locked and greeting begins")
-        
-        # Note: Audio session management is handled via AudioSession class in voice module
-        # Audio input is gated until DTMF digit received for language selection
-        try:
-            from ..voice.audio_session import create_audio_session
-            audio_session = await create_audio_session(call_id, language="en")
-            if audio_session:
-                log.info(f"[ARI] ✅ Audio session created for {call_id} (language gated until DTMF)")
-            else:
-                log.warning(f"[ARI] ⚠️ Failed to create audio session for {call_id}, but continuing call")
-        except Exception as e:
-            log.warning(f"[ARI] ⚠️ Error creating audio session: {e}, but continuing call")
-        
-        # ========== STEP 8: Wait for DTMF to set language and unlock audio ==========
-        # DTMF handler will:
-        # 1. Set language on AudioSession
-        # 2. Lock language for the call
-        # 3. Ungate audio input
-        # 4. Send greeting in selected language
-        
-        log.info(f"[ARI] ✅✅✅ CALL ORCHESTRATION COMPLETE FOR {call_id}")
-        log.info(f"[ARI]    CALL FLOW SUMMARY (DTMF LANGUAGE SELECTION):")
-        log.info(f"[ARI]    ├─ [NOW] Language selection prompt played in ENGLISH")
-        log.info(f"[ARI]    │         'Please select your language. Press 1 for English, Press 2 for Hindi, Press 3 for Bengali.'")
-        log.info(f"[ARI]    ├─ [NOW] Audio input GATED (waiting for digit)")
-        log.info(f"[ARI]    ├─ [WAIT] Caller presses 1 (English), 2 (Hindi), or 3 (Bengali)")
-        log.info(f"[ARI]    ├─ [DTMF] DTMF digit received → language locked and audio unblocked")
-        log.info(f"[ARI]    ├─ [DTMF] Language-specific greeting sent in selected language")
-        log.info(f"[ARI]    ├─ [CONV] All subsequent responses in selected language")
-        log.info(f"[ARI]    ├─ [CONV] Mobile number collection")
-        log.info(f"[ARI]    ├─ [CONV] Closing message in selected language")
-        log.info(f"[ARI]    └─ [END] Call ends → Hangup and cleanup")
-        log.info(f"[ARI]")
-        log.info(f"[ARI]    TECHNICAL DETAILS:")
-        log.info(f"[ARI]    ├─ Bridge ID: {bridge_id} (caller ↔ ExternalMedia bidirectional)")
-        log.info(f"[ARI]    ├─ RTP endpoint: 180.150.251.61:{allocated_rtp_port}")
-        log.info(f"[ARI]    ├─ Language state: PENDING (locked when DTMF digit received)")
-        log.info(f"[ARI]    ├─ Audio input gate: CLOSED (frames not flowing to LLM yet)")
-        log.info(f"[ARI]    └─ Ready to accept DTMF digit for language selection")
-
-        return True
-
-    except Exception as e:
-        log.error(f"[ARI] StasisStart error: {e}", exc_info=True)
         return False
 
 

@@ -67,10 +67,17 @@ class TTSProcessor:
         logger.info(f"[TTSProcessor] Initialized: provider={config.provider.value}, voice={config.voice}, language={config.language}")
     
     async def initialize(self):
-        """Initialize async session"""
+        """Initialize async session - MUST be called in the event loop where synthesis will run"""
         if self.session is None:
-            self.session = aiohttp.ClientSession()
-            logger.info("[TTSProcessor] Async session initialized")
+            # Create session with explicit connector to handle event loop binding correctly
+            # This ensures the session is bound to the currently running event loop
+            try:
+                connector = aiohttp.TCPConnector(limit=10, limit_per_host=5)
+                self.session = aiohttp.ClientSession(connector=connector)
+                logger.info("[TTSProcessor] Async session initialized with explicit connector")
+            except Exception as e:
+                logger.error(f"[TTSProcessor] Failed to create session: {e}")
+                raise
     
     async def close(self):
         """Close async session"""

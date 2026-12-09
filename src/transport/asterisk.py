@@ -10,6 +10,11 @@ PHASE 2 FIXES:
 - DTMF prompts NO LONGER initialized in WebSocket connect handler
 - Events dispatched asynchronously with asyncio.create_task
 - Reconnection logging only after actual disconnection
+
+URGENT FIX:
+- Added ExternalMedia readiness tracking to prevent race conditions
+- Added per-call channel ID mapping to track caller vs ExternalMedia
+- Wait for ExternalMedia StasisStart before adding to bridge
 """
 
 import asyncio
@@ -35,6 +40,11 @@ _event_handlers: Dict[str, Callable] = {}
 _ws_task: Optional[asyncio.Task] = None
 _session_initialized: bool = False
 _pending_tasks: set = set()
+
+# URGENT FIX: Track ExternalMedia readiness to prevent race conditions
+_external_media_ready: Dict[str, asyncio.Event] = {}  # call_id -> Event
+_call_channel_mapping: Dict[str, Dict[str, str]] = {}  # call_id -> {caller_id, external_id}
+_mapping_lock = asyncio.Lock()
 
 _available_ports = set(range(RTP_START_PORT, RTP_END_PORT + 1, 2))
 _quarantined_ports: Dict[int, float] = {}
@@ -492,6 +502,65 @@ def register_event_handler(event_type: str, handler: Callable):
     
     _event_handlers[event_type] = handler
     log.info(f"[ARI-WS] Handler registered for event type: {event_type}")
+
+
+# URGENT FIX: Helper functions for ExternalMedia readiness tracking
+async def mark_external_media_ready(call_id: str, external_channel_id: str):
+    """Mark ExternalMedia channel as ready (StasisStart received)"""
+    async with _mapping_lock:
+        if call_id not in _external_media_ready:
+            _external_media_ready[call_id] = asyncio.Event()
+        _external_media_ready[call_id].set()
+    log.info(f"[ARI-EXTERNAL] ✅ ExternalMedia marked ready for {call_id}: {external_channel_id}")
+
+
+async def wait_external_media_ready(call_id: str, timeout_seconds: int = 5) -> bool:
+    """Wait for ExternalMedia to become ready (StasisStart event received)"""
+    try:
+        if call_id not in _external_media_ready:
+            async with _mapping_lock:
+                if call_id not in _external_media_ready:
+                    _external_media_ready[call_id] = asyncio.Event()
+        
+        log.info(f"[ARI-EXTERNAL] ⏳ Waiting for ExternalMedia StasisStart for {call_id}...")
+        await asyncio.wait_for(_external_media_ready[call_id].wait(), timeout=timeout_seconds)
+        log.info(f"[ARI-EXTERNAL] ✅ ExternalMedia is ready for {call_id}")
+        return True
+    except asyncio.TimeoutError:
+        log.error(f"[ARI-EXTERNAL] ❌ Timeout waiting for ExternalMedia StasisStart after {timeout_seconds}s for {call_id}")
+        return False
+
+
+async def register_call_channels(call_id: str, caller_channel_id: str, external_channel_id: str):
+    """Register the caller and ExternalMedia channel IDs for a call"""
+    async with _mapping_lock:
+        _call_channel_mapping[call_id] = {
+            'caller': caller_channel_id,
+            'external': external_channel_id
+        }
+    log.info(f"[ARI-EXTERNAL] 📍 Registered channels for {call_id}: caller={caller_channel_id}, external={external_channel_id}")
+
+
+async def get_caller_channel(call_id: str) -> Optional[str]:
+    """Get the caller channel ID for a call"""
+    async with _mapping_lock:
+        mapping = _call_channel_mapping.get(call_id)
+        return mapping.get('caller') if mapping else None
+
+
+async def get_external_channel(call_id: str) -> Optional[str]:
+    """Get the ExternalMedia channel ID for a call"""
+    async with _mapping_lock:
+        mapping = _call_channel_mapping.get(call_id)
+        return mapping.get('external') if mapping else None
+
+
+async def cleanup_call_mapping(call_id: str):
+    """Clean up call channel mapping"""
+    async with _mapping_lock:
+        _call_channel_mapping.pop(call_id, None)
+        _external_media_ready.pop(call_id, None)
+    log.info(f"[ARI-EXTERNAL] 🗑️ Cleaned up mappings for {call_id}")
 
 
 async def register_default_handlers():

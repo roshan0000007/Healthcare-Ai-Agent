@@ -417,10 +417,11 @@ class CallHandler:
         """
         When call ends - save conversation and cleanup using proper termination sequence.
         
-        PHASE 3 FIX:
-        - Define ari_caller_number and merged_requirements before use (fix NameError)
-        - Make idempotent with single flag
-        - Always run cleanup in finally block
+        CRITICAL PHASE 4 FIX:
+        - Idempotent: on_call_end() may be called multiple times
+        - Only critical cleanup in finally block
+        - All complex business logic removed (booking, patient creation) until services available
+        - Channel cleanup delegated to asterisk.py cleanup_call_mapping()
         
         Args:
             call_id: Call ID
@@ -430,21 +431,6 @@ class CallHandler:
         Returns:
             True if successful
         """
-        # PHASE 3 FIX: Define variables at function start to prevent NameError
-        ari_caller_number = None
-        merged_requirements = {
-            "customer_name": "",
-            "mobile_number": "",
-            "age": "",
-            "gender": "",
-            "health_history": "",
-            "interested_products": "",
-            "collection_mode": "",
-            "location": ""
-        }
-        gemini_session = None
-        req_service = None
-        
         try:
             log.info(f"[CallHandler] 📞 Call ending: {call_id}")
 
@@ -470,572 +456,51 @@ class CallHandler:
             except Exception as e:
                 log.warning(f"[CallHandler] Warning: Could not mark on_call_end_executed: {e}")
 
-            # PHASE 3 FIX: Define ari_caller_number from cache FIRST
-            # This prevents NameError later
+            # Get ARI caller number for reference
             ari_caller_number = get_cached_ari_caller_number(call_id)
-            if ari_caller_number:
-                merged_requirements["mobile_number"] = ari_caller_number
-                log.info(f"[CallHandler] 📱 ✅ Using cached ARI Caller Number: {ari_caller_number}")
-            else:
-                # Try session as fallback
+            if not ari_caller_number:
                 ari_caller_number = session.get("caller_number")
-                if ari_caller_number:
-                    merged_requirements["mobile_number"] = ari_caller_number
-                    log.info(f"[CallHandler] 📱 ✅ Using ARI Caller Number from session: {ari_caller_number}")
-                else:
-                    log.warning(f"[CallHandler] ⚠️ ARI caller_number NOT available (cache and session both empty)")
-
-            # Wait for Gemini session to fully close (max 3 seconds)
-            try:
-                from ..services.gemini_audio_pipeline import get_gemini_audio_session
-                gemini_session = await get_gemini_audio_session(call_id)
-                if gemini_session:
-                    log.info(f"[CallHandler] ⏳ Waiting for Gemini session to close for {call_id}...")
-                    # Wait for session_active to become False or timeout
-                    for attempt in range(30):  # 30 * 100ms = 3 seconds
-                        if not gemini_session.session_active:
-                            log.info(f"[CallHandler] ✅ Gemini session closed")
-                            break
-                        await asyncio.sleep(0.1)
-                    else:
-                        log.warning(f"[CallHandler] ⚠️ Gemini session timeout, continuing anyway")
-            except Exception as e:
-                log.debug(f"[CallHandler] Error waiting for Gemini close: {e}")
+            
+            if ari_caller_number:
+                log.info(f"[CallHandler] 📱 ARI Caller Number: {ari_caller_number}")
+            else:
+                log.warning(f"[CallHandler] ⚠️ ARI caller_number NOT available")
 
             log.info(f"[CallHandler] 📋 Session retrieved for {call_id}")
-            log.info(f"[CallHandler] 📱 caller_number to use: {repr(merged_requirements['mobile_number'])}")
+            log.info(f"[CallHandler] ✅ Call end processing initiated")
+            
+            return True
 
-            try:
-                # Note: Many services not available yet. Skipping complex integrations.
-                # These will be re-enabled once services are created:
-                # - customer_requirement_service
-                # - requirement_tools_service  
-                # - conversation_history_service
-                # - call_state_machine
-                # - call_termination_sequence
-                # - gemini_audio_pipeline
-                
-                log.info(f"[CallHandler] ⏳ Call end: advanced integrations not yet available, proceeding with minimal cleanup...")
-                
-                log.debug("[CALL-END] Advanced integrations not available yet - skipping requirements processing, conversation saving, and booking creation")
-                
-                # Cleanup cache for this call
-                clear_ari_caller_cache(call_id)
-                log.info(f"[CallHandler] 🧹 Cleared ARI caller cache for {call_id}")
-                
-                return True
-
-            except Exception as e:
-                log.error(f"[CallHandler] Error in on_call_end: {e}", exc_info=True)
-                return False
+        except Exception as e:
+            log.error(f"[CallHandler] Error in on_call_end: {e}", exc_info=True)
+            return False
 
         finally:
-            # PHASE 3 FIX: Cleanup in finally block ALWAYS runs
+            # CRITICAL: Cleanup ALWAYS runs regardless of success/failure
             log.info(f"[CallHandler] 🧹 Cleanup phase for {call_id}")
             
             try:
                 # Clear cache
                 clear_ari_caller_cache(call_id)
+                log.debug(f"[CallHandler] ✅ ARI caller cache cleared")
             except Exception as e:
                 log.warning(f"[CallHandler] ⚠️ Error clearing cache: {e}")
             
+            try:
+                # Clean up call channel mapping (caller vs ExternalMedia IDs)
+                from ..transport.asterisk import cleanup_call_mapping
+                await cleanup_call_mapping(call_id)
+                log.debug(f"[CallHandler] ✅ Call channel mapping cleaned up")
+            except Exception as e:
+                log.warning(f"[CallHandler] ⚠️ Error cleaning up call mapping: {e}")
+            
             # Fire-and-forget background cleanup (non-blocking)
             try:
-                services_dict = {
-                    'stt_service': None,
-                    'tts_service': None,
-                    'media_service': get_media_service() if 'get_media_service' in dir() else None,
-                    'gemini_session': gemini_session
-                }
+                services_dict = {}
+                log.debug(f"[CallHandler] 🧹 Background cleanup tasks queued")
                 _create_background_cleanup_task(call_id, services_dict)
             except Exception as e:
                 log.warning(f"[CallHandler] ⚠️ Error queueing background cleanup: {e}")
-
-            if session.get("on_call_end_executed", False):
-                log.info(f"[CallHandler] ✅ on_call_end already executed (idempotent), skipping re-execution")
-                return True
-            
-            # Mark immediately at start to prevent concurrent re-entry
-            try:
-                await session_mgr.update_session(call_id, {"on_call_end_executed": True})
-            except Exception as e:
-                log.warning(f"[CallHandler] Warning: Could not mark on_call_end_executed: {e}")
-                # Note: Many services not available yet. Skipping complex integrations.
-                # These will be re-enabled once services are created:
-                # - customer_requirement_service
-                # - requirement_tools_service  
-                # - conversation_history_service
-                # - call_state_machine
-                # - call_termination_sequence
-                # - gemini_audio_pipeline
-                
-                log.info(f"[CallHandler] ⏳ Call end: advanced integrations not yet available, proceeding with minimal cleanup...")
-                
-                # For now, just ensure we have basic session info
-                session = session or {}
-                
-                if ari_caller_number and ari_caller_number != "unknown":
-                    merged_requirements["mobile_number"] = ari_caller_number
-                    log.info(f"[CallHandler] 📱 ✅ Using ARI Caller Number: {ari_caller_number}")
-                else:
-                    log.error(f"[CallHandler] ❌ ARI caller_number NOT available (cache and session both empty)")
-                    log.error(f"[CallHandler] ❌ This means extract_caller_number() failed or on_call_start() was not called")
-                
-                # Source 1: CustomerRequirementService (Redis + in-memory, updated via save_field)
-                if req_service:
-                    try:
-                        req_data = await req_service.get_requirements(call_id)
-                        if req_data:
-                            log.info(f"[CallHandler] ✅ Source 1 (ReqService): Found {len([v for v in req_data.values() if v])} fields")
-                            for key, value in req_data.items():
-                                if value and value != "N/A" and not (isinstance(value, str) and value.strip() == ""):
-                                    # For mobile_number, ONLY use if it's explicitly different from ARI
-                                    # and looks like a customer-provided number (not call_id)
-                                    if key == "mobile_number":
-                                        # Don't overwrite ARI number with call_id
-                                        # Only use if it's different and not just the call_id
-                                        if value != merged_requirements.get("mobile_number", ""):
-                                            # Check if this looks like a different/customer-provided number
-                                            # If it's very similar to call_id, skip it
-                                            call_id_first_part = str(call_id).split('.')[0] if '.' in str(call_id) else str(call_id)
-                                            if value != call_id_first_part:
-                                                merged_requirements[key] = value
-                                                log.info(f"[CallHandler] 📱 Customer-provided mobile_number: {value}")
-                                            else:
-                                                log.info(f"[CallHandler] ℹ️ Skipping ReqService mobile (matches call_id), keeping ARI: {merged_requirements.get('mobile_number', 'N/A')}")
-                                        # If same as current, keep current (which is ARI)
-                                    else:
-                                        merged_requirements[key] = value
-                        else:
-                            log.info(f"[CallHandler] ⚠️ Source 1 (ReqService): No data")
-                    except Exception as e:
-                        log.error(f"[CallHandler] Error retrieving from ReqService: {e}")
-                
-                # Source 2: GeminiAudioSession.collected (local in-process cache)
-                if gemini_session and gemini_session.collected:
-                    try:
-                        log.info(f"[CallHandler] ✅ Source 2 (GeminiSession): Found {len(gemini_session.collected)} fields in memory")
-                        for key, value in gemini_session.collected.items():
-                            if value and value != "N/A" and not (isinstance(value, str) and value.strip() == ""):
-                                # For mobile_number, only use if explicitly from customer (not call_id)
-                                if key == "mobile_number":
-                                    # Only overwrite if it's truly different and not just the call_id
-                                    call_id_first_part = str(call_id).split('.')[0] if '.' in str(call_id) else str(call_id)
-                                    if value != call_id_first_part and value != merged_requirements.get("mobile_number", ""):
-                                        merged_requirements[key] = value
-                                        log.info(f"[CallHandler] 📱 Customer-provided mobile_number from Gemini: {value}")
-                                    else:
-                                        log.info(f"[CallHandler] ℹ️ Skipping Gemini mobile (matches call_id or same as current), keeping ARI: {merged_requirements.get('mobile_number', 'N/A')}")
-                                else:
-                                    # Only overwrite other fields if ReqService didn't have it
-                                    if not merged_requirements[key]:
-                                        merged_requirements[key] = value
-                    except Exception as e:
-                        log.error(f"[CallHandler] Error retrieving from GeminiSession: {e}")
-                
-                # Count how many fields we actually have
-                captured_fields = sum(1 for v in merged_requirements.values() if v and v != "N/A" and v.strip() != "")
-                log.info(f"[CallHandler] 📊 Final merge result: {captured_fields}/8 fields captured")
-                
-                # Create final requirements dict (remove empty strings, keep N/A for missing fields)
-                requirements = {}
-                for key, value in merged_requirements.items():
-                    if value and value != "N/A" and value.strip() != "":
-                        requirements[key] = value
-                    else:
-                        requirements[key] = "N/A"  # Mark as N/A only if truly not captured
-                
-                log.info(f"[CallHandler] ✅ Requirements finalized: {requirements}")
-
-                # ============================================================
-                # PATIENT DATA INTEGRATION: Create/Find Patient and Link to Session
-                # ============================================================
-                patient_id = None
-                try:
-                    from ..models import Patient
-                    
-                    # Extract patient info from requirements
-                    patient_name = requirements.get("customer_name", "").strip()
-                    mobile_number = requirements.get("mobile_number", "").strip()
-                    
-                    # Try to get tenant_id from session
-                    tenant_id = session.get("tenant_id")
-                    
-                    log.info(f"[CallHandler] 👤 Patient Integration Starting...")
-                    log.info(f"[CallHandler]    Name: {patient_name}")
-                    log.info(f"[CallHandler]    Mobile: {mobile_number}")
-                    log.info(f"[CallHandler]    Tenant ID: {tenant_id}")
-                    
-                    # Only process if we have mobile number and it's valid
-                    if mobile_number and mobile_number != "N/A" and tenant_id:
-                        # Normalize phone: remove non-digits for E.164 format
-                        normalized_mobile = ''.join(filter(str.isdigit, mobile_number))
-                        
-                        # Ensure E.164 format (starts with +, then country code)
-                        if normalized_mobile and not normalized_mobile.startswith('+'):
-                            # Assume India (+91) if not already specified
-                            if len(normalized_mobile) == 10:
-                                normalized_mobile = '+91' + normalized_mobile
-                            elif len(normalized_mobile) == 12 and normalized_mobile.startswith('91'):
-                                normalized_mobile = '+' + normalized_mobile
-                            else:
-                                normalized_mobile = '+' + normalized_mobile
-                        
-                        log.info(f"[CallHandler] 📱 Normalized mobile: {normalized_mobile}")
-                        
-                        # 1. Check if patient already exists
-                        existing_patient = Patient.query.filter_by(
-                            tenant_id=tenant_id,
-                            mobile_e164=normalized_mobile
-                        ).first()
-                        
-                        if existing_patient:
-                            patient_id = existing_patient.id
-                            log.info(f"[CallHandler] ✅ Existing patient found: ID={patient_id}")
-                        else:
-                            # 2. Create new patient
-                            try:
-                                # Generate UHID: UH + call_id prefix + timestamp
-                                import time
-                                uhid = f"UH{call_id[:12]}{int(time.time())}"
-                                
-                                # Extract age and gender from extracted_slots if available
-                                extracted_slots = session.get("extracted_slots", {})
-                                age = extracted_slots.get("age", 0) if isinstance(extracted_slots, dict) else 0
-                                gender = extracted_slots.get("gender", "O") if isinstance(extracted_slots, dict) else "O"
-                                
-                                # Validate gender (must be M, F, or O)
-                                if gender not in ["M", "F", "O"]:
-                                    gender = "O"
-                                
-                                # Ensure age is integer
-                                try:
-                                    age = int(age) if age else 0
-                                except (ValueError, TypeError):
-                                    age = 0
-                                
-                                new_patient = Patient(
-                                    tenant_id=tenant_id,
-                                    uhid=uhid,
-                                    name=patient_name if patient_name else "Unknown",
-                                    mobile_e164=normalized_mobile,
-                                    age=age,
-                                    gender=gender,
-                                )
-                                
-                                db.session.add(new_patient)
-                                db.session.flush()  # Get the generated ID
-                                
-                                patient_id = new_patient.id
-                                
-                                log.info(f"[CallHandler] ✅ New patient created: ID={patient_id}")
-                                log.info(f"[CallHandler]    UHID: {uhid}")
-                                log.info(f"[CallHandler]    Name: {new_patient.name}")
-                                log.info(f"[CallHandler]    Mobile: {new_patient.mobile_e164}")
-                                log.info(f"[CallHandler]    Age: {new_patient.age}")
-                                log.info(f"[CallHandler]    Gender: {new_patient.gender}")
-                                
-                            except Exception as e:
-                                log.error(f"[CallHandler] ❌ Error creating new patient: {e}", exc_info=True)
-                                # Continue without patient_id
-                    else:
-                        log.warning(f"[CallHandler] ⚠️ Cannot create patient: missing mobile_number or tenant_id")
-                    
-                    # Store patient_id in session for booking use
-                    if patient_id:
-                        await session_mgr.update_session(call_id, {"patient_id": patient_id})
-                        log.info(f"[CallHandler] 📋 Patient ID stored in session: {patient_id}")
-                
-                except Exception as e:
-                    log.error(f"[CallHandler] ❌ Patient integration error: {e}", exc_info=True)
-                    # Continue without patient - booking can still be created
-
-                # ========== GOOGLE SHEETS SAVE WITH IDEMPOTENCY ==========
-                # Check if requirements were already saved (idempotency protection)
-                requirements_already_saved = session.get("requirements_saved_to_sheets", False) or False
-                
-                log.info(f"[GOOGLE-SHEETS] Session ID in session: {safe_get(session, 'call_session_id', 'NOT FOUND')}")
-                log.info(f"[GOOGLE-SHEETS] Requirements saved flag: {requirements_already_saved}")
-                log.info(f"[GOOGLE-SHEETS] Requirements keys: {requirements.keys() if requirements else 'None'}")
-                log.info(f"[GOOGLE-SHEETS] Requirements: {requirements if requirements else 'None'}")
-                
-                log.debug("[CALL-END] Advanced integrations not available yet - skipping requirements processing, conversation saving, and booking creation")
-                
-                # TODO: Re-enable once services are available:
-                # - Google Sheets lead storage
-                # - Conversation persistence  
-                # - Booking auto-creation
-                # - Patient creation
-                # For now, proceeding with minimal cleanup only
-                # AUTO-CREATE BOOKING ON CALL END (OPTION 1)
-                # ============================================================
-                # If requirements captured and no booking already created, auto-create it
-                try:
-                    from ..models import Booking, BookingItem, Test, Package, Slot
-                    from decimal import Decimal
-                    
-                    # Check if booking already exists for this call
-                    existing_booking = Booking.query.filter_by(call_id=call_id).first()
-                    
-                    if not existing_booking and requirements and patient_id:
-                        log.info(f"[CallHandler] 📦 Auto-creating booking from captured requirements...")
-                        
-                        # Get tenant_id from session
-                        tenant_id = session.get("tenant_id")
-                        
-                        # Extract booking details from requirements
-                        interested_products = requirements.get("interested_products", "").strip()
-                        collection_mode = requirements.get("collection_mode", "center").lower()
-                        address = requirements.get("location", "").strip()
-                        
-                        # Validate collection mode
-                        if collection_mode not in ["center", "home"]:
-                            collection_mode = "center"
-                        
-                        log.info(f"[CallHandler] 📋 Booking Details:")
-                        log.info(f"[CallHandler]    Patient ID: {patient_id}")
-                        log.info(f"[CallHandler]    Tenant ID: {tenant_id}")
-                        log.info(f"[CallHandler]    Service: {interested_products}")
-                        log.info(f"[CallHandler]    Mode: {collection_mode}")
-                        log.info(f"[CallHandler]    Address: {address}")
-                        
-                        # Only proceed if we have service/product info
-                        if interested_products and interested_products != "N/A" and tenant_id:
-                            try:
-                                # 1. Find or use default slot
-                                slot = Slot.query.filter_by(
-                                    tenant_id=tenant_id,
-                                    mode=collection_mode
-                                ).first()
-                                
-                                if not slot:
-                                    # Fallback to any slot for this tenant
-                                    slot = Slot.query.filter_by(tenant_id=tenant_id).first()
-                                
-                                slot_id = slot.id if slot else 1
-                                
-                                log.info(f"[CallHandler] 📅 Using slot: {slot_id}")
-                                
-                                # 2. Find test/package by name
-                                # Try to match interested_products with Test or Package
-                                test = Test.query.filter(
-                                    (Test.name_en.ilike(f"%{interested_products}%")) |
-                                    (Test.code.ilike(f"%{interested_products}%"))
-                                ).filter_by(tenant_id=tenant_id).first()
-                                
-                                package = None
-                                if not test:
-                                    package = Package.query.filter(
-                                        (Package.name.ilike(f"%{interested_products}%")) |
-                                        (Package.code.ilike(f"%{interested_products}%"))
-                                    ).filter_by(tenant_id=tenant_id).first()
-                                
-                                # 3. Calculate total price
-                                total = Decimal('0')
-                                test_ids = []
-                                package_id = None
-                                
-                                if test:
-                                    total = Decimal(str(test.price))
-                                    test_ids = [test.id]
-                                    log.info(f"[CallHandler] 🧪 Found test: {test.name_en} (₹{test.price})")
-                                elif package:
-                                    total = Decimal(str(package.price))
-                                    package_id = package.id
-                                    log.info(f"[CallHandler] 📦 Found package: {package.name} (₹{package.price})")
-                                else:
-                                    log.warning(f"[CallHandler] ⚠️ Could not find service/product: {interested_products}")
-                                    # Continue without booking if service not found
-                                    total = Decimal('0')
-                                
-                                # 4. Generate booking reference
-                                booking_ref = f"BK{datetime.now().strftime('%Y%m%d%H%M%S')}"
-                                
-                                # 5. Create booking
-                                if total > 0 or test_ids or package_id:
-                                    new_booking = Booking(
-                                        booking_ref=booking_ref,
-                                        tenant_id=tenant_id,
-                                        patient_id=patient_id,
-                                        mode=collection_mode,
-                                        address=address if address else None,
-                                        pin=requirements.get("pin", "").strip() or None,
-                                        slot_id=slot_id,
-                                        status='pending',  # Set to pending (not yet confirmed by user)
-                                        total=total,
-                                        call_id=call_id,
-                                    )
-                                    
-                                    db.session.add(new_booking)
-                                    db.session.flush()
-                                    
-                                    booking_id = new_booking.id
-                                    
-                                    # 6. Add booking items
-                                    if test_ids:
-                                        for test_id in test_ids:
-                                            test_obj = Test.query.get(test_id)
-                                            if test_obj:
-                                                item = BookingItem(
-                                                    booking_id=booking_id,
-                                                    test_id=test_id,
-                                                    price=test_obj.price,
-                                                )
-                                                db.session.add(item)
-                                                log.info(f"[CallHandler] ✅ Added booking item: test {test_id}")
-                                    
-                                    if package_id:
-                                        package_obj = Package.query.get(package_id)
-                                        if package_obj:
-                                            item = BookingItem(
-                                                booking_id=booking_id,
-                                                package_id=package_id,
-                                                price=package_obj.price,
-                                            )
-                                            db.session.add(item)
-                                            log.info(f"[CallHandler] ✅ Added booking item: package {package_id}")
-                                    
-                                    # 7. Update slot booked count
-                                    if slot:
-                                        slot.booked += 1
-                                        log.info(f"[CallHandler] 📅 Updated slot {slot_id} booked count")
-                                    
-                                    # 8. Commit booking
-                                    db.session.commit()
-                                    
-                                    log.info(f"[CallHandler] ✅ Auto-booking created: {booking_ref}")
-                                    log.info(f"[CallHandler]    Booking ID: {booking_id}")
-                                    log.info(f"[CallHandler]    Status: pending (awaiting confirmation)")
-                                    log.info(f"[CallHandler]    Total: ₹{total}")
-                                    
-                                    # Update session with booking ID
-                                    await session_mgr.update_session(call_id, {"booking_id": booking_id})
-                                    
-                                else:
-                                    log.warning(f"[CallHandler] ⚠️ Skipping booking: no valid service or price")
-                                
-                            except Exception as e:
-                                log.error(f"[CallHandler] ❌ Error creating booking: {e}", exc_info=True)
-                                db.session.rollback()
-                                # Continue without booking
-                        else:
-                            log.warning(f"[CallHandler] ⚠️ Skipping booking: missing service info or tenant_id")
-                    
-                    elif existing_booking:
-                        log.info(f"[CallHandler] ⏭️ Booking already exists for call: {existing_booking.booking_ref}")
-                    else:
-                        log.warning(f"[CallHandler] ⚠️ Cannot auto-create booking: missing patient_id or requirements")
-                
-                except Exception as e:
-                    log.error(f"[CallHandler] ❌ Booking auto-creation error: {e}", exc_info=True)
-                    # Continue without booking - don't block call end
-
-                # ============================================================
-                # FIRE-AND-FORGET CLEANUP (Non-blocking background tasks)
-                # ============================================================
-                # Create dict of services for background cleanup
-                services_for_cleanup = {
-                    'stt_service': None,
-                    'tts_service': None,
-                    'media_service': None
-                }
-                
-                try:
-                    from ..stt import get_stt_service
-                    services_for_cleanup['stt_service'] = get_stt_service()
-                except:
-                    pass
-                
-                try:
-                    from ..tts import get_tts_service
-                    services_for_cleanup['tts_service'] = get_tts_service()
-                except:
-                    pass
-                
-                try:
-                    from ..services.media_service import get_media_service
-                    services_for_cleanup['media_service'] = get_media_service()
-                except:
-                    pass
-                
-                # 🔥 FIRE-AND-FORGET: Queue cleanup without waiting
-                # This includes RTP port release via media_service.release_call_resources()
-                _create_background_cleanup_task(call_id, services_for_cleanup)
-                log.info(f"[CallHandler] ⏭️ Proceeding with call end (cleanup running in background)")
-                log.info(f"[CallHandler] 🧹 Background tasks include: RTP port release, STT/TTS session cleanup")
-
-                # Cleanup synchronous tasks (must complete before return)
-                try:
-                    # ============================================================
-                    # CRITICAL: Release RTP port immediately (synchronous)
-                    # ============================================================
-                    try:
-                        from ..services.media_service import get_media_service
-                        media_service = get_media_service()
-                        if media_service:
-                            # Get the allocated RTP port for logging
-                            media_session = await media_service.get_session(call_id)
-                            if media_session:
-                                rtp_port = media_session.local_port
-                                log.info(f"[CallHandler] 🧹 Releasing RTP port {rtp_port} immediately...")
-                                
-                                # Release port synchronously to prevent port exhaustion
-                                await media_service.release_call_resources(call_id)
-                                log.info(f"[CallHandler] ✅ RTP port {rtp_port} released immediately")
-                            else:
-                                log.debug(f"[CallHandler] ℹ️ No media session found for port release")
-                    except Exception as e:
-                        log.warning(f"[CallHandler] ⚠️ Error releasing RTP port: {e}")
-                    
-                    # ============================================================
-                    # INTEGRATION: Redis cleanup after database save
-                    # ============================================================
-                    try:
-                        log.info(f"[CallHandler] 🧹 Cleaning up Redis session...")
-                        await delete_call_session(call_id)
-                        
-                        log.info(f"[CallHandler] ✅ Redis session deleted for {call_id}")
-                    except Exception as e:
-                        log.warning(f"[CallHandler] ⚠️ Error deleting Redis session: {e}")
-                    
-                    # ============================================================
-                    # END INTEGRATION
-                    # ============================================================
-                    
-                    # Cleanup requirements from Redis
-                    if req_service:
-                        await req_service.cleanup_call(call_id)
-                        log.info(f"[CallHandler] ✅ Requirements cleaned up from Redis")
-                    
-                    # 🧹 Clear ARI caller cache
-                    clear_ari_caller_cache(call_id)
-                    
-                    # Cleanup session from Redis
-                    await session_mgr.close_session(call_id)
-                    log.info(f"[CallHandler] ✅ Session cleaned up")
-                    
-                    # Cleanup state machine
-                    from ..services.call_state_machine import cleanup_state_machine
-                    cleanup_state_machine(call_id)
-                    
-                    # Cleanup termination sequence
-                    from ..services.call_termination_sequence import cleanup_termination_sequence
-                    cleanup_termination_sequence(call_id)
-                    
-                    # Cleanup conversation from memory
-                    from ..services.conversation_integration import cleanup_conversation
-                    await cleanup_conversation(call_id)
-                    
-                    log.info(f"[CallHandler] ✅ Call cleanup complete")
-
-                except Exception as e:
-                    log.warning(f"[CallHandler] Error in cleanup: {e}")
-
-                return True
-
-            except Exception as e:
-                log.error(f"[CallHandler] Error processing call end: {e}", exc_info=True)
-                return False
 
     async def get_call_status(self, call_id: str) -> Optional[Dict[str, Any]]:
         """Get current call status"""
