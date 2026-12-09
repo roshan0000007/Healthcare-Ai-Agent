@@ -301,23 +301,106 @@ class CallHandler:
             except Exception as e:
                 log.warning(f"[CallHandler] Error creating media session: {e}")
             
-            # ⚡ ZERO-LATENCY DTMF SELECTION (2-second target)
-            # ⚡ Fire-and-forget DTMF prompt (non-blocking)
-            # ⚡ Customer presses 1/2/3, system locks language and plays greeting
+            # ⚡ ZERO-LATENCY GREETING OPTIMIZATION (2-second target)
+            # ⚡ Fire-and-forget greeting synthesis & streaming (non-blocking)
+            # ⚡ Customer can speak immediately while greeting plays
             try:
                 from ..config import CLIENT_GREETING, GREETING_RTP_WAIT_S
                 from ..tts import get_tts_service
                 
-                log.info(f"[CallHandler] 📞 Call ready, waiting for DTMF language selection")
-                log.info(f"[CallHandler] 🎙️ Customer must press 1 (English), 2 (Hindi), or 3 (Bengali)")
-                log.info(f"[CallHandler] ✅ System READY for DTMF digit within 2 seconds")
+                greeting_text = CLIENT_GREETING
+                log.info(f"[CallHandler] 🎙️ Starting async greeting synthesis (non-blocking)")
+                log.info(f"[CallHandler] 📝 Greeting: {greeting_text[:60]}...")
                 
-                # Note: Full greeting is played AFTER DTMF is received by handle_channel_dtmf_received()
-                # This is handled by DTMF handler which plays language-specific greeting after digit is locked
+                # Create async task for greeting - DON'T AWAIT (fire-and-forget)
+                # This allows system to return to customer input readiness within 2 seconds
+                async def _play_greeting_async():
+                    """
+                    Play greeting in background without blocking call initialization.
+                    Greeting plays while system is ready to receive customer queries.
+                    """
+                    try:
+                        tts_service = get_tts_service()
+                        if not tts_service:
+                            log.warning(f"[CallHandler] ⚠️ TTS service not available for greeting")
+                            return
+                        
+                        # Create TTS session for this call FIRST
+                        tts_service.start_call_response(call_id, language='en', voice='priya')
+                        
+                        # Synthesize greeting (may take 300-500ms)
+                        log.info(f"[CallHandler] 🎵 TTS synthesis started: {len(greeting_text)} chars")
+                        
+                        tts_result = await tts_service.convert_response_to_speech(
+                            call_id=call_id,
+                            text=greeting_text,
+                            language='en',
+                            timeout_seconds=30  # 30-second timeout for TTS API
+                        )
+                        
+                        if tts_result and tts_result.get('success'):
+                            audio_data = tts_result.get('audio_data')
+                            duration_ms = tts_result.get('duration_ms', 0)
+                            
+                            log.info(f"[CallHandler] ✅ Greeting synthesized: {len(audio_data)} bytes, {duration_ms}ms")
+                            
+                            # Stream greeting to caller via RTP (non-blocking send)
+                            if media_service:
+                                media_session = await media_service.get_session(call_id)
+                                if media_session:
+                                    log.info(f"[CallHandler] 📡 Streaming greeting to caller...")
+                                    await media_session.send_audio_response(audio_data)
+                                    log.info(f"[CallHandler] ✅ Greeting sent ({duration_ms}ms audio)")
+                                else:
+                                    log.warning(f"[CallHandler] ⚠️ Media session not found for greeting")
+                            else:
+                                log.warning(f"[CallHandler] ⚠️ Media service not available for greeting")
+                        else:
+                            error_msg = tts_result.get('error', 'Unknown error') if tts_result else 'No result'
+                            log.warning(f"[CallHandler] ⚠️ Greeting synthesis failed: {error_msg}")
+                            
+                    except asyncio.TimeoutError:
+                        log.warning(f"[CallHandler] ⚠️ Greeting synthesis timeout (20 seconds)")
+                    except Exception as e:
+                        log.error(f"[CallHandler] ❌ Error playing greeting: {e}", exc_info=True)
+                
+                # 🔥 CRITICAL: Use asyncio.create_task() for FIRE-AND-FORGET
+                # This returns immediately without waiting for greeting completion
+                # System is READY FOR CUSTOMER INPUT within 2 seconds
+                greeting_task = asyncio.create_task(_play_greeting_async())
+                
+                log.info(f"[CallHandler] ⏱️  Greeting task created (async, non-blocking)")
+                log.info(f"[CallHandler] ✅ System READY for customer input within 2 seconds")
+                
+                # 🔊 ADD GREETING TO CONVERSATION HISTORY
+                # Greeting is part of the complete conversation from start to end
+                try:
+                    greeting_message = {
+                        "sender": "AGENT",
+                        "text": greeting_text,
+                        "timestamp": datetime.utcnow().isoformat(),
+                        "turn": 0  # First turn - greeting
+                    }
+                    
+                    # Add to session conversation
+                    if "conversation" not in session:
+                        session["conversation"] = []
+                    
+                    session["conversation"].insert(0, greeting_message)
+                    
+                    # Update session with greeting in conversation
+                    await session_mgr.update_session(
+                        call_id,
+                        {"conversation": session["conversation"]}
+                    )
+                    
+                    log.info(f"[CallHandler] 🎙️ Greeting added to conversation history (turn 0)")
+                except Exception as e:
+                    log.warning(f"[CallHandler] ⚠️ Error adding greeting to conversation: {e}")
                 
             except Exception as e:
-                log.warning(f"[CallHandler] Error initializing DTMF: {e}")
-                # Continue even if DTMF setup fails - call can proceed
+                log.warning(f"[CallHandler] Error initializing greeting: {e}")
+                # Continue even if greeting fails - call can proceed
             
             return True
 
