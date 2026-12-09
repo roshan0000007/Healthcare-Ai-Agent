@@ -52,6 +52,26 @@ class MediaSession:
     frames_sent: int = 0
     last_activity: datetime = None
     
+    def set_remote_endpoint(self, remote_ip: str, remote_port: int) -> bool:
+        """
+        Set the remote RTP endpoint (Asterisk ExternalMedia channel)
+        
+        Args:
+            remote_ip: Asterisk's RTP receive IP
+            remote_port: Asterisk's RTP receive port
+            
+        Returns:
+            True if endpoint was set successfully
+        """
+        try:
+            self.remote_ip = remote_ip
+            self.remote_port = remote_port
+            logger.info(f"[MediaSession] ✅ Remote RTP endpoint set: {remote_ip}:{remote_port}")
+            return True
+        except Exception as e:
+            logger.error(f"[MediaSession] ❌ Error setting remote endpoint: {e}")
+            return False
+    
     async def send_audio_response(self, audio_data: bytes) -> bool:
         """
         Send TTS audio response to caller via RTP
@@ -88,16 +108,104 @@ class MediaSession:
                 return False
             
             logger.info(f"[MediaSession] ✅ Converted to {len(rtp_frames)} RTP frames for transmission")
-            self.frames_sent += len(rtp_frames)
-            self.last_activity = datetime.utcnow()
             
-            # Note: Actual RTP transmission happens in the media/RTP transport layer
-            # This method queues the frames for transmission
-            return True
+            # Actually transmit RTP frames via UDP
+            if not self.remote_ip or not self.remote_port:
+                logger.error(f"[MediaSession] ❌ No remote RTP endpoint configured for {self.call_id}")
+                logger.error(f"[MediaSession]    remote_ip={self.remote_ip}, remote_port={self.remote_port}")
+                return False
+            
+            transmitted_frames = await self._transmit_rtp_frames(rtp_frames)
+            
+            if transmitted_frames > 0:
+                self.frames_sent += transmitted_frames
+                self.last_activity = datetime.utcnow()
+                logger.info(f"[RTP-TX] ✅ Sent {transmitted_frames} RTP frames to {self.remote_ip}:{self.remote_port}")
+                logger.info(f"[RTP-TX]    Total bytes: {transmitted_frames * 160}")
+                logger.info(f"[RTP-TX]    Duration: {transmitted_frames * 20}ms ({transmitted_frames * 20 / 1000:.2f}s)")
+                return True
+            else:
+                logger.error(f"[RTP-TX] ❌ Failed to transmit {len(rtp_frames)} RTP frames")
+                return False
             
         except Exception as e:
             logger.error(f"[MediaSession] ❌ Error sending audio: {e}", exc_info=True)
             return False
+    
+    async def _transmit_rtp_frames(self, rtp_frames: list) -> int:
+        """
+        Transmit RTP frames via UDP to remote endpoint
+        
+        Args:
+            rtp_frames: List of RTP frame payloads (160 bytes each)
+            
+        Returns:
+            Number of frames successfully transmitted
+        """
+        try:
+            import socket
+            import struct
+            import time
+            
+            # RTP header: 2 bytes version/flags + 1 byte marker/PT + 2 bytes seq + 4 bytes TS + 4 bytes SSRC
+            # Total: 12 bytes
+            
+            # Create UDP socket
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            sock.settimeout(5.0)
+            
+            try:
+                sent = 0
+                seq = 1
+                ts = 0
+                ssrc = int(time.time()) % 0xFFFFFFFF
+                
+                logger.info(f"[RTP-TX] Starting transmission: {len(rtp_frames)} frames → {self.remote_ip}:{self.remote_port}")
+                logger.info(f"[RTP-TX]    SSRC: {ssrc}, Start Sequence: {seq}")
+                
+                for idx, frame_payload in enumerate(rtp_frames):
+                    try:
+                        # Build RTP header (12 bytes)
+                        # Byte 0: V(2)=2, P(1)=0, X(1)=0, CC(4)=0 → 0x80
+                        # Byte 1: M(1)=0, PT(7)=0 (PCMU) → 0x00
+                        # Bytes 2-3: Sequence number (big-endian uint16)
+                        # Bytes 4-7: Timestamp (big-endian uint32) = frame_index * 160 samples
+                        # Bytes 8-11: SSRC (big-endian uint32)
+                        
+                        seq_num = (seq + idx) & 0xFFFF
+                        timestamp = (ts + idx * 160) & 0xFFFFFFFF
+                        
+                        header = struct.pack(
+                            ">BBHII",
+                            0x80,           # V=2, P=0, X=0, CC=0
+                            0x00,           # M=0, PT=0 (PCMU/µ-law)
+                            seq_num,        # Sequence number
+                            timestamp,      # Timestamp (160 samples per 20ms @ 8kHz)
+                            ssrc            # Synchronization source
+                        )
+                        
+                        packet = header + frame_payload
+                        
+                        # Send UDP packet
+                        sock.sendto(packet, (self.remote_ip, self.remote_port))
+                        sent += 1
+                        
+                        # 20ms between frames @ 8kHz
+                        await asyncio.sleep(0.020)
+                        
+                    except Exception as frame_error:
+                        logger.error(f"[RTP-TX] Error sending frame {idx}: {frame_error}")
+                        break
+                
+                logger.info(f"[RTP-TX] ✅ Transmission complete: {sent}/{len(rtp_frames)} frames sent")
+                return sent
+                
+            finally:
+                sock.close()
+                
+        except Exception as e:
+            logger.error(f"[RTP-TX] ❌ Transmission error: {e}", exc_info=True)
+            return 0
 
 
 class RTPPortPool:

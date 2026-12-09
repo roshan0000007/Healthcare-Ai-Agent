@@ -449,7 +449,7 @@ def convert_audio_to_rtp_frames(audio_bytes: bytes, frame_size: int = RTP_FRAME_
         log.info(f"[CODEC-PIPELINE] ✅ WAV→PCM: {len(pcm_bytes)} bytes PCM ({pcm_duration_ms:.1f}ms at 8kHz)")
 
         try:
-            wav_file = io.BytesIO(tts_audio_bytes)
+            wav_file = io.BytesIO(audio_bytes)
             with wave.open(wav_file, 'rb') as wav:
                 actual_sample_rate = wav.getframerate()
 
@@ -584,7 +584,7 @@ def convert_audio_to_rtp_frames(audio_bytes: bytes, frame_size: int = RTP_FRAME_
             diagnostics.end_diagnostic(
                 call_id,
                 "audio_codec_conversion",
-                input_size=len(tts_audio_bytes),
+                input_size=len(audio_bytes),
                 output_size=len(frames) * frame_size
             )
 

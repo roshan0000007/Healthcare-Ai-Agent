@@ -231,6 +231,14 @@ async def handle_stasis_start(event: Dict[str, Any]) -> bool:
         external_channel_id = external_media_response.get("id")
         log.info(f"[CALL-HANDLING] ✅ ExternalMedia channel created: {external_channel_id}")
         log.info(f"[CALL-HANDLING] RTP Endpoint: 180.150.251.61:{allocated_rtp_port}")
+        
+        # Store remote RTP endpoint in MediaSession so we can transmit audio
+        media_session = await media_service.get_session(call_id)
+        if media_session:
+            media_session.set_remote_endpoint("180.150.251.61", allocated_rtp_port)
+            log.info(f"[CALL-HANDLING] ✅ MediaSession remote endpoint configured for RTP transmission")
+        else:
+            log.warning(f"[CALL-HANDLING] ⚠️ Could not find MediaSession to configure RTP endpoint")
 
         # ========== STEP 5: Add ExternalMedia channel to bridge ==========
         log.info(f"[CALL-HANDLING] Connecting ExternalMedia to bridge")
@@ -510,6 +518,7 @@ async def handle_channel_dtmf_received(event: Dict[str, Any]) -> bool:
 
         # 🔧 STEP 2: Save language selection to state (for call records)
         try:
+            from ..redis import set_session as redis_set_session
             language_state = {
                 "call_id": call_id,
                 "language": selected_language,
@@ -517,26 +526,32 @@ async def handle_channel_dtmf_received(event: Dict[str, Any]) -> bool:
                 "language_locked": True,
                 "selected_at": datetime.utcnow().isoformat()
             }
-            await set_session(
+            await redis_set_session(
                 f"language_selection:{call_id}",
                 language_state,
-                ttl=3600  # Keep for 1 hour
+                ttl_seconds=3600  # Keep for 1 hour (use correct parameter name)
             )
             log.info(f"[DTMF] ✅ Language state saved to Redis (locked)")
         except Exception as e:
             log.error(f"[DTMF] Error saving language state: {e}")
             # Don't return False here - we still want to continue
 
-        # 🔧 STEP 3: Update call session language and lock it
+        # 🔧 STEP 3: Update call session language
         try:
-            session_mgr = get_session_manager()
-            if session_mgr:
-                # Lock the language for the entire call
-                lock_success = await session_mgr.lock_language(call_id, selected_language)
-                if lock_success:
-                    log.info(f"[DTMF] ✅ Call session language LOCKED: {selected_language}")
-                else:
-                    log.warning(f"[DTMF] Could not lock language in session, but continuing")
+            from ..redis import update_session as redis_update_session, build_call_session_key
+            # Update the main call session with language lock
+            session_key = build_call_session_key(call_id)
+            await redis_update_session(
+                session_key,
+                {
+                    "language": selected_language,
+                    "language_locked": True,
+                    "dtmf_digit": digit,
+                    "language_locked_at": datetime.utcnow().isoformat()
+                },
+                ttl_seconds=3600
+            )
+            log.info(f"[DTMF] ✅ Call session language LOCKED: {selected_language}")
         except Exception as e:
             log.warning(f"[DTMF] Error updating session language: {e}")
 
