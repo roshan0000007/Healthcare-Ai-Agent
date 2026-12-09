@@ -335,7 +335,7 @@ class CallHandler:
                             call_id=call_id,
                             text=greeting_text,
                             language='en',
-                            timeout_seconds=20  # 20-second timeout for TTS API (greeting can be longer)
+                            timeout_seconds=30  # 30-second timeout for TTS API
                         )
                         
                         if tts_result and tts_result.get('success'):

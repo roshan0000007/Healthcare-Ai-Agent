@@ -63,7 +63,7 @@ class TTSService:
                 'error': str(e)
             }
     
-    async def convert_response_to_speech(self, call_id: str, text: str, language: str = None, voice: str = None, timeout_seconds: int = 20) -> dict:
+    async def convert_response_to_speech(self, call_id: str, text: str, language: str = None, voice: str = None, timeout_seconds: int = 30) -> dict:
         """Convert LLM response to speech with timeout and connection pooling
         
         Args:
@@ -71,7 +71,7 @@ class TTSService:
             text: LLM response text
             language: Optional language code
             voice: Optional voice name
-            timeout_seconds: Max wait time for synthesis (default: 20s)
+            timeout_seconds: Max wait time for synthesis (default: 30s)
         
         Returns:
             Status dictionary with audio

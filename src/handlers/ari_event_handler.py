@@ -173,11 +173,22 @@ async def handle_stasis_start(event: Dict[str, Any]) -> bool:
         allocated_rtp_port = None
         
         if media_service:
-            log.info(f"[CALL-HANDLING] Allocating RTP port for media streaming")
-            media_session = await media_service.get_session(call_id)
+            log.info(f"[CALL-HANDLING] ✅ Creating media session for RTP audio streaming")
+            
+            # Create media session (this initializes UDP socket and RTP receiver)
+            from ..services.media_service import MediaConfig
+            media_config = MediaConfig(
+                call_id=call_id,
+                language="en"  # Default; will be updated when DTMF digit received
+            )
+            
+            media_session = await media_service.create_session(media_config)
+            
             if media_session and media_session.local_port:
                 allocated_rtp_port = media_session.local_port
                 log.info(f"[CALL-HANDLING] ✅ RTP Port allocated: {allocated_rtp_port}")
+                log.info(f"[CALL-HANDLING] ✅ UDP socket initialized and listening")
+                log.info(f"[CALL-HANDLING] ✅ RTP receiver started (ready for caller audio)")
             else:
                 log.warning(f"[CALL-HANDLING] ⚠️ Could not get RTP port from media session")
         
