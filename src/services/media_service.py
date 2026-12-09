@@ -6,6 +6,7 @@ Includes connection pooling for external APIs
 
 import asyncio
 import logging
+import os
 from typing import Optional, Dict, Any, List
 from dataclasses import dataclass
 from datetime import datetime
@@ -401,24 +402,33 @@ class MediaSession:
             
             # Detect format and convert if needed
             if audio_data.startswith(b'RIFF'):
-                # WAV format: convert with wav_to_ulaw_8k
-                logger.info(f"[RTP-TX] 🎵 Detected WAV format, converting to µ-law 8kHz...")
+                # WAV format: convert to target codec (G.722 primary, with fallbacks)
+                target_codec = os.getenv('AUDIO_CODEC', 'g722')
+                logger.info(f"[RTP-TX] 🎵 Detected WAV format, converting to {target_codec}...")
                 try:
-                    from ..audio.converter import wav_to_ulaw_8k
-                    ulaw_data = wav_to_ulaw_8k(audio_data)
-                    logger.info(f"[RTP-TX] ✅ Converted: {len(ulaw_data)} bytes µ-law")
+                    from ..audio.converter import wav_to_codec
+                    codec_audio = wav_to_codec(audio_data, target_codec)
+                    logger.info(f"[RTP-TX] ✅ Converted to {target_codec}: {len(codec_audio)} bytes")
                 except ValueError as e:
-                    logger.error(f"[RTP-TX] ❌ WAV conversion failed: {e}")
-                    return False
+                    logger.error(f"[RTP-TX] ❌ Codec conversion failed: {e}")
+                    logger.error(f"[RTP-TX]    Falling back to ULAW")
+                    try:
+                        from ..audio.converter import wav_to_codec
+                        codec_audio = wav_to_codec(audio_data, 'ulaw')
+                        logger.info(f"[RTP-TX] ✅ Fallback to ULAW: {len(codec_audio)} bytes")
+                    except Exception as fallback_err:
+                        logger.error(f"[RTP-TX] ❌ Fallback failed: {fallback_err}")
+                        return False
             else:
-                # Already encoded µ-law
-                logger.info(f"[RTP-TX] 📦 Using pre-encoded µ-law: {len(audio_data)} bytes")
-                ulaw_data = audio_data
+                # Already encoded audio (assume target codec format)
+                logger.info(f"[RTP-TX] 📦 Using pre-encoded audio: {len(audio_data)} bytes")
+                codec_audio = audio_data
             
-            # Split into 20ms frames
+            # Split into codec-specific 20ms RTP frames
             from ..audio.converter import split_into_rtp_frames
-            rtp_frames = split_into_rtp_frames(ulaw_data)
-            logger.info(f"[RTP-TX] ✅ Split into {len(rtp_frames)} RTP frames")
+            target_codec = os.getenv('AUDIO_CODEC', 'g722')
+            rtp_frames = split_into_rtp_frames(codec_audio, codec=target_codec)
+            logger.info(f"[RTP-TX] ✅ Split into {len(rtp_frames)} RTP frames ({target_codec})")
             
             # Transmit frames
             transmitted_frames = await self._transmit_rtp_frames(rtp_frames)
@@ -440,12 +450,14 @@ class MediaSession:
         """
         Transmit RTP frames via UDP socket to remote endpoint
         
-        PHASE 4 FIX:
+        ASTERISK 20+ OPTIMIZATION:
+        - Codec-aware RTP payload types (G.722=9, ULAW=0, etc.)
         - Maintain RTP stream state (sequence, timestamp, SSRC)
-        - Pace frames at 20ms using monotonic clock
+        - Paces frames at 20ms using monotonic clock
+        - Automatic frame size per codec
         
         Args:
-            rtp_frames: List of 160-byte RTP frame payloads
+            rtp_frames: List of RTP frame payloads
             
         Returns:
             Number of frames successfully transmitted
@@ -453,6 +465,13 @@ class MediaSession:
         try:
             import struct
             import time
+            import os
+            
+            # Get codec configuration
+            target_codec = os.getenv('AUDIO_CODEC', 'g722')
+            from ..audio.converter import get_codec_config
+            codec_config = get_codec_config(target_codec)
+            rtp_payload_type = codec_config['rtp_payload']
             
             sent = 0
             seq = self.rtp_sequence if hasattr(self, 'rtp_sequence') else 1
@@ -464,30 +483,34 @@ class MediaSession:
             self.rtp_timestamp = ts
             self.rtp_ssrc = ssrc
             
-            logger.info(f"[RTP-TX] 🚀 Transmitting {len(rtp_frames)} frames, SSRC={ssrc}")
+            logger.info(f"[RTP-TX] 🚀 Transmitting {len(rtp_frames)} frames ({target_codec}), SSRC={ssrc}")
+            logger.info(f"[RTP-TX]    RTP Payload Type: {rtp_payload_type}")
+            logger.info(f"[RTP-TX]    Frame Size: {codec_config['frame_size']} bytes")
+            logger.info(f"[RTP-TX]    Sample Rate: {codec_config['sample_rate']} Hz")
             
             frame_start_time = time.monotonic()
+            timestamp_increment = codec_config['frame_size']  # Samples per frame
             
             for idx, frame_payload in enumerate(rtp_frames):
                 try:
                     # Calculate timing for this frame
-                    frame_time = frame_start_time + (idx * 0.020)
+                    frame_time = frame_start_time + (idx * 0.020)  # 20ms per frame
                     wait_time = frame_time - time.monotonic()
                     
                     if wait_time > 0:
                         await asyncio.sleep(wait_time)
                     
-                    # Build RTP header
+                    # Build RTP header with correct payload type
                     seq_num = (seq + idx) & 0xFFFF
-                    timestamp = (ts + idx * 160) & 0xFFFFFFFF
+                    timestamp = (ts + idx * timestamp_increment) & 0xFFFFFFFF
                     
                     header = struct.pack(
                         ">BBHII",
-                        0x80,           # V=2, P=0, X=0, CC=0
-                        0x00,           # M=0, PT=0 (PCMU/µ-law)
-                        seq_num,        # Sequence number
-                        timestamp,      # Timestamp
-                        ssrc            # SSRC
+                        0x80,                   # V=2, P=0, X=0, CC=0
+                        rtp_payload_type & 0x7F,  # M=0, PT=payload type (9 for G.722, 0 for ULAW, etc.)
+                        seq_num,                # Sequence number
+                        timestamp,              # Timestamp (increments by frame size)
+                        ssrc                    # SSRC
                     )
                     
                     packet = header + frame_payload
@@ -502,9 +525,9 @@ class MediaSession:
             
             # Update state for next transmission
             self.rtp_sequence = (seq + len(rtp_frames)) & 0xFFFF
-            self.rtp_timestamp = (ts + len(rtp_frames) * 160) & 0xFFFFFFFF
+            self.rtp_timestamp = (ts + len(rtp_frames) * timestamp_increment) & 0xFFFFFFFF
             
-            logger.info(f"[RTP-TX] ✅ Sent {sent}/{len(rtp_frames)} frames")
+            logger.info(f"[RTP-TX] ✅ Sent {sent}/{len(rtp_frames)} frames ({target_codec})")
             return sent
             
         except Exception as e:

@@ -1,4 +1,5 @@
 import os
+import os
 from dotenv import load_dotenv
 from urllib.parse import quote_plus
 from sqlalchemy import URL
@@ -545,21 +546,98 @@ CONSOLE_PORT = int(os.getenv('CONSOLE_PORT', 5001))
 NODE_ENV = os.getenv('NODE_ENV', 'production')
 
 # ============================================================
-# RTP PROTOCOL CONSTANTS
+# RTP PROTOCOL CONSTANTS - ASTERISK 20+ CODEC CONFIGURATION
+# ============================================================
+# 🔧 OPTIMIZED FOR ASTERISK 20+ on CentOS 9
+# Supports modern, high-quality codecs for superior voice quality
 # ============================================================
 import struct
 
-# RTP frame size for ULAW codec (20ms at 8kHz = 160 samples per frame)
-RTP_FRAME_SIZE = 160
+# ============================================================
+# CODEC SELECTION - Asterisk 20+ on CentOS 9
+# ============================================================
+# PRIMARY CODEC: G.722 (16-bit, 16000 Hz, 64 kbps)
+# - WB-SIP standard for high-quality voice
+# - Superior to ULAW (which is limited to 8000 Hz)
+# - Supported natively by Asterisk 20+ on CentOS 9
+# - Frame size: 320 bytes per 20ms (16000 Hz * 2 bytes * 0.02s)
+#
+# FALLBACK CODECS (in priority order):
+# 1. PCMU (G.711 µ-law, 8000 Hz, 160 bytes) - Legacy, universal
+# 2. OPUS (variable bitrate, up to 48000 Hz) - Modern, if compiled in
+# 3. AMR (Adaptive Multi-Rate, 8-16000 Hz) - Mobile optimized
+# ============================================================
+
+# Primary codec: G.722 (Wideband audio)
+PRIMARY_CODEC = "g722"
+PRIMARY_SAMPLE_RATE = 16000           # Hz (wideband)
+PRIMARY_FRAME_SIZE = 320              # 20ms frame at 16kHz = 320 bytes
+PRIMARY_BITRATE = 64000               # 64 kbps
+PRIMARY_RTP_PAYLOAD_TYPE = 9          # RFC 3551 standard
+
+# Fallback codec 1: ULAW (G.711 µ-law) - legacy support
+FALLBACK_CODEC_1 = "ulaw"
+FALLBACK_SAMPLE_RATE_1 = 8000         # Hz (narrowband)
+FALLBACK_FRAME_SIZE_1 = 160           # 20ms frame at 8kHz = 160 bytes
+FALLBACK_BITRATE_1 = 64000            # 64 kbps
+FALLBACK_RTP_PAYLOAD_TYPE_1 = 0       # RFC 3551 standard
+
+# Fallback codec 2: ALAW (G.711 A-law) - European standard
+FALLBACK_CODEC_2 = "alaw"
+FALLBACK_SAMPLE_RATE_2 = 8000         # Hz (narrowband)
+FALLBACK_FRAME_SIZE_2 = 160           # 20ms frame at 8kHz = 160 bytes
+FALLBACK_BITRATE_2 = 64000            # 64 kbps
+FALLBACK_RTP_PAYLOAD_TYPE_2 = 8       # RFC 3551 standard
+
+# Fallback codec 3: Linear PCM (slin16) - High quality, uncompressed
+FALLBACK_CODEC_3 = "slin16"
+FALLBACK_SAMPLE_RATE_3 = 16000        # Hz (wideband)
+FALLBACK_FRAME_SIZE_3 = 640           # 20ms frame at 16kHz = 640 bytes (2 bytes per sample)
+FALLBACK_BITRATE_3 = 256000           # 256 kbps
+FALLBACK_RTP_PAYLOAD_TYPE_3 = 97      # RFC 3551 dynamic payload
+
+# Active codec configuration (can be overridden by environment)
+AUDIO_CODEC = os.getenv('AUDIO_CODEC', PRIMARY_CODEC)  # 'g722', 'ulaw', 'alaw', 'slin16', or 'opus'
+AUDIO_SAMPLE_RATE = int(os.getenv('AUDIO_SAMPLE_RATE', PRIMARY_SAMPLE_RATE))
+AUDIO_FRAME_SIZE = int(os.getenv('AUDIO_FRAME_SIZE', PRIMARY_FRAME_SIZE))
+AUDIO_BITRATE = int(os.getenv('AUDIO_BITRATE', PRIMARY_BITRATE))
 
 # RTP header format (packed binary struct)
 RTP_HDR_FMT = struct.Struct('>BBHii')  # Fixed header format for RTP
 
-# Audio sample rate (8000 Hz for ULAW/PCMU - Asterisk standard)
-RTP_SAMPLE_RATE = 8000
+# 🔊 Codec-aware silence frames
+def get_comfort_noise_frame(codec: str = None) -> bytes:
+    """
+    Get comfort noise frame for specified codec
+    
+    Args:
+        codec: Codec name ('g722', 'ulaw', 'alaw', 'slin16', 'opus')
+               Defaults to AUDIO_CODEC
+    
+    Returns:
+        Silence frame bytes for the codec
+    """
+    if codec is None:
+        codec = AUDIO_CODEC
+    
+    if codec in ('g722', 'slin16'):
+        # Zero bytes for linear codecs
+        frame_size = PRIMARY_FRAME_SIZE if codec == 'g722' else FALLBACK_FRAME_SIZE_3
+        return b'\x00' * frame_size
+    elif codec == 'ulaw':
+        # 0xFF for ULAW (G.711 µ-law silence)
+        return b'\xff' * FALLBACK_FRAME_SIZE_1
+    elif codec == 'alaw':
+        # 0x55 for ALAW (G.711 A-law silence)
+        return b'\x55' * FALLBACK_FRAME_SIZE_2
+    elif codec == 'opus':
+        # OPUS comfort noise (special frame)
+        return b'\xff' * PRIMARY_FRAME_SIZE
+    else:
+        return b'\xff' * 160  # Default to ULAW frame
 
-# ULAW comfort noise frame (all 0xFF for silence in ULAW)
-RTP_COMFORT_NOISE_ULAW = b'\xff' * RTP_FRAME_SIZE
+# Default comfort noise for primary codec (G.722)
+RTP_COMFORT_NOISE = get_comfort_noise_frame(PRIMARY_CODEC)
 
 # ============================================================
 # DEMO MODE
