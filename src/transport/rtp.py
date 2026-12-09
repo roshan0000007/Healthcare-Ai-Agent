@@ -383,22 +383,22 @@ def convert_audio_to_rtp_frames(audio_bytes: bytes, frame_size: int = RTP_FRAME_
         except:
             diagnostics = None
 
-        log.info(f"[CODEC-PIPELINE] 🔄 Converting TTS audio to RTP frames: {len(tts_audio_bytes)} bytes input {'(GREETING)' if is_greeting else ''}")
+        log.info(f"[CODEC-PIPELINE] 🔄 Converting TTS audio to RTP frames: {len(audio_bytes)} bytes input {'(GREETING)' if is_greeting else ''}")
 
-        input_type = "string" if isinstance(tts_audio_bytes, str) else "bytes"
-        log.debug(f"[CODEC-PIPELINE] Input type: {input_type} ({len(tts_audio_bytes)} bytes)")
+        input_type = "string" if isinstance(audio_bytes, str) else "bytes"
+        log.debug(f"[CODEC-PIPELINE] Input type: {input_type} ({len(audio_bytes)} bytes)")
 
-        if isinstance(tts_audio_bytes, str):
+        if isinstance(audio_bytes, str):
             log.debug(f"[CODEC-PIPELINE] Decoding base64-encoded WAV...")
             try:
-                tts_audio_bytes = base64.b64decode(tts_audio_bytes)
-                log.debug(f"[CODEC-PIPELINE] ✅ Base64 decoded: {len(tts_audio_bytes)} bytes WAV")
+                audio_bytes = base64.b64decode(audio_bytes)
+                log.debug(f"[CODEC-PIPELINE] ✅ Base64 decoded: {len(audio_bytes)} bytes WAV")
             except Exception as e:
                 log.error(f"[CODEC-PIPELINE] ❌ Base64 decode failed: {e}")
                 return None
 
         log.debug(f"[CODEC-PIPELINE] Decoding WAV to PCM...")
-        pcm_bytes = wav_bytes_to_pcm(tts_audio_bytes)
+        pcm_bytes = wav_bytes_to_pcm(audio_bytes)
 
         if not pcm_bytes or len(pcm_bytes) == 0:
             log.error(f"[CODEC-PIPELINE] ❌ WAV decode returned empty PCM")

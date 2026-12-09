@@ -301,13 +301,17 @@ async def handle_stasis_start(event: Dict[str, Any]) -> bool:
         log.info(f"[ARI]    ├─ Caller must press DTMF (1, 2, or 3)")
         log.info(f"[ARI]    └─ Once digit received, language is locked and greeting begins")
         
-        from ..services.audio_service import get_audio_service
-        audio_service = get_audio_service()
-        if audio_service:
-            # Start audio session with default language (will be updated by DTMF handler)
-            session = await audio_service.start_call_session(call_id, language="en")
-            if not session:
-                log.warning(f"[ARI] Failed to start audio session, but continuing call")
+        # Note: Audio session management is handled via AudioSession class in voice module
+        # Audio input is gated until DTMF digit received for language selection
+        try:
+            from ..voice.audio_session import create_audio_session
+            audio_session = await create_audio_session(call_id, language="en")
+            if audio_session:
+                log.info(f"[ARI] ✅ Audio session created for {call_id} (language gated until DTMF)")
+            else:
+                log.warning(f"[ARI] ⚠️ Failed to create audio session for {call_id}, but continuing call")
+        except Exception as e:
+            log.warning(f"[ARI] ⚠️ Error creating audio session: {e}, but continuing call")
         
         # ========== STEP 8: Wait for DTMF to set language and unlock audio ==========
         # DTMF handler will:
@@ -389,11 +393,13 @@ async def handle_stasis_end(event: Dict[str, Any]) -> bool:
         # except Exception as e:
         #     log.debug(f"[ARI] Error logging call end: {e}")
 
-        # Stop listening
-        from ..services.audio_service import get_audio_service
-        audio_service = get_audio_service()
-        if audio_service:
-            await audio_service.end_call_session(call_id)
+        # Stop listening and cleanup audio session
+        try:
+            from ..voice.audio_session import delete_audio_session
+            await delete_audio_session(call_id)
+            log.info(f"[ARI] ✅ Audio session cleaned up for {call_id}")
+        except Exception as e:
+            log.debug(f"[ARI] Note: Error cleaning up audio session: {e}")
 
         # Save conversation and cleanup
         call_handler = get_call_handler()
