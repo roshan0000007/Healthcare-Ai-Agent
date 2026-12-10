@@ -146,7 +146,8 @@ async def _wait_for_complete_utterance(call_id: str, stt_manager, min_speech_ms:
             return None
         
         utterance_start = time.time()
-        last_audio_time = None
+        first_audio_time = None
+        last_frame_time = None  # 🔥 TRACK WHEN LAST FRAME ACTUALLY ARRIVED
         poll_count = 0
         last_frame_count = 0
         
@@ -167,26 +168,22 @@ async def _wait_for_complete_utterance(call_id: str, stt_manager, min_speech_ms:
             
             if frame_count > 0:
                 # Audio detected
-                if last_audio_time is None:
+                if first_audio_time is None:
                     logger.info(f"[ConvOrch] ✅ Audio detected! ({frame_count} frames, {duration_ms:.0f}ms)")
-                    last_audio_time = time.time()  # Mark when speech started
-                else:
-                    # Keep resetting the timeout clock as long as we keep getting frames
-                    last_audio_time = time.time()
+                    first_audio_time = time.time()
+                
+                # 🔥 UPDATE: Mark when we see frames, but only if frame_count increased
+                # This tracks "last time we saw NEW frames"
+                if frame_count > last_frame_count:
+                    last_frame_time = time.time()  # New frames arrived!
+                    logger.info(f"[ConvOrch] 📈 Frame update: {last_frame_count} → {frame_count} frames")
                 
                 # Once we have enough speech accumulated (200ms+), start listening for silence
-                if duration_ms >= min_speech_ms:
-                    # We have minimum speech, now wait for 500ms of silence to detect end of utterance
-                    # This handles natural speech pauses
-                    pass  # Continue to next loop iteration to check for silence
-            else:
-                # No new frames in this poll cycle
-                if last_audio_time:
-                    # Calculate time since last frame arrived
-                    silence_duration = (time.time() - last_audio_time) * 1000
+                if duration_ms >= min_speech_ms and last_frame_time:
+                    # We have minimum speech, now check for silence timeout
+                    silence_duration = (time.time() - last_frame_time) * 1000
                     
-                    # If we have minimum speech AND silence_timeout triggered
-                    if duration_ms >= min_speech_ms and silence_duration >= silence_timeout_ms:
+                    if silence_duration >= silence_timeout_ms:
                         # End of utterance detected
                         audio = stt_session.audio_buffer.get_buffer_data()
                         stt_session.audio_buffer.clear()
@@ -197,6 +194,19 @@ async def _wait_for_complete_utterance(call_id: str, stt_manager, min_speech_ms:
                         audio = stt_session.audio_buffer.get_buffer_data()
                         stt_session.audio_buffer.clear()
                         logger.info(f"[ConvOrch] ✅ Long speech detected: {duration_ms:.0f}ms (returning without silence), {len(audio)} bytes")
+                        return audio
+            else:
+                # No frames available right now - but that might be normal
+                # Only process silence if we've seen frames before
+                if last_frame_time and duration_ms > 0:
+                    silence_duration = (time.time() - last_frame_time) * 1000
+                    
+                    # If we have minimum speech AND silence_timeout triggered
+                    if duration_ms >= min_speech_ms and silence_duration >= silence_timeout_ms:
+                        # End of utterance detected
+                        audio = stt_session.audio_buffer.get_buffer_data()
+                        stt_session.audio_buffer.clear()
+                        logger.info(f"[ConvOrch] ✅ Utterance complete: {duration_ms:.0f}ms speech + {silence_duration:.0f}ms silence, {len(audio)} bytes")
                         return audio
         
         # Max duration reached

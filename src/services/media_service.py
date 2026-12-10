@@ -288,6 +288,23 @@ class MediaSession:
             from ..stt import get_stt_manager
             stt_manager = get_stt_manager()
             
+            # 🔥 NEW: Detect and skip silence frames to avoid buffer bloat
+            # Calculate frame energy (RMS of samples)
+            try:
+                import numpy as np
+                frame_array = np.frombuffer(pcm_frame, dtype=np.int16).astype(np.float32)
+                energy = np.sqrt(np.mean(frame_array ** 2)) if len(frame_array) > 0 else 0
+                
+                # Silence threshold: very lenient (energy < 500)
+                # Typical speech: energy > 2000
+                # This prevents 100% silent/near-silent RTP "comfort noise" frames
+                if energy < 500:
+                    logger.debug(f"[RTP-RX] 🔇 Skipping silence frame (energy={energy:.0f}, threshold=500)")
+                    return  # Skip silence frame, don't queue to STT
+                    
+            except Exception as e:
+                logger.debug(f"[RTP-RX] Could not calculate energy: {e}, processing anyway")
+            
             if stt_manager:
                 success = stt_manager.add_audio_frame(self.call_id, pcm_frame)
                 if success:
