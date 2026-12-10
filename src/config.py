@@ -182,7 +182,7 @@ TTS_PROVIDER = os.getenv('TTS_PROVIDER', 'sarvam')
 SARVAM_TTS_MODEL = os.getenv('SARVAM_TTS_MODEL', 'bulbul:v3')
 # Sarvam bulbul:v3 supports 16000 Hz (confirmed from docs)
 # Keep at 16000; single resampler in audio pipeline handles conversion to 8000
-SARVAM_TTS_SAMPLE_RATE = int(os.getenv('SARVAM_TTS_SAMPLE_RATE', 16000))
+SARVAM_TTS_SAMPLE_RATE = int(os.getenv('SARVAM_TTS_SAMPLE_RATE', 8000))
 SARVAM_DEFAULT_VOICE = os.getenv('SARVAM_DEFAULT_VOICE', 'priya')
 
 # ============================================================
