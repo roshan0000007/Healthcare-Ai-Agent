@@ -203,12 +203,15 @@ class TTSProcessor:
                 
                 processing_time = (time.time() - start_time) * 1000
                 
-                # 🔥 DEBUG: Log actual Sarvam response format
-                logger.debug(f"[TTSProcessor] Sarvam raw response: {len(audio_data)} bytes")
-                logger.debug(f"[TTSProcessor]    First 50 bytes (hex): {audio_data[:50].hex()}")
-                logger.debug(f"[TTSProcessor]    First 50 bytes (ascii): {repr(audio_data[:50])}")
-                logger.debug(f"[TTSProcessor]    Starts with RIFF: {audio_data.startswith(b'RIFF')}")
-                logger.debug(f"[TTSProcessor]    Response content-type: {response.content_type}")
+                # 🔥 CRITICAL DEBUG: Log actual Sarvam response format
+                logger.info(f"[TTSProcessor] 🔍 Sarvam raw response: {len(audio_data)} bytes")
+                logger.info(f"[TTSProcessor]    First 100 bytes (hex): {audio_data[:100].hex()}")
+                logger.info(f"[TTSProcessor]    First 100 bytes (repr): {repr(audio_data[:100])}")
+                logger.info(f"[TTSProcessor]    Starts with RIFF: {audio_data.startswith(b'RIFF')}")
+                logger.info(f"[TTSProcessor]    Starts with {{: {audio_data.startswith(b'{')}")
+                logger.info(f"[TTSProcessor]    Response status: {response.status}")
+                logger.info(f"[TTSProcessor]    Response content-type: {response.content_type}")
+                logger.info(f"[TTSProcessor]    Response headers: {dict(response.headers)}")
                 
                 # 🔥 CRITICAL FIX: Calculate duration based on ACTUAL audio format
                 # Sarvam returns WAV format (with RIFF header), not raw PCM

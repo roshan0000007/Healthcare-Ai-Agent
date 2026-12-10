@@ -68,10 +68,22 @@ async def init_dtmf_prompts():
                 )
                 
                 if result.get('success') and result.get('audio_data'):
-                    _dtmf_prompts_cache['language_selection'] = result['audio_data']
-                    logger.info(f"[DTMFPrompts] ✅ Language selection prompt generated: {len(result['audio_data'])} bytes")
+                    audio_bytes = result['audio_data']
+                    logger.info(f"[DTMFPrompts] ✅ Language selection prompt generated: {len(audio_bytes)} bytes")
+                    logger.info(f"[DTMFPrompts]    First 50 bytes (hex): {audio_bytes[:50].hex()}")
+                    logger.info(f"[DTMFPrompts]    Starts with RIFF: {audio_bytes.startswith(b'RIFF')}")
+                    logger.info(f"[DTMFPrompts]    Divisible by 160: {len(audio_bytes) % 160 == 0}")
+                    if audio_bytes.startswith(b'RIFF'):
+                        logger.info(f"[DTMFPrompts]    Format: WAV (needs conversion)")
+                    elif len(audio_bytes) % 160 == 0:
+                        logger.info(f"[DTMFPrompts]    Format: Pre-encoded µ-law ({len(audio_bytes)//160} frames)")
+                    else:
+                        logger.info(f"[DTMFPrompts]    Format: Unknown/raw PCM")
+                    
+                    _dtmf_prompts_cache['language_selection'] = audio_bytes
                 else:
                     logger.warning("[DTMFPrompts] ⚠️ Failed to generate language selection prompt - using fallback")
+                    logger.warning(f"[DTMFPrompts]    Result: {result}")
                     _dtmf_prompts_cache['language_selection'] = await _generate_tone_prompt("lang_select")
                     
             except Exception as e:
