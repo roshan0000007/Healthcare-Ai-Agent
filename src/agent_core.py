@@ -24,12 +24,57 @@ class TenantResolver:
     
     @staticmethod
     def resolve_by_did(did: str) -> Optional[Tenant]:
-        """Resolve tenant by DID"""
-        tenant = Tenant.query.filter_by(did=did).first()
-        if not tenant:
-            logger.warning(f"No tenant found for DID: {did}")
+        """
+        Resolve tenant by DID - matches by LAST 10 DIGITS
+        
+        🔥 ROBUST MATCHING:
+        - Handles prefixes: "91-7971100726" → "7971100726" 
+        - Handles leading zeros: "07971100726" → "7971100726"
+        - Handles country codes: "919876543210" → depends on length
+        - Always extracts last 10 digits for comparison
+        
+        Args:
+            did: DID string (may have prefixes, leading zeros, country codes)
+        
+        Returns:
+            Tenant if found by last 10 digits, None otherwise
+        """
+        if not did:
+            logger.warning(f"resolve_by_did: Empty DID provided")
             return None
-        return tenant
+        
+        # 🔥 EXTRACT LAST 10 DIGITS (robust matching)
+        # Remove any non-digit characters first
+        did_digits = ''.join(filter(str.isdigit, did))
+        
+        if len(did_digits) < 10:
+            logger.warning(f"resolve_by_did: DID '{did}' has less than 10 digits after cleaning (got {len(did_digits)})")
+            return None
+        
+        # Get last 10 digits
+        did_last_10 = did_digits[-10:]
+        logger.info(f"resolve_by_did: Extracted last 10 digits: '{did}' → '{did_last_10}'")
+        
+        # 🔥 SEARCH ALL TENANTS AND MATCH BY LAST 10 DIGITS
+        # This handles: leading zeros, prefixes, country codes, etc.
+        all_tenants = Tenant.query.all()
+        
+        for tenant in all_tenants:
+            # Extract last 10 digits from stored DID
+            tenant_did_digits = ''.join(filter(str.isdigit, tenant.did))
+            
+            if len(tenant_did_digits) >= 10:
+                tenant_did_last_10 = tenant_did_digits[-10:]
+                
+                # Compare last 10 digits
+                if did_last_10 == tenant_did_last_10:
+                    logger.info(f"resolve_by_did: ✓ MATCH found for DID '{did}':")
+                    logger.info(f"  Extracted last 10: '{did_last_10}'")
+                    logger.info(f"  Tenant: {tenant.name} (id={tenant.id}, stored_did={tenant.did})")
+                    return tenant
+        
+        logger.warning(f"resolve_by_did: No tenant found matching last 10 digits '{did_last_10}' (from input: '{did}')")
+        return None
     
     @staticmethod
     def resolve_by_name(name: str) -> Optional[Tenant]:

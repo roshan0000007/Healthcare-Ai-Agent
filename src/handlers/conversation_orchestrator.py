@@ -16,15 +16,13 @@ logger = logging.getLogger(__name__)
 
 async def start_conversation_orchestrator(call_id: str, language: str = "en") -> None:
     """
-    🔥 START THE LISTENING LOOP - Main orchestrator for a call
+    🔥 MAIN CONVERSATION LOOP - Proper end-to-end flow
     
-    This runs as a background task from on_call_start() and coordinates:
-    1. Wait for audio frames to be buffered
-    2. Transcribe buffered audio
-    3. Send to LLM for response
-    4. Convert response to speech
-    5. Send audio to caller
-    6. Resume listening for next response
+    Fixed to:
+    1. Wait for COMPLETE utterances (VAD + silence detection)
+    2. Only call STT ONCE per utterance (not every 100ms)
+    3. Process through LLM → TTS → RTP playback
+    4. Repeat listening cycle
     
     Args:
         call_id: Unique call identifier
@@ -32,230 +30,207 @@ async def start_conversation_orchestrator(call_id: str, language: str = "en") ->
     """
     try:
         logger.info(f"[ConvOrch] 🎙️ Starting conversation orchestrator for {call_id}")
-        logger.info(f"[ConvOrch]    Language: {language}")
-        logger.info(f"[ConvOrch]    Status: LISTENING (waiting for caller audio)")
         
-        # Import here to avoid circular imports
         from ..stt import get_stt_manager
         from ..tts import get_tts_manager
         from ..voice.receptionist_flow import ReceptionistFlow
         from ..voice.audio_session import get_audio_session
         
-        # Get managers
         stt_manager = get_stt_manager()
         tts_manager = get_tts_manager()
         
-        if not stt_manager:
-            logger.error("[ConvOrch] ❌ STT manager not available")
+        if not stt_manager or not tts_manager:
+            logger.error("[ConvOrch] ❌ Required managers not available")
             return
         
-        if not tts_manager:
-            logger.error("[ConvOrch] ❌ TTS manager not available")
-            return
-        
-        # 🔥 CREATE TTS SESSION FOR THIS CALL (CRITICAL FIX)
-        # This was missing - orchestrator tried to use TTS without creating session first
-        tts_session = tts_manager.create_session(call_id, language=language)
-        logger.info(f"[ConvOrch] ✅ TTS session created for {call_id}")
-        
-        # Create receptionist flow for this call
+        # Create sessions
+        tts_manager.create_session(call_id, language=language)
         receptionist = ReceptionistFlow(call_id, language)
-        logger.info(f"[ConvOrch] ✅ ReceptionistFlow created for {call_id}")
         
-        # Start conversation with opening greeting + prompt
+        # Play greeting
         greeting = await receptionist.start_conversation()
-        logger.info(f"[ConvOrch] 📢 Opening greeting sent: '{greeting[:50]}...'")
+        logger.info(f"[ConvOrch] 📢 Greeting completed")
         
-        # ========== MAIN LISTENING LOOP ==========
-        # This loop runs continuously during the call
-        loop_iteration = 0
-        consecutive_empty_buffers = 0
-        max_empty_iterations = 100  # 10 seconds at 100ms per iteration
+        # 🔥 CRITICAL FIX: Ensure audio input is unblocked after greeting
+        # (ReceptionistFlow._synthesize_and_send should do this, but verify)
+        await asyncio.sleep(0.5)  # Small delay to ensure greeting TTS completed
+        audio_session = await get_audio_session(call_id)
+        if audio_session and audio_session.audio_input_gated:
+            logger.warning(f"[ConvOrch] ⚠️ Audio input still GATED after greeting! Forcing unblock...")
+            audio_session.unlock_audio_input()
+            logger.info(f"[ConvOrch] ✅ Audio input now UNBLOCKED")
+        elif audio_session:
+            logger.info(f"[ConvOrch] ✅ Audio input confirmed UNBLOCKED after greeting")
+        else:
+            logger.warning(f"[ConvOrch] ⚠️ No audio session found for {call_id}")
         
-        last_audio_time = None  # Track when we last got audio
-        silence_timeout_seconds = 2.5  # Respond after 2.5 seconds of silence
-        accumulated_text = ""  # Accumulate transcriptions within a silence window
+        # ========== MAIN CONVERSATION LOOP ==========
+        turn_number = 0
+        MIN_SPEECH_MS = 300           # Minimum 300ms of speech
+        SILENCE_TIMEOUT_MS = 800      # 800ms silence = end utterance
+        MAX_UTTERANCE_MS = 30000      # 30 second max
         
         while True:
-            loop_iteration += 1
+            turn_number += 1
+            logger.info(f"[ConvOrch] ============ TURN {turn_number} ============")
+            logger.info(f"[ConvOrch] 🎤 LISTENING for caller speech...")
+            
             try:
-                # ========== PHASE 1: CHECK FOR BUFFERED AUDIO ==========
-                # Wait a bit for frames to arrive and accumulate
-                await asyncio.sleep(0.1)  # 100ms check interval
+                # ========== STEP 1: WAIT FOR COMPLETE UTTERANCE ==========
+                utterance_audio = await _wait_for_complete_utterance(
+                    call_id, stt_manager, 
+                    min_speech_ms=MIN_SPEECH_MS,
+                    silence_timeout_ms=SILENCE_TIMEOUT_MS,
+                    max_utterance_ms=MAX_UTTERANCE_MS
+                )
                 
-                # Get the STT session for this call
-                stt_session = stt_manager.get_session(call_id)
-                if not stt_session:
-                    logger.warning(f"[ConvOrch] ⚠️  STT session not found for {call_id}")
+                if utterance_audio is None:
+                    logger.info(f"[ConvOrch] Call ended or timeout during listening")
                     break
                 
-                # Check if audio buffer has frames
-                if not stt_session.audio_buffer:
-                    logger.debug(f"[ConvOrch] ⚠️  No audio buffer for {call_id}")
-                    continue
+                logger.info(f"[ConvOrch] ✅ Utterance captured: {len(utterance_audio)} bytes")
                 
-                buffer_frames = stt_session.audio_buffer.get_frame_count()
+                # ========== STEP 2: TRANSCRIBE (ONCE) ==========
+                logger.info(f"[ConvOrch] 📝 Transcribing utterance...")
+                stt_result = await _transcribe_utterance(stt_manager, call_id, utterance_audio)
                 
-                if buffer_frames == 0:
-                    # No audio this iteration
-                    consecutive_empty_buffers += 1
-                    
-                    # 🔥 SILENCE TIMEOUT: Respond after 2.5 seconds of no audio
-                    if last_audio_time is not None:
-                        time_since_audio = (time.time() - last_audio_time)
-                        
-                        if time_since_audio >= silence_timeout_seconds and accumulated_text.strip():
-                            logger.info(f"[ConvOrch] 🔇 Silence detected for {time_since_audio:.1f}s - responding to accumulated query")
-                            logger.info(f"[ConvOrch]    Accumulated text: '{accumulated_text}'")
-                            
-                            # Jump to LLM processing phase with accumulated text
-                            transcribed_text = accumulated_text.strip()
-                            confidence = 0.85  # Reasonable confidence for accumulated speech
-                            last_audio_time = None
-                            accumulated_text = ""
-                            consecutive_empty_buffers = 0
-                            
-                            # Jump to phase 4 (skip normal transcription, use accumulated)
-                            goto_llm_phase = True
-                        else:
-                            goto_llm_phase = False
-                    else:
-                        goto_llm_phase = False
-                    
-                    if not goto_llm_phase:
-                        if consecutive_empty_buffers % 10 == 0:  # Log every 1 second
-                            logger.debug(f"[ConvOrch] ⏳ Waiting for caller audio ({consecutive_empty_buffers * 0.1:.1f}s)")
-                        continue
-                
-                else:
-                    # Audio detected!
-                    goto_llm_phase = False
-                    consecutive_empty_buffers = 0
-                    last_audio_time = time.time()  # Track when we last heard audio
-                    
-                    # buffer_size is a property, not a method
-                    buffer_size_bytes = getattr(stt_session.audio_buffer, 'buffer_size', buffer_frames * 160)
-                    if callable(buffer_size_bytes):
-                        buffer_size_bytes = buffer_frames * 160
-                    
-                    logger.info(f"[ConvOrch] 🎤 Audio detected: {buffer_frames} frames (~{buffer_size_bytes} bytes)")
-                
-                # ========== PHASE 2: TRANSCRIBE BUFFERED AUDIO ==========
-                if not goto_llm_phase:
-                    # Trigger transcription with timeout
-                    logger.info(f"[ConvOrch] 📝 Starting transcription...")
-                    
-                    try:
-                        transcription_result = await asyncio.wait_for(
-                            stt_manager.process_audio(call_id),
-                            timeout=10.0  # 10-second timeout for transcription
-                        )
-                    except asyncio.TimeoutError:
-                        logger.warning(f"[ConvOrch] ⏱️  Transcription timeout")
-                        transcription_result = None
-                    
-                    # 🔥 CRITICAL: Clear the audio buffer after processing to prevent re-processing
-                    if stt_session.audio_buffer:
-                        stt_session.audio_buffer.clear()
-                        logger.debug(f"[ConvOrch] 🧹 Audio buffer cleared after transcription")
-                    
-                    if not transcription_result:
-                        logger.warning(f"[ConvOrch] ⚠️  Transcription failed or empty")
-                        continue
-                    
-                    # ========== PHASE 3: EXTRACT TRANSCRIBED TEXT ==========
-                    transcribed_text = transcription_result.text
-                    confidence = transcription_result.confidence
-                    
-                    if not transcribed_text or not transcribed_text.strip():
-                        logger.debug(f"[ConvOrch] ⚠️  Empty transcription text")
-                        accumulated_text += " " + transcribed_text  # Still accumulate
-                        continue
-                    
-                    # Accumulate text in case more arrives before silence timeout
-                    accumulated_text += " " + transcribed_text if accumulated_text else transcribed_text
-                    logger.info(f"[ConvOrch] ✅ Transcription: '{transcribed_text}'")
-                    logger.info(f"[ConvOrch]    Confidence: {confidence}")
-                    logger.info(f"[ConvOrch]    Language: {language}")
-                    logger.info(f"[ConvOrch]    Accumulated so far: '{accumulated_text.strip()}'")
-                    logger.info(f"[ConvOrch]    Turn count: {receptionist.context.turn_count + 1}")
-                    continue  # Wait for more audio or silence timeout
-                
-                # ========== PHASE 4: PAUSE LISTENING & GENERATE LLM RESPONSE ==========
-                # Only proceed if we have meaningful text
-                if not transcribed_text or not transcribed_text.strip():
-                    logger.warning(f"[ConvOrch] ⚠️  Skipping LLM - no valid transcribed text")
-                    accumulated_text = ""
-                    last_audio_time = None
-                    continue
-                
-                # 🔇 CRITICAL: GATE AUDIO INPUT BEFORE LLM PROCESSING
-                # This prevents caller voice from being captured while AI is generating response
-                logger.info(f"[ConvOrch] 🔇 GATING AUDIO INPUT (pausing listening)...")
-                
-                audio_session = await get_audio_session(call_id)
-                if audio_session:
-                    if not audio_session.audio_input_gated:
-                        audio_session.gate_audio_input()
-                        logger.info(f"[ConvOrch]    ✅ Audio input GATED - no caller voice will be accepted during LLM processing")
-                    else:
-                        logger.debug(f"[ConvOrch]    Audio input already gated")
-                else:
-                    logger.warning(f"[ConvOrch]    ⚠️ Audio session not found for gating")
-                
-                # Reset accumulated text after using it
-                accumulated_text = ""
-                last_audio_time = None
-                consecutive_empty_buffers = 0
-                
-                # Send to receptionist flow for response generation
-                logger.info(f"[ConvOrch] 🤖 Sending to LLM for response generation...")
-                logger.info(f"[ConvOrch]    Turn: {receptionist.context.turn_count + 1}")
-                logger.info(f"[ConvOrch]    Customer input: '{transcribed_text.strip()}'")
-                
-                try:
-                    ai_response = await asyncio.wait_for(
-                        receptionist.process_customer_response(transcribed_text),
-                        timeout=15.0  # 15-second timeout for LLM
+                if not stt_result or not stt_result.strip():
+                    logger.warning(f"[ConvOrch] ⚠️  Empty transcription, asking to repeat")
+                    await receptionist._synthesize_and_send(
+                        "I didn't hear anything. Could you please speak again?",
+                        purpose="repeat_prompt"
                     )
-                except asyncio.TimeoutError:
-                    logger.warning(f"[ConvOrch] ⏱️  LLM response timeout")
-                    ai_response = "I'm having trouble processing that. Can you repeat?"
+                    continue
+                
+                logger.info(f"[ConvOrch] ✅ Transcribed: '{stt_result[:100]}'")
+                
+                # ========== STEP 3: GENERATE LLM RESPONSE ==========
+                logger.info(f"[ConvOrch] 🤖 Processing through LLM...")
+                ai_response = await receptionist.process_customer_response(stt_result)
                 
                 if not ai_response:
-                    ai_response = "I didn't quite understand. Can you please repeat?"
+                    ai_response = "I'm having trouble. Can you try again?"
                 
-                logger.info(f"[ConvOrch] ✅ LLM Response: '{ai_response[:60]}...'")
-                logger.info(f"[ConvOrch]    Audio input still GATED (listening paused)")
-                logger.info(f"[ConvOrch]    Sending to caller...")
+                logger.info(f"[ConvOrch] ✅ LLM Response: '{ai_response[:100]}'")
                 
-                # ========== PHASE 5: SEND RESPONSE TO CALLER ==========
-                # _synthesize_and_send() in receptionist_flow handles:
-                # - TTS synthesis (or uses pre-cached)
-                # - Audio transmission
-                # - Listening pause management (additional gating if needed)
-                # - Listening resume after TTS complete
-                
+                # ========== STEP 4: SYNTHESIZE & PLAY ==========
+                logger.info(f"[ConvOrch] 🎵 Playing response...")
                 await receptionist._synthesize_and_send(ai_response, purpose="response")
-                logger.info(f"[ConvOrch] 🎵 TTS synthesis and playback completed")
-                logger.info(f"[ConvOrch]    Audio input will be UNGATED after TTS completes")
+                logger.info(f"[ConvOrch] ✅ Playback complete")
                 
-                # ========== PHASE 6: BACK TO LISTENING ==========
-                logger.info(f"[ConvOrch] 🎤 Ready for next caller response")
-                logger.info(f"[ConvOrch]    Turn count: {receptionist.context.turn_count + 1}")
-                logger.info(f"[ConvOrch]    Session ID: {call_id} (persistent across all turns)")
-                
-                # Loop will resume listening in next iteration
+                # Loop continues to next turn
                 
             except Exception as e:
-                logger.error(f"[ConvOrch] ❌ Error in conversation loop iteration {loop_iteration}: {e}", exc_info=True)
-                await asyncio.sleep(0.5)  # Brief pause before retry
+                logger.error(f"[ConvOrch] Error in turn {turn_number}: {e}", exc_info=True)
+                await asyncio.sleep(0.5)
                 continue
         
-        logger.warning(f"[ConvOrch] ⏹️  Conversation orchestrator stopped for {call_id}")
+        logger.info(f"[ConvOrch] Call ended")
         
     except Exception as e:
-        logger.error(f"[ConvOrch] ❌ Fatal error in orchestrator: {e}", exc_info=True)
+        logger.error(f"[ConvOrch] Fatal error: {e}", exc_info=True)
+
+
+async def _wait_for_complete_utterance(call_id: str, stt_manager, min_speech_ms: int = 300, 
+                                      silence_timeout_ms: int = 800, max_utterance_ms: int = 30000) -> bytes:
+    """Wait for complete caller utterance using VAD + silence detection"""
+    try:
+        stt_session = stt_manager.get_session(call_id)
+        if not stt_session:
+            logger.error(f"[ConvOrch] ❌ No STT session for {call_id}")
+            return None
+        
+        if not stt_session.audio_buffer:
+            logger.error(f"[ConvOrch] ❌ No audio buffer for {call_id}")
+            return None
+        
+        utterance_start = time.time()
+        last_audio_time = None
+        poll_count = 0
+        
+        logger.info(f"[ConvOrch] 🎤 Waiting for utterance (min={min_speech_ms}ms, silence={silence_timeout_ms}ms, max={max_utterance_ms}ms)")
+        
+        while (time.time() - utterance_start) * 1000 < max_utterance_ms:
+            await asyncio.sleep(0.05)  # Check every 50ms
+            poll_count += 1
+            
+            frame_count = stt_session.audio_buffer.get_frame_count()
+            duration_ms = stt_session.audio_buffer.get_total_duration_ms(sample_rate=8000)
+            
+            # Debug log every 10 polls (every 500ms)
+            if poll_count % 10 == 0:
+                logger.debug(f"[ConvOrch] Poll {poll_count}: frames={frame_count}, duration={duration_ms:.0f}ms, last_audio={last_audio_time is not None}")
+            
+            if frame_count > 0:
+                # Audio detected
+                if last_audio_time is None:
+                    logger.info(f"[ConvOrch] ✅ Audio detected! ({frame_count} frames, {duration_ms:.0f}ms)")
+                
+                last_audio_time = time.time()
+                
+                # Once we have enough speech, check for silence timeout
+                if duration_ms >= min_speech_ms:
+                    silence_duration = (time.time() - last_audio_time) * 1000 if last_audio_time else 0
+                    
+                    if silence_duration >= silence_timeout_ms:
+                        # End of utterance detected
+                        audio = stt_session.audio_buffer.get_buffer_data()
+                        stt_session.audio_buffer.clear()
+                        logger.info(f"[ConvOrch] ✅ Utterance complete: {duration_ms:.0f}ms speech, {silence_duration:.0f}ms silence, {len(audio)} bytes")
+                        return audio
+            else:
+                # No audio yet
+                if last_audio_time:
+                    silence_duration = (time.time() - last_audio_time) * 1000
+                    if silence_duration >= silence_timeout_ms:
+                        # Return what we have
+                        audio = stt_session.audio_buffer.get_buffer_data()
+                        stt_session.audio_buffer.clear()
+                        logger.info(f"[ConvOrch] ✅ Silence detected, returning buffered audio ({len(audio)} bytes)")
+                        return audio
+        
+        # Max duration reached
+        logger.warning(f"[ConvOrch] ⚠️  Max utterance duration reached")
+        audio = stt_session.audio_buffer.get_buffer_data()
+        stt_session.audio_buffer.clear()
+        if audio:
+            logger.info(f"[ConvOrch] Returning partial utterance ({len(audio)} bytes)")
+            return audio
+        else:
+            logger.warning(f"[ConvOrch] ⚠️  No audio received during entire listening window")
+            return None
+    
+    except Exception as e:
+        logger.error(f"[ConvOrch] Error waiting for utterance: {e}", exc_info=True)
+        return None
+
+
+async def _transcribe_utterance(stt_manager, call_id: str, audio_data: bytes) -> str:
+    """Transcribe complete utterance - called ONCE per utterance"""
+    try:
+        from ..stt.audio_buffer import AudioBuffer
+        
+        # Create buffer with complete audio
+        buffer = AudioBuffer(sample_rate=8000)
+        buffer.add_frame(audio_data)
+        
+        # Process with timeout
+        result = await asyncio.wait_for(
+            stt_manager._processor.process_buffer(buffer),
+            timeout=10.0
+        )
+        
+        if result and result.text and result.confidence > 0.1:
+            return result.text
+        
+        return None
+    
+    except asyncio.TimeoutError:
+        logger.warning("[ConvOrch] STT timeout")
+        return None
+    except Exception as e:
+        logger.error(f"[ConvOrch] Transcription error: {e}")
+        return None
 
 
 async def stop_conversation_orchestrator(call_id: str) -> None:

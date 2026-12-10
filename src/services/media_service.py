@@ -278,7 +278,7 @@ class MediaSession:
             audio_session = await get_audio_session(self.call_id)
             if audio_session:
                 if audio_session.audio_input_gated:
-                    logger.debug(f"[RTP-RX] ⏳ Frame gated for {self.call_id} (waiting for language selection via DTMF)")
+                    logger.debug(f"[RTP-RX] ⏳ Frame gated for {self.call_id} (audio_input_gated=True, waiting for greeting to complete)")
                     return  # Drop frame, don't queue to STT
             else:
                 logger.debug(f"[RTP-RX] ⚠️  No audio session for {self.call_id}, frame dropped")

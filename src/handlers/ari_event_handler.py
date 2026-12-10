@@ -136,24 +136,14 @@ async def handle_stasis_start(event: Dict[str, Any]) -> bool:
         
         # 🔥 WRAP DB OPERATIONS IN APP CONTEXT
         with app.app_context():
-            # 🔥 DEBUG: Log extracted DNID
-            log.info(f"[CALL] Extracted DNID: '{dnid}' (type: {type(dnid).__name__}, len: {len(dnid) if dnid else 0})")
-            
+            # Resolve DNID to tenant (by last 10 digits for robust matching)
+            log.info(f"[CALL] Resolving DNID: {dnid}")
             tenant = TenantResolver.resolve_by_did(dnid)
+            
             if not tenant:
-                # 🔥 TRY WITH LEADING ZERO IF NOT FOUND
-                if dnid and not dnid.startswith('0'):
-                    dnid_with_zero = '0' + dnid
-                    log.info(f"[CALL] Retrying with leading zero: '{dnid_with_zero}'")
-                    tenant = TenantResolver.resolve_by_did(dnid_with_zero)
-                    if tenant:
-                        dnid = dnid_with_zero  # Update DNID for rest of flow
-                        log.info(f"[CALL] ✓ Found with leading zero: tenant_id {tenant.id}")
-                
-                if not tenant:
-                    reason = f"Tenant not found for DNID: {dnid} (and tried with leading zero if applicable)"
-                    log.error(f"[CALL] tenant_id resolution FAILED {call_id}: {reason}")
-                    return False
+                reason = f"Tenant not found for DNID: {dnid}"
+                log.error(f"[CALL] tenant_id resolution FAILED {call_id}: {reason}")
+                return False
             
             tenant_id = tenant.id
             log.info(f"[CALL] ✓ tenant_id resolved {call_id}: DNID '{dnid}' → tenant_id {tenant_id} ({tenant.name})")
