@@ -226,25 +226,47 @@ class TTSProcessor:
                     logger.error(f"[TTSProcessor] Sarvam error: {response.status} - {error_text}")
                     return None
                 
-                # Get audio data
-                audio_data = await response.read()
-                
+                # Get raw response
+                raw_response = await response.read()
                 processing_time = (time.time() - start_time) * 1000
                 
-                # 🔥 CRITICAL DEBUG: Log actual Sarvam response format
-                logger.info(f"[TTSProcessor] 🔍 Sarvam raw response: {len(audio_data)} bytes")
-                logger.info(f"[TTSProcessor]    First 100 bytes (hex): {audio_data[:100].hex()}")
-                logger.info(f"[TTSProcessor]    First 100 bytes (repr): {repr(audio_data[:100])}")
-                logger.info(f"[TTSProcessor]    Starts with RIFF: {audio_data.startswith(b'RIFF')}")
-                logger.info(f"[TTSProcessor]    Starts with {{: {audio_data.startswith(b'{')}")
-                logger.info(f"[TTSProcessor]    Response status: {response.status}")
+                # 🔥 CRITICAL: Sarvam API returns JSON-wrapped base64-encoded audio!
+                # Response format: {"request_id": "...", "audios": ["BASE64_ENCODED_WAV"]}
+                logger.info(f"[TTSProcessor] 🔍 Sarvam raw response: {len(raw_response)} bytes")
+                logger.info(f"[TTSProcessor]    Starts with RIFF: {raw_response.startswith(b'RIFF')}")
+                logger.info(f"[TTSProcessor]    Starts with {{: {raw_response.startswith(b'{')}")
                 logger.info(f"[TTSProcessor]    Response content-type: {response.content_type}")
-                logger.info(f"[TTSProcessor]    Response headers: {dict(response.headers)}")
                 
-                # 🔥 CRITICAL FIX: Calculate duration based on ACTUAL audio format
-                # Sarvam returns WAV format (with RIFF header), not raw PCM
-                # The header takes ~44-100 bytes, so we must parse the WAV to get true duration
+                # Parse JSON response
+                if raw_response.startswith(b'{'):
+                    logger.info(f"[TTSProcessor] 🔄 Parsing JSON-wrapped response...")
+                    import json
+                    import base64
+                    try:
+                        response_json = json.loads(raw_response)
+                        
+                        # Extract base64-encoded audio from JSON
+                        if 'audios' in response_json and len(response_json['audios']) > 0:
+                            audio_b64 = response_json['audios'][0]
+                            logger.debug(f"[TTSProcessor]    Base64 audio length: {len(audio_b64)} chars")
+                            
+                            # Decode base64 to get WAV bytes
+                            audio_data = base64.b64decode(audio_b64)
+                            logger.info(f"[TTSProcessor] ✅ Decoded base64 audio: {len(audio_data)} bytes WAV")
+                            logger.info(f"[TTSProcessor]    Starts with RIFF: {audio_data.startswith(b'RIFF')}")
+                        else:
+                            logger.error(f"[TTSProcessor] ❌ No audios in Sarvam response: {response_json.keys()}")
+                            return None
+                    except Exception as e:
+                        logger.error(f"[TTSProcessor] ❌ Failed to parse Sarvam JSON response: {e}")
+                        logger.error(f"[TTSProcessor]    Response (first 500 bytes): {raw_response[:500]}")
+                        return None
+                else:
+                    # Raw WAV bytes (unlikely but handle it)
+                    logger.info(f"[TTSProcessor] ✅ Raw WAV response detected")
+                    audio_data = raw_response
                 
+                # 🔥 Parse duration from WAV header
                 duration_ms = 0
                 if audio_data.startswith(b'RIFF'):
                     # WAV format - parse header to get duration
@@ -259,16 +281,13 @@ class TTSProcessor:
                             actual_channels = wav.getnchannels()
                             actual_sample_width = wav.getsampwidth()
                             
-                            logger.debug(f"[TTSProcessor] WAV header parsed: {actual_channels}ch, {actual_sample_width}B, {frame_rate}Hz, {num_frames} frames")
+                            logger.info(f"[TTSProcessor] ✅ WAV parsed: {actual_channels}ch, {actual_sample_width}B, {frame_rate}Hz, {num_frames} frames = {duration_ms:.0f}ms")
                     except Exception as e:
-                        # Fallback: assume config values (this should not happen with Sarvam)
-                        logger.warning(f"[TTSProcessor] ⚠️ Could not parse WAV header: {e}, using config defaults")
+                        logger.warning(f"[TTSProcessor] ⚠️ Could not parse WAV header: {e}, estimating duration")
                         duration_ms = (len(audio_data) / (self.config.sample_rate * self.config.channels * 2)) * 1000
                 else:
-                    # Raw PCM format (unlikely with Sarvam WAV output, but handle it)
-                    # bytes / (sample_rate * channels * bytes_per_sample) = seconds
-                    logger.warning(f"[TTSProcessor] ⚠️ Non-WAV audio detected ({len(audio_data)} bytes), assuming raw PCM @ {self.config.sample_rate}Hz")
-                    duration_ms = (len(audio_data) / (self.config.sample_rate * self.config.channels * 2)) * 1000
+                    logger.error(f"[TTSProcessor] ❌ Audio is not WAV format! First bytes: {audio_data[:20].hex()}")
+                    return None
                 
                 result = TTSAudio(
                     audio_data=audio_data,
