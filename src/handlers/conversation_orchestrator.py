@@ -114,10 +114,16 @@ async def start_conversation_orchestrator(call_id: str, language: str = "en") ->
                 
                 logger.info(f"[ConvOrch] ✅ LLM Response: '{ai_response[:100]}'")
                 
-                # ========== STEP 4: SYNTHESIZE & PLAY ==========
-                logger.info(f"[ConvOrch] 🎵 Playing response...")
-                await receptionist._synthesize_and_send(ai_response, purpose="response")
-                logger.info(f"[ConvOrch] ✅ Playback complete")
+                # 🔥 CRITICAL FIX: Don't play response here!
+                # process_customer_response() already calls _synthesize_and_send()
+                # (line 226 in receptionist_flow.py with purpose="contextual")
+                # Playing here too causes DUPLICATE TTS calls and aiohttp session errors
+                
+                # logger.info(f"[ConvOrch] 🎵 Playing response...")
+                # await receptionist._synthesize_and_send(ai_response, purpose="response")
+                # logger.info(f"[ConvOrch] ✅ Playback complete")
+                
+                logger.info(f"[ConvOrch] ✅ Response handled by ReceptionistFlow")
                 
                 # Loop continues to next turn
                 
