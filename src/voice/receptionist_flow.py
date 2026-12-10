@@ -284,8 +284,40 @@ class ReceptionistFlow:
         
         except Exception as e:
             logger.error(f"[ReceptionistFlow] ❌ LLM processing error: {e}", exc_info=True)
-            # Fallback to simple response
-            return "I didn't quite understand that. Could you please rephrase?"
+            
+            # 🔥 FIX: Use semantic search as fallback when LLM fails
+            # Try to find similar tests/packages instead of just asking to repeat
+            try:
+                from ..llm.orchestrator import SemanticSearchEngine
+                
+                logger.info(f"[ReceptionistFlow] 🔍 Trying semantic search for: '{customer_input}'")
+                
+                # Search for similar tests/packages
+                similar_tests = SemanticSearchEngine.search_similar_tests(customer_input, self.language, n_results=1)
+                similar_packages = SemanticSearchEngine.search_similar_packages(customer_input, self.language, n_results=1)
+                
+                if similar_tests or similar_packages:
+                    # Build response from semantic search results
+                    response = "I understood you're interested in "
+                    
+                    if similar_tests:
+                        test_name = similar_tests[0].get('name', 'a health test')
+                        response += f"{test_name}. "
+                    
+                    if similar_packages:
+                        package_name = similar_packages[0].get('name', 'a health package')
+                        response += f"We have {package_name} available. "
+                    
+                    response += "Would you like to know more details or proceed with booking?"
+                    logger.info(f"[ReceptionistFlow] ✅ Semantic search response: '{response}'")
+                    return response
+            except Exception as search_error:
+                logger.warning(f"[ReceptionistFlow] ⚠️ Semantic search also failed: {search_error}")
+            
+            # Fallback: Ask to repeat
+            fallback = "I didn't quite understand that. Could you please rephrase?"
+            logger.info(f"[ReceptionistFlow] Using fallback: '{fallback}'")
+            return fallback
 
     
     def _get_opening_prompt(self) -> str:

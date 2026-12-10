@@ -663,19 +663,22 @@ TONE REMINDERS:
         system_prompt = ConversationManager.build_system_prompt(tenant_id, language)
         
         # Prepare messages for LLM
+        # 🔥 FIX: Put system prompt in first message, don't use 'system' parameter
         messages = [
+            {"role": "system", "content": system_prompt},
             {"role": "user", "content": caller_text}
         ]
         
-        # Add conversation history
-        messages = conversation_history + messages
+        # Add conversation history (skip first if it's system message)
+        if conversation_history:
+            messages = [messages[0]] + conversation_history + [messages[1]]
         
         # Call LLM with tools
         try:
             response = groq_client.chat.completions.create(
                 model=GROQ_MODEL,
                 messages=messages,
-                system=system_prompt,
+                # 🔥 REMOVED: system=system_prompt (not valid for Groq)
                 tools=LLMTools.get_tools_definition(),
                 tool_choice="auto",
                 temperature=0.3,
