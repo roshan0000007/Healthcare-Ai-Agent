@@ -453,6 +453,23 @@ async def handle_channel_dtmf_received(event: Dict[str, Any]) -> bool:
         except Exception as e:
             log.warning(f"[DTMF] Error updating session language: {e}")
 
+        # 🔧 STEP 3b: Update STT session language for transcription (FIX FOR STT LANGUAGE)
+        # When language is selected via DTMF, update the STT manager to use correct language for transcription
+        try:
+            from ..stt import get_stt_manager
+            stt_manager = get_stt_manager()
+            if stt_manager:
+                stt_session = stt_manager.get_session(call_id)
+                if stt_session:
+                    stt_session.language = selected_language
+                    log.info(f"[DTMF] ✅ STT session language updated: {selected_language}")
+                else:
+                    log.warning(f"[DTMF] ⚠️ STT session not found for language update (session may not be initialized)")
+            else:
+                log.debug(f"[DTMF] STT manager not available (non-critical)")
+        except Exception as e:
+            log.debug(f"[DTMF] Warning updating STT session language: {e}")
+
         # ========== LIFECYCLE LOG: Language Selected ==========
         # Note: call_lifecycle_logger service not available yet, skipping
         # try:

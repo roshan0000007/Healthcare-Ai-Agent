@@ -108,6 +108,14 @@ async def _background_cleanup_task(call_id: str, services_dict: Dict[str, Any]) 
                 stt_service = services_dict['stt_service']
                 stt_service.end_call_transcription(call_id)
                 log.debug(f"[CallHandler] ✅ STT session cleanup complete")
+            else:
+                # Fallback: Use STTManager directly
+                from ..stt import get_stt_manager
+                stt_manager = get_stt_manager()
+                if stt_manager:
+                    stt_manager.close_session(call_id)
+                    stt_manager.cleanup_session(call_id)
+                    log.debug(f"[CallHandler] ✅ STT session closed and cleaned")
         except Exception as e:
             log.debug(f"[CallHandler] ⚠️ Error cleaning STT: {e}")
         
@@ -343,6 +351,24 @@ class CallHandler:
                     
             except Exception as e:
                 log.warning(f"[CallHandler] Error creating media session: {e}")
+            
+            # 🔧 CRITICAL: Create STT session for audio transcription (FIX FOR SILENT CALLER AUDIO)
+            # This creates a session that will receive and buffer audio frames from the caller
+            try:
+                from ..stt import get_stt_manager
+                
+                stt_manager = get_stt_manager()
+                if stt_manager:
+                    stt_session = stt_manager.create_session(call_id, language="en")
+                    if stt_session:
+                        log.info(f"[CallHandler] ✅ STT session created for {call_id}")
+                        log.info(f"[CallHandler]    └─ Ready to buffer incoming caller audio frames")
+                    else:
+                        log.warning(f"[CallHandler] ⚠️  Failed to create STT session for {call_id}")
+                else:
+                    log.warning("[CallHandler] ⚠️ STT manager not available, caller audio will not be transcribed")
+            except Exception as e:
+                log.warning(f"[CallHandler] Error creating STT session: {e}")
             
             # 🎙️ DTMF MENU PLAYBACK - Play language selection prompt at call start
             # 🎙️ This plays AFTER call arrival: "Please press 1 for English, 2 for Hindi, 3 for Bengali"
