@@ -109,12 +109,13 @@ async def start_conversation_orchestrator(call_id: str, language: str = "en") ->
                             logger.info(f"[ConvOrch]    Accumulated text: '{accumulated_text}'")
                             
                             # Jump to LLM processing phase with accumulated text
-                            transcribed_text = accumulated_text
+                            transcribed_text = accumulated_text.strip()
                             confidence = 0.85  # Reasonable confidence for accumulated speech
                             last_audio_time = None
                             accumulated_text = ""
+                            consecutive_empty_buffers = 0
                             
-                            # Jump to phase 3 (skip normal transcription, use accumulated)
+                            # Jump to phase 4 (skip normal transcription, use accumulated)
                             goto_llm_phase = True
                         else:
                             goto_llm_phase = False
@@ -153,6 +154,11 @@ async def start_conversation_orchestrator(call_id: str, language: str = "en") ->
                         logger.warning(f"[ConvOrch] ⏱️  Transcription timeout")
                         transcription_result = None
                     
+                    # 🔥 CRITICAL: Clear the audio buffer after processing to prevent re-processing
+                    if stt_session.audio_buffer:
+                        stt_session.audio_buffer.clear()
+                        logger.debug(f"[ConvOrch] 🧹 Audio buffer cleared after transcription")
+                    
                     if not transcription_result:
                         logger.warning(f"[ConvOrch] ⚠️  Transcription failed or empty")
                         continue
@@ -172,9 +178,17 @@ async def start_conversation_orchestrator(call_id: str, language: str = "en") ->
                     logger.info(f"[ConvOrch]    Confidence: {confidence}")
                     logger.info(f"[ConvOrch]    Language: {language}")
                     logger.info(f"[ConvOrch]    Accumulated so far: '{accumulated_text.strip()}'")
+                    logger.info(f"[ConvOrch]    Turn count: {receptionist.context.turn_count + 1}")
                     continue  # Wait for more audio or silence timeout
                 
                 # ========== PHASE 4: PAUSE LISTENING & GENERATE LLM RESPONSE ==========
+                # Only proceed if we have meaningful text
+                if not transcribed_text or not transcribed_text.strip():
+                    logger.warning(f"[ConvOrch] ⚠️  Skipping LLM - no valid transcribed text")
+                    accumulated_text = ""
+                    last_audio_time = None
+                    continue
+                
                 # 🔇 CRITICAL: GATE AUDIO INPUT BEFORE LLM PROCESSING
                 # This prevents caller voice from being captured while AI is generating response
                 logger.info(f"[ConvOrch] 🔇 GATING AUDIO INPUT (pausing listening)...")
@@ -192,9 +206,12 @@ async def start_conversation_orchestrator(call_id: str, language: str = "en") ->
                 # Reset accumulated text after using it
                 accumulated_text = ""
                 last_audio_time = None
+                consecutive_empty_buffers = 0
                 
                 # Send to receptionist flow for response generation
                 logger.info(f"[ConvOrch] 🤖 Sending to LLM for response generation...")
+                logger.info(f"[ConvOrch]    Turn: {receptionist.context.turn_count + 1}")
+                logger.info(f"[ConvOrch]    Customer input: '{transcribed_text.strip()}'")
                 
                 try:
                     ai_response = await asyncio.wait_for(
@@ -226,6 +243,7 @@ async def start_conversation_orchestrator(call_id: str, language: str = "en") ->
                 # ========== PHASE 6: BACK TO LISTENING ==========
                 logger.info(f"[ConvOrch] 🎤 Ready for next caller response")
                 logger.info(f"[ConvOrch]    Turn count: {receptionist.context.turn_count + 1}")
+                logger.info(f"[ConvOrch]    Session ID: {call_id} (persistent across all turns)")
                 
                 # Loop will resume listening in next iteration
                 

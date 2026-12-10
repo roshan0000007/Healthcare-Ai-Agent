@@ -161,11 +161,19 @@ class ReceptionistFlow:
         """
         try:
             self.context.turn_count += 1
-            logger.info(f"[ReceptionistFlow] Turn {self.context.turn_count}: Customer response")
-            logger.debug(f"[ReceptionistFlow] Response: {response_text}")
+            logger.info(f"[ReceptionistFlow] ============ TURN {self.context.turn_count} ============")
+            logger.info(f"[ReceptionistFlow] Session: {self.call_id} (persistent)")
+            logger.info(f"[ReceptionistFlow] 👤 Customer input: {response_text}")
             
             # Determine context and generate response
             response = await self._generate_contextual_response(response_text)
+            
+            logger.info(f"[ReceptionistFlow] 🤖 AI response: {response[:60]}..." if response else "No response")
+            logger.info(f"[ReceptionistFlow] 📋 Context state: {self.context.state}")
+            if self.context.customer_name:
+                logger.info(f"[ReceptionistFlow] 👤 Customer: {self.context.customer_name}")
+            if self.context.selected_package:
+                logger.info(f"[ReceptionistFlow] 📦 Package: {self.context.selected_package}")
             
             # Send response (fire-and-forget, non-blocking)
             # _synthesize_and_send now handles:
