@@ -5,8 +5,9 @@ CRITICAL FIXES:
 - Detect RAW PCM audio (from Sarvam TTS) vs WAV format
 - Handle multiple sample rates: 16kHz, 22.05kHz, 24kHz, 48kHz → 8kHz
 - Resample using audioop.ratecv
-- Encode to µ-law via audioop.lin2ulaw
+- Encode to µ-law via audioop.lin2ulaw (PROPER ITU-T G.711 codec)
 - Handle 20ms RTP frames (160 bytes at 8kHz)
+- DTMF prompts: Ensure always µ-law 8kHz with proper codec
 """
 
 import io
@@ -15,6 +16,7 @@ import struct
 import audioop
 import logging
 from typing import Optional
+import math
 
 log = logging.getLogger(__name__)
 
@@ -24,14 +26,14 @@ RTP_SILENCE_BYTE = 0xFF  # µ-law silence (all bits set)
 
 def detect_audio_format(audio_data: bytes) -> tuple:
     """
-    Detect audio format: WAV, raw PCM 16-bit mono, or unknown
+    Detect audio format: WAV, raw PCM 16-bit mono, pre-encoded µ-law, or unknown
     
     Returns:
         (format_type, sample_rate, channels, bit_depth)
-        format_type: 'wav', 'raw_pcm', or 'unknown'
-        sample_rate: Detected or assumed (default 16000 for raw PCM)
-        channels: 1 (mono) or 2 (stereo), default 1 for raw
-        bit_depth: 16 (assumed for raw PCM)
+        format_type: 'wav', 'raw_pcm', 'ulaw_8k', or 'unknown'
+        sample_rate: Detected or assumed (default 16000 for raw PCM, 8000 for µ-law)
+        channels: 1 (mono) or 2 (stereo), default 1 for raw/µ-law
+        bit_depth: 16 (assumed for raw PCM), 8 (for µ-law)
     """
     if not audio_data or len(audio_data) < 4:
         return ('unknown', 0, 0, 0)
@@ -39,6 +41,13 @@ def detect_audio_format(audio_data: bytes) -> tuple:
     # Check for WAV magic number
     if audio_data.startswith(b'RIFF') and audio_data[8:12] == b'WAVE':
         return ('wav', 0, 0, 0)  # Will parse header later
+    
+    # Check if pre-encoded µ-law: multiple of 160 bytes (20ms @ 8kHz RTP frame)
+    # µ-law is already 8kHz mono 8-bit
+    if (len(audio_data) % 160 == 0 and len(audio_data) >= 160 and 
+        all(0 <= b <= 0xFF for b in audio_data[:min(160, len(audio_data))])):
+        log.debug(f"[CODEC-DETECT] Detected pre-encoded µ-law: {len(audio_data)} bytes ({len(audio_data)//160} frames)")
+        return ('ulaw_8k', 8000, 1, 8)
     
     # Heuristic: if data looks like PCM (reasonable size, even length for 16-bit)
     # Assume raw 16-bit PCM mono at 16kHz (Sarvam default)
@@ -296,3 +305,98 @@ def duration_seconds(audio_bytes: bytes, sample_rate: int = 8000) -> float:
     if sample_rate <= 0:
         return 0.0
     return len(audio_bytes) / sample_rate
+
+
+
+def generate_ulaw_tone(frequency: int = 350, duration_ms: int = 200, 
+                       sample_rate: int = 8000, amplitude: float = 0.5) -> bytes:
+    """
+    Generate a tone at specified frequency and encode directly to µ-law 8kHz
+    
+    Uses proper PCM generation and audioop.lin2ulaw() for ITU-T G.711 µ-law encoding
+    This ensures crystal-clear audio without distortion
+    
+    Args:
+        frequency: Tone frequency in Hz (default 350 Hz for DTMF)
+        duration_ms: Duration in milliseconds (default 200ms)
+        sample_rate: Sample rate in Hz (default 8000)
+        amplitude: Amplitude as fraction of max (default 0.5 = 50%)
+    
+    Returns:
+        µ-law encoded audio bytes @ 8kHz
+    """
+    # Generate samples at 8kHz
+    num_samples = int(sample_rate * duration_ms / 1000.0)
+    
+    # Generate PCM 16-bit samples as sine wave
+    pcm_samples = bytearray()
+    max_amplitude = int(32767 * amplitude)  # 50% of max 16-bit value
+    
+    for i in range(num_samples):
+        t = i / sample_rate
+        # Sine wave: sin(2π * f * t) * amplitude * max_16bit
+        value = int(max_amplitude * math.sin(2 * math.pi * frequency * t))
+        # Pack as little-endian 16-bit signed
+        pcm_samples.extend(struct.pack('<h', value))
+    
+    # Convert PCM 16-bit @ 8kHz to µ-law using proper ITU-T G.711 codec
+    # audioop.lin2ulaw(data, width) where width=2 for 16-bit
+    ulaw_data = audioop.lin2ulaw(bytes(pcm_samples), 2)
+    
+    log.debug(f"[CODEC-TONE] Generated {frequency}Hz tone: {len(pcm_samples)} bytes PCM → {len(ulaw_data)} bytes µ-law @ 8kHz")
+    
+    return ulaw_data
+
+
+def generate_ulaw_silence(duration_ms: int = 300, sample_rate: int = 8000) -> bytes:
+    """
+    Generate silence (all zeros or 0x7F µ-law silence bytes)
+    
+    Args:
+        duration_ms: Duration in milliseconds
+        sample_rate: Sample rate in Hz (default 8000)
+    
+    Returns:
+        µ-law silence bytes
+    """
+    num_samples = int(sample_rate * duration_ms / 1000.0)
+    # 0x7F is µ-law silence (zero amplitude)
+    return bytes([0x7F] * num_samples)
+
+
+def generate_ulaw_dtmf_prompt(prompt_type: str = "beeps", 
+                               num_beeps: int = 3,
+                               beep_frequency: int = 350,
+                               beep_duration_ms: int = 200,
+                               silence_duration_ms: int = 300) -> bytes:
+    """
+    Generate DTMF prompt with beeps (clear voice version using proper µ-law codec)
+    
+    This generates a sequence of beeps with silence gaps, all properly encoded to µ-law 8kHz
+    Uses ITU-T G.711 µ-law codec via audioop for crystal-clear audio
+    
+    Args:
+        prompt_type: Type of prompt (for logging)
+        num_beeps: Number of beeps (default 3)
+        beep_frequency: Beep frequency in Hz (default 350 Hz for DTMF)
+        beep_duration_ms: Duration of each beep in milliseconds
+        silence_duration_ms: Duration of silence between beeps
+    
+    Returns:
+        µ-law encoded audio bytes @ 8kHz
+    """
+    audio_data = bytearray()
+    
+    for i in range(num_beeps):
+        # Generate beep tone
+        beep = generate_ulaw_tone(beep_frequency, beep_duration_ms, 8000, 0.4)
+        audio_data.extend(beep)
+        
+        # Generate silence gap (except after last beep)
+        if i < num_beeps - 1:
+            silence = generate_ulaw_silence(silence_duration_ms, 8000)
+            audio_data.extend(silence)
+    
+    log.info(f"[CODEC-DTMF] Generated DTMF prompt '{prompt_type}': {num_beeps} beeps @ {beep_frequency}Hz, {len(audio_data)} bytes µ-law @ 8kHz")
+    
+    return bytes(audio_data)

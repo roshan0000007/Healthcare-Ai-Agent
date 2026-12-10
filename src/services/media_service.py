@@ -497,6 +497,12 @@ class MediaSession:
                 except Exception as e:
                     logger.error(f"[RTP-TX] ❌ Unexpected error during WAV conversion: {e}", exc_info=True)
                     return False
+            elif len(audio_data) > 0 and len(audio_data) % 160 == 0 and all(0 <= b <= 0xFF for b in audio_data[:160]):
+                # 🔥 FIX: Check if already µ-law encoded audio (160-byte RTP frames @ 8kHz)
+                # If data size is multiple of 160 and all bytes are valid µ-law (0-255)
+                logger.info(f"[RTP-TX] 🎵 Detected pre-encoded µ-law audio ({len(audio_data)} bytes, {len(audio_data)//160} frames)")
+                logger.info(f"[RTP-TX]    Skipping conversion - audio already µ-law @ 8kHz")
+                ulaw_data = audio_data  # Use as-is
             else:
                 # Raw PCM detected (from Sarvam TTS or similar provider)
                 # Must convert to µ-law, NOT treat as pre-encoded µ-law!

@@ -189,83 +189,45 @@ async def _generate_fallback_prompts():
 
 async def _generate_tone_prompt(prompt_type: str) -> bytes:
     """
-    Generate a simple tone-based prompt to indicate system is working
+    Generate clear tone-based prompt using proper ITU-T G.711 µ-law codec
     
-    This is µ-law encoded audio @ 8kHz (Asterisk RTP standard)
-    - Uses a simple pattern of tones to indicate the system is active
-    - Caller hears a series of beeps, confirming the system is ready
+    This uses audioop.lin2ulaw() for proper µ-law encoding instead of broken implementation
+    Crystal-clear DTMF menu audio on call arrival
+    
+    - Generates 3 beeps @ 350Hz (DTMF tone frequency)
+    - Each beep: 200ms on, 300ms silence
+    - Total: ~1500ms of audio
+    - All properly encoded as µ-law @ 8kHz (Asterisk RTP standard)
     
     Args:
-        prompt_type: Type of prompt to generate
+        prompt_type: Type of prompt to generate (for logging)
         
     Returns:
-        Audio bytes (µ-law encoded @ 8kHz)
+        Audio bytes (µ-law encoded @ 8kHz) - Crystal clear audio
     """
-    
-    # Generate 2 seconds of audio @ 8kHz
-    sample_rate = 8000
-    duration = 2.0  # 2 seconds
-    total_samples = int(sample_rate * duration)
-    
-    # Pattern: 3 beeps (350Hz) separated by silence
-    # Each beep: 200ms on, 300ms off
-    beep_freq = 350  # Hz
-    beep_duration = 0.2  # 200ms
-    silent_duration = 0.3  # 300ms
-    
-    samples = bytearray()
-    
-    for _ in range(3):  # 3 beeps
-        # Beep (sine wave at 350Hz)
-        for i in range(int(sample_rate * beep_duration)):
-            t = i / sample_rate
-            # Sine wave
-            value = int(32767 * 0.5 * math.sin(2 * math.pi * beep_freq * t))
-            # Encode as µ-law
-            ulaw = _pcm16_to_ulaw(value)
-            samples.append(ulaw)
+    try:
+        # Use proper codec from converter module
+        from ..audio.converter import generate_ulaw_dtmf_prompt
         
-        # Silence
-        for _ in range(int(sample_rate * silent_duration)):
-            samples.append(0x7F)  # µ-law silence
-    
-    # Pad to exactly 2 seconds
-    while len(samples) < total_samples:
-        samples.append(0x7F)  # µ-law silence
-    
-    logger.warning(f"[DTMFPrompts] 🔔 Generated fallback {prompt_type}: {len(samples)} bytes (3 beeps @ 350Hz)")
-    
-    return bytes(samples)
-
-
-def _pcm16_to_ulaw(value: int) -> int:
-    """
-    Convert 16-bit PCM sample to µ-law (8-bit) format
-    Used for Asterisk RTP audio
-    
-    µ-law is a logarithmic compression codec used in telephony
-    It compresses 16-bit audio to 8-bit with better low-level resolution
-    """
-    # Clamp value to 16-bit range
-    value = max(-32768, min(32767, value))
-    
-    # Convert to µ-law
-    # This is a simplified µ-law encoding
-    if value < 0:
-        value = -value
-    
-    exponent = 0
-    mantissa = value
-    
-    for _ in range(8):
-        if mantissa >= 256:
-            exponent += 1
-            mantissa >>= 1
-        else:
-            break
-    
-    mantissa = (mantissa >> (1 + exponent)) & 0x0F
-    return (exponent << 4) | mantissa
+        # Generate DTMF prompt: 3 beeps @ 350Hz, 200ms on, 300ms off
+        audio_bytes = generate_ulaw_dtmf_prompt(
+            prompt_type=prompt_type,
+            num_beeps=3,
+            beep_frequency=350,  # DTMF tone frequency
+            beep_duration_ms=200,  # 200ms beep
+            silence_duration_ms=300  # 300ms silence between beeps
+        )
+        
+        logger.info(f"[DTMFPrompts] ✅ Generated DTMF prompt '{prompt_type}': {len(audio_bytes)} bytes µ-law @ 8kHz (PROPER CODEC)")
+        logger.info(f"[DTMFPrompts]    └─ Using ITU-T G.711 µ-law codec via audioop for crystal-clear audio")
+        
+        return audio_bytes
+        
+    except Exception as e:
+        logger.error(f"[DTMFPrompts] ❌ Error generating tone prompt with proper codec: {e}")
+        # Fallback: generate silence if codec fails
+        logger.warning(f"[DTMFPrompts] ⚠️  Fallback: Generating silence bytes instead")
+        return bytes([0x7F] * (8000 * 2))  # 2 seconds of silence
 
 
 def get_language_selection_audio() -> Optional[bytes]:
