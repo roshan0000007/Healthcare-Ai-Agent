@@ -497,9 +497,13 @@ class MediaSession:
                 except Exception as e:
                     logger.error(f"[RTP-TX] ❌ Unexpected error during WAV conversion: {e}", exc_info=True)
                     return False
-            elif len(audio_data) > 0 and len(audio_data) % 160 == 0 and all(0 <= b <= 0xFF for b in audio_data[:160]):
-                # 🔥 FIX: Check if already µ-law encoded audio (160-byte RTP frames @ 8kHz)
-                # If data size is multiple of 160 and all bytes are valid µ-law (0-255)
+            elif len(audio_data) > 0 and len(audio_data) % 160 == 0 and len(audio_data) <= 2097152:
+                # 🔥 CRITICAL FIX: Check if already µ-law encoded audio (160-byte RTP frames @ 8kHz)
+                # Pre-encoded µ-law characteristics:
+                # 1. Data size exactly divisible by 160 (20ms @ 8kHz RTP frame size)
+                # 2. Reasonable size for pre-recorded audio (< 2MB)
+                # 3. NOT checking "all bytes are 0-255" because PCM data also passes this test!
+                # Instead rely on exact 160-byte alignment which indicates pre-encoding
                 logger.info(f"[RTP-TX] 🎵 Detected pre-encoded µ-law audio ({len(audio_data)} bytes, {len(audio_data)//160} frames)")
                 logger.info(f"[RTP-TX]    Skipping conversion - audio already µ-law @ 8kHz")
                 ulaw_data = audio_data  # Use as-is

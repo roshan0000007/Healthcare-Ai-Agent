@@ -182,7 +182,7 @@ class TTSProcessor:
                 "text": text,
                 "language_code": self._map_language_code(language),
                 "speaker": voice,
-                "pitch": 0.0,  # Force to valid range (-0.5 to 0.5), ignore config
+                "pitch": self.config.pitch,  # Use configured pitch value
                 "pace": self.config.speaking_rate,
                 "loudness": self.config.volume,
                 "output_audio_codec": "wav"
