@@ -93,7 +93,10 @@ async def start_conversation_orchestrator(call_id: str, language: str = "en") ->
                 
                 # Audio detected!
                 consecutive_empty_buffers = 0
-                buffer_size_bytes = stt_session.audio_buffer.buffer_size() if hasattr(stt_session.audio_buffer, 'buffer_size') else buffer_frames * 160
+                # buffer_size is a property, not a method
+                buffer_size_bytes = getattr(stt_session.audio_buffer, 'buffer_size', buffer_frames * 160)
+                if callable(buffer_size_bytes):
+                    buffer_size_bytes = buffer_frames * 160
                 
                 logger.info(f"[ConvOrch] 🎤 Audio detected: {buffer_frames} frames (~{buffer_size_bytes} bytes)")
                 
@@ -127,12 +130,19 @@ async def start_conversation_orchestrator(call_id: str, language: str = "en") ->
                 logger.info(f"[ConvOrch]    Language: {transcription_result.language}")
                 
                 # ========== PHASE 4: PAUSE LISTENING & GENERATE LLM RESPONSE ==========
-                logger.info(f"[ConvOrch] 🔇 Pausing audio input...")
+                # 🔇 CRITICAL: GATE AUDIO INPUT BEFORE LLM PROCESSING
+                # This prevents caller voice from being captured while AI is generating response
+                logger.info(f"[ConvOrch] 🔇 GATING AUDIO INPUT (pausing listening)...")
                 
                 audio_session = await get_audio_session(call_id)
-                if audio_session and not audio_session.audio_input_gated:
-                    audio_session.gate_audio_input()
-                    logger.info(f"[ConvOrch]    Audio input GATED (paused during LLM processing)")
+                if audio_session:
+                    if not audio_session.audio_input_gated:
+                        audio_session.gate_audio_input()
+                        logger.info(f"[ConvOrch]    ✅ Audio input GATED - no caller voice will be accepted during LLM processing")
+                    else:
+                        logger.debug(f"[ConvOrch]    Audio input already gated")
+                else:
+                    logger.warning(f"[ConvOrch]    ⚠️ Audio session not found for gating")
                 
                 # Send to receptionist flow for response generation
                 logger.info(f"[ConvOrch] 🤖 Sending to LLM for response generation...")
@@ -150,25 +160,32 @@ async def start_conversation_orchestrator(call_id: str, language: str = "en") ->
                     ai_response = "I didn't quite understand. Can you please repeat?"
                 
                 logger.info(f"[ConvOrch] ✅ LLM Response: '{ai_response[:60]}...'")
+                logger.info(f"[ConvOrch]    Audio input still GATED (listening paused)")
                 logger.info(f"[ConvOrch]    Sending to caller...")
                 
                 # ========== PHASE 5: SEND RESPONSE TO CALLER ==========
                 # _synthesize_and_send() in receptionist_flow handles:
                 # - TTS synthesis (or uses pre-cached)
                 # - Audio transmission
-                # - Listening pause management
-                # - Listening resume
+                # - Listening pause management (additional gating if needed)
+                # - Listening resume after TTS complete
                 
                 logger.info(f"[ConvOrch] 🎵 TTS synthesis and playback triggered (async)")
+                logger.info(f"[ConvOrch]    Audio input will be UNGATED after TTS completes")
                 
-                # Note: receptionist_flow handles resuming listening automatically
-                # via gate_audio_input() / unlock_audio_input() pattern
+                # Note: receptionist_flow._synthesize_and_send handles resuming listening
+                # via unlock_audio_input() after TTS and natural pause
                 
                 # ========== PHASE 6: BACK TO LISTENING ==========
                 logger.info(f"[ConvOrch] 🎤 Ready for next caller response")
                 logger.info(f"[ConvOrch]    Turn count: {receptionist.context.turn_count + 1}")
                 
                 # Loop will resume listening in next iteration
+                
+            except Exception as e:
+                logger.error(f"[ConvOrch] ❌ Error in conversation loop iteration {loop_iteration}: {e}", exc_info=True)
+                await asyncio.sleep(0.5)  # Brief pause before retry
+                continue
                 
             except Exception as e:
                 logger.error(f"[ConvOrch] ❌ Error in conversation loop iteration {loop_iteration}: {e}", exc_info=True)
