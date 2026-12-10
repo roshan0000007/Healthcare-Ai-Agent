@@ -70,17 +70,35 @@ async def init_dtmf_prompts():
                 if result.get('success') and result.get('audio_data'):
                     audio_bytes = result['audio_data']
                     logger.info(f"[DTMFPrompts] ✅ Language selection prompt generated: {len(audio_bytes)} bytes")
-                    logger.info(f"[DTMFPrompts]    First 50 bytes (hex): {audio_bytes[:50].hex()}")
-                    logger.info(f"[DTMFPrompts]    Starts with RIFF: {audio_bytes.startswith(b'RIFF')}")
-                    logger.info(f"[DTMFPrompts]    Divisible by 160: {len(audio_bytes) % 160 == 0}")
-                    if audio_bytes.startswith(b'RIFF'):
-                        logger.info(f"[DTMFPrompts]    Format: WAV (needs conversion)")
-                    elif len(audio_bytes) % 160 == 0:
-                        logger.info(f"[DTMFPrompts]    Format: Pre-encoded µ-law ({len(audio_bytes)//160} frames)")
-                    else:
-                        logger.info(f"[DTMFPrompts]    Format: Unknown/raw PCM")
                     
-                    _dtmf_prompts_cache['language_selection'] = audio_bytes
+                    # 🔥 CRITICAL: Convert audio to µ-law 8kHz for RTP transmission
+                    from ..audio.converter import wav_to_ulaw_8k, pcm16_to_ulaw_8k
+                    
+                    try:
+                        # Try WAV format first
+                        if audio_bytes.startswith(b'RIFF'):
+                            logger.info(f"[DTMFPrompts]    Format: WAV, converting to µ-law @ 8kHz...")
+                            ulaw_audio = wav_to_ulaw_8k(audio_bytes)
+                        else:
+                            # Assume raw PCM @ 16kHz
+                            logger.info(f"[DTMFPrompts]    Format: Raw PCM @ 16kHz, converting to µ-law @ 8kHz...")
+                            ulaw_audio = pcm16_to_ulaw_8k(audio_bytes, input_sample_rate=16000, input_channels=1)
+                        
+                        # 🔥 CRITICAL: Pad to 160-byte alignment for RTP frames
+                        remainder = len(ulaw_audio) % 160
+                        if remainder != 0:
+                            padding_needed = 160 - remainder
+                            ulaw_audio = ulaw_audio + (b'\x00' * padding_needed)
+                            logger.info(f"[DTMFPrompts]    Padded: {len(ulaw_audio) - padding_needed} bytes → {len(ulaw_audio)} bytes (added {padding_needed} bytes)")
+                        
+                        logger.info(f"[DTMFPrompts] ✅ Converted to µ-law: {len(audio_bytes)} bytes → {len(ulaw_audio)} bytes @ 8kHz")
+                        logger.info(f"[DTMFPrompts]    160-byte alignment: PASS (frames: {len(ulaw_audio)//160})")
+                        
+                        _dtmf_prompts_cache['language_selection'] = ulaw_audio
+                    except Exception as e:
+                        logger.error(f"[DTMFPrompts] ❌ Failed to convert audio to µ-law: {e}")
+                        logger.error(f"[DTMFPrompts]    Using original audio (may not be compatible with RTP)")
+                        _dtmf_prompts_cache['language_selection'] = audio_bytes
                 else:
                     logger.warning("[DTMFPrompts] ⚠️ Failed to generate language selection prompt - using fallback")
                     logger.warning(f"[DTMFPrompts]    Result: {result}")
@@ -104,8 +122,37 @@ async def init_dtmf_prompts():
                 )
                 
                 if result.get('success') and result.get('audio_data'):
-                    _dtmf_prompts_cache['greeting_en'] = result['audio_data']
-                    logger.info(f"[DTMFPrompts] ✅ English greeting generated: {len(result['audio_data'])} bytes")
+                    audio_bytes = result['audio_data']
+                    logger.info(f"[DTMFPrompts] ✅ English greeting generated: {len(audio_bytes)} bytes")
+                    
+                    # 🔥 CRITICAL: Convert audio to µ-law 8kHz for RTP transmission
+                    from ..audio.converter import wav_to_ulaw_8k, pcm16_to_ulaw_8k
+                    
+                    try:
+                        # Try WAV format first
+                        if audio_bytes.startswith(b'RIFF'):
+                            logger.info(f"[DTMFPrompts]    Format: WAV, converting to µ-law @ 8kHz...")
+                            ulaw_audio = wav_to_ulaw_8k(audio_bytes)
+                        else:
+                            # Assume raw PCM @ 16kHz
+                            logger.info(f"[DTMFPrompts]    Format: Raw PCM @ 16kHz, converting to µ-law @ 8kHz...")
+                            ulaw_audio = pcm16_to_ulaw_8k(audio_bytes, input_sample_rate=16000, input_channels=1)
+                        
+                        # 🔥 CRITICAL: Pad to 160-byte alignment for RTP frames
+                        remainder = len(ulaw_audio) % 160
+                        if remainder != 0:
+                            padding_needed = 160 - remainder
+                            ulaw_audio = ulaw_audio + (b'\x00' * padding_needed)
+                            logger.info(f"[DTMFPrompts]    Padded: {len(ulaw_audio) - padding_needed} bytes → {len(ulaw_audio)} bytes (added {padding_needed} bytes)")
+                        
+                        logger.info(f"[DTMFPrompts] ✅ Converted to µ-law: {len(audio_bytes)} bytes → {len(ulaw_audio)} bytes @ 8kHz")
+                        logger.info(f"[DTMFPrompts]    160-byte alignment: PASS (frames: {len(ulaw_audio)//160})")
+                        
+                        _dtmf_prompts_cache['greeting_en'] = ulaw_audio
+                    except Exception as e:
+                        logger.error(f"[DTMFPrompts] ❌ Failed to convert audio to µ-law: {e}")
+                        logger.error(f"[DTMFPrompts]    Using original audio (may not be compatible with RTP)")
+                        _dtmf_prompts_cache['greeting_en'] = audio_bytes
                 else:
                     logger.warning("[DTMFPrompts] ⚠️ Failed to generate English greeting - using fallback")
                     _dtmf_prompts_cache['greeting_en'] = await _generate_tone_prompt("greeting_en")
@@ -128,8 +175,37 @@ async def init_dtmf_prompts():
                 )
                 
                 if result.get('success') and result.get('audio_data'):
-                    _dtmf_prompts_cache['greeting_hi'] = result['audio_data']
-                    logger.info(f"[DTMFPrompts] ✅ Hindi greeting generated: {len(result['audio_data'])} bytes")
+                    audio_bytes = result['audio_data']
+                    logger.info(f"[DTMFPrompts] ✅ Hindi greeting generated: {len(audio_bytes)} bytes")
+                    
+                    # 🔥 CRITICAL: Convert audio to µ-law 8kHz for RTP transmission
+                    from ..audio.converter import wav_to_ulaw_8k, pcm16_to_ulaw_8k
+                    
+                    try:
+                        # Try WAV format first
+                        if audio_bytes.startswith(b'RIFF'):
+                            logger.info(f"[DTMFPrompts]    Format: WAV, converting to µ-law @ 8kHz...")
+                            ulaw_audio = wav_to_ulaw_8k(audio_bytes)
+                        else:
+                            # Assume raw PCM @ 16kHz
+                            logger.info(f"[DTMFPrompts]    Format: Raw PCM @ 16kHz, converting to µ-law @ 8kHz...")
+                            ulaw_audio = pcm16_to_ulaw_8k(audio_bytes, input_sample_rate=16000, input_channels=1)
+                        
+                        # 🔥 CRITICAL: Pad to 160-byte alignment for RTP frames
+                        remainder = len(ulaw_audio) % 160
+                        if remainder != 0:
+                            padding_needed = 160 - remainder
+                            ulaw_audio = ulaw_audio + (b'\x00' * padding_needed)
+                            logger.info(f"[DTMFPrompts]    Padded: {len(ulaw_audio) - padding_needed} bytes → {len(ulaw_audio)} bytes (added {padding_needed} bytes)")
+                        
+                        logger.info(f"[DTMFPrompts] ✅ Converted to µ-law: {len(audio_bytes)} bytes → {len(ulaw_audio)} bytes @ 8kHz")
+                        logger.info(f"[DTMFPrompts]    160-byte alignment: PASS (frames: {len(ulaw_audio)//160})")
+                        
+                        _dtmf_prompts_cache['greeting_hi'] = ulaw_audio
+                    except Exception as e:
+                        logger.error(f"[DTMFPrompts] ❌ Failed to convert audio to µ-law: {e}")
+                        logger.error(f"[DTMFPrompts]    Using original audio (may not be compatible with RTP)")
+                        _dtmf_prompts_cache['greeting_hi'] = audio_bytes
                 else:
                     logger.warning("[DTMFPrompts] ⚠️ Failed to generate Hindi greeting - using fallback")
                     _dtmf_prompts_cache['greeting_hi'] = await _generate_tone_prompt("greeting_hi")
@@ -152,8 +228,37 @@ async def init_dtmf_prompts():
                 )
                 
                 if result.get('success') and result.get('audio_data'):
-                    _dtmf_prompts_cache['greeting_bn'] = result['audio_data']
-                    logger.info(f"[DTMFPrompts] ✅ Bengali greeting generated: {len(result['audio_data'])} bytes")
+                    audio_bytes = result['audio_data']
+                    logger.info(f"[DTMFPrompts] ✅ Bengali greeting generated: {len(audio_bytes)} bytes")
+                    
+                    # 🔥 CRITICAL: Convert audio to µ-law 8kHz for RTP transmission
+                    from ..audio.converter import wav_to_ulaw_8k, pcm16_to_ulaw_8k
+                    
+                    try:
+                        # Try WAV format first
+                        if audio_bytes.startswith(b'RIFF'):
+                            logger.info(f"[DTMFPrompts]    Format: WAV, converting to µ-law @ 8kHz...")
+                            ulaw_audio = wav_to_ulaw_8k(audio_bytes)
+                        else:
+                            # Assume raw PCM @ 16kHz
+                            logger.info(f"[DTMFPrompts]    Format: Raw PCM @ 16kHz, converting to µ-law @ 8kHz...")
+                            ulaw_audio = pcm16_to_ulaw_8k(audio_bytes, input_sample_rate=16000, input_channels=1)
+                        
+                        # 🔥 CRITICAL: Pad to 160-byte alignment for RTP frames
+                        remainder = len(ulaw_audio) % 160
+                        if remainder != 0:
+                            padding_needed = 160 - remainder
+                            ulaw_audio = ulaw_audio + (b'\x00' * padding_needed)
+                            logger.info(f"[DTMFPrompts]    Padded: {len(ulaw_audio) - padding_needed} bytes → {len(ulaw_audio)} bytes (added {padding_needed} bytes)")
+                        
+                        logger.info(f"[DTMFPrompts] ✅ Converted to µ-law: {len(audio_bytes)} bytes → {len(ulaw_audio)} bytes @ 8kHz")
+                        logger.info(f"[DTMFPrompts]    160-byte alignment: PASS (frames: {len(ulaw_audio)//160})")
+                        
+                        _dtmf_prompts_cache['greeting_bn'] = ulaw_audio
+                    except Exception as e:
+                        logger.error(f"[DTMFPrompts] ❌ Failed to convert audio to µ-law: {e}")
+                        logger.error(f"[DTMFPrompts]    Using original audio (may not be compatible with RTP)")
+                        _dtmf_prompts_cache['greeting_bn'] = audio_bytes
                 else:
                     logger.warning("[DTMFPrompts] ⚠️ Failed to generate Bengali greeting - using fallback")
                     _dtmf_prompts_cache['greeting_bn'] = await _generate_tone_prompt("greeting_bn")

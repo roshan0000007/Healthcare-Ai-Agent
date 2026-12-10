@@ -178,17 +178,45 @@ class TTSProcessor:
                 "Content-Type": "application/json",
             }
             
+            # Validate parameters are within Sarvam API ranges
+            pitch_val = float(self.config.pitch) if self.config.pitch is not None else 0.0
+            pace_val = float(self.config.speaking_rate) if self.config.speaking_rate is not None else 1.0
+            loudness_val = float(self.config.volume) if self.config.volume is not None else 1.0
+            
+            # Clamp values to Sarvam API ranges
+            if pitch_val < -0.5:
+                logger.warning(f"[TTSProcessor] ⚠️ Pitch {pitch_val} < -0.5, clamping to -0.5")
+                pitch_val = -0.5
+            elif pitch_val > 0.5:
+                logger.warning(f"[TTSProcessor] ⚠️ Pitch {pitch_val} > 0.5, clamping to 0.5")
+                pitch_val = 0.5
+                
+            if pace_val < 0.5:
+                logger.warning(f"[TTSProcessor] ⚠️ Pace {pace_val} < 0.5, clamping to 0.5")
+                pace_val = 0.5
+            elif pace_val > 2.0:
+                logger.warning(f"[TTSProcessor] ⚠️ Pace {pace_val} > 2.0, clamping to 2.0")
+                pace_val = 2.0
+                
+            if loudness_val < 0.1:
+                logger.warning(f"[TTSProcessor] ⚠️ Loudness {loudness_val} < 0.1, clamping to 0.1")
+                loudness_val = 0.1
+            elif loudness_val > 2.5:
+                logger.warning(f"[TTSProcessor] ⚠️ Loudness {loudness_val} > 2.5, clamping to 2.5")
+                loudness_val = 2.5
+            
             payload = {
                 "text": text,
                 "language_code": self._map_language_code(language),
                 "speaker": voice,
-                "pitch": self.config.pitch,  # Use configured pitch value
-                "pace": self.config.speaking_rate,
-                "loudness": self.config.volume,
+                "pitch": pitch_val,  # Ensure it's a float in valid range
+                "pace": pace_val,
+                "loudness": loudness_val,
+                "model": "bulbul:v3",  # Explicitly specify model
                 "output_audio_codec": "wav"
             }
             
-            logger.debug(f"[TTSProcessor] Calling Sarvam API: text_len={len(text)}, language={language}, voice={voice}, pitch={self.config.pitch}, pace={self.config.speaking_rate}, loudness={self.config.volume}")
+            logger.debug(f"[TTSProcessor] Calling Sarvam API: text_len={len(text)}, language={language}, voice={voice}, pitch={pitch_val}, pace={pace_val}, loudness={loudness_val}")
             logger.debug(f"[TTSProcessor] Payload JSON: {payload}")
             
             # Make request
