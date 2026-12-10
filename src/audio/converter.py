@@ -28,13 +28,6 @@ def detect_audio_format(audio_data: bytes) -> tuple:
     """
     Detect audio format: WAV, raw PCM 16-bit mono, pre-encoded µ-law, or unknown
     
-    CRITICAL FIX FOR BLURRY AUDIO:
-    - µ-law detection must NOT confuse with PCM (all bytes are 0-255 in both!)
-    - Check for ACTUAL µ-law characteristics: exact RTP frame size (160 bytes)
-      AND being generated from known source (pre-encoded from converter)
-    - Better heuristic: µ-law is typically generated for specific use cases
-      (DTMF prompts, beeps). Most streaming TTS returns WAV or raw PCM.
-    
     Returns:
         (format_type, sample_rate, channels, bit_depth)
         format_type: 'wav', 'raw_pcm', 'ulaw_8k', or 'unknown'
@@ -45,35 +38,20 @@ def detect_audio_format(audio_data: bytes) -> tuple:
     if not audio_data or len(audio_data) < 4:
         return ('unknown', 0, 0, 0)
     
-    # Check for WAV magic number (HIGHEST PRIORITY)
+    # Check for WAV magic number
     if audio_data.startswith(b'RIFF') and audio_data[8:12] == b'WAVE':
         return ('wav', 0, 0, 0)  # Will parse header later
     
-    # 🔥 CRITICAL FIX: Improved µ-law detection
-    # Pre-encoded µ-law characteristics:
-    # 1. Exactly divisible by 160 bytes (RTP frame @ 8kHz = 160 samples/20ms)
-    # 2. NOT divisible by 2 OR if divisible by 2, the byte pattern is too uniform
-    # 3. Typically small files (pre-recorded prompts, beeps)
-    
-    # If data is PERFECT 160-byte multiple (indicates pre-encoded RTP frames)
-    # AND size is reasonable for pre-recorded audio (< 2MB)
-    if (len(audio_data) >= 160 and len(audio_data) <= 2097152 and  # 2MB max for pre-recorded
-        len(audio_data) % 160 == 0):
-        # This COULD be µ-law, but verify by checking if it's also PCM-like
-        # µ-law files are typically generated and have consistent patterns
-        # PCM files are raw streaming data that wouldn't align perfectly to 160
-        
-        # Additional check: µ-law data has specific statistical properties
-        # For now, if it's exactly 160-byte aligned, treat as µ-law
-        log.debug(f"[CODEC-DETECT] Detected pre-encoded µ-law (160-byte aligned): {len(audio_data)} bytes ({len(audio_data)//160} frames)")
+    # Check if pre-encoded µ-law: multiple of 160 bytes (20ms @ 8kHz RTP frame)
+    # µ-law is already 8kHz mono 8-bit
+    if (len(audio_data) % 160 == 0 and len(audio_data) >= 160 and 
+        all(0 <= b <= 0xFF for b in audio_data[:min(160, len(audio_data))])):
+        log.debug(f"[CODEC-DETECT] Detected pre-encoded µ-law: {len(audio_data)} bytes ({len(audio_data)//160} frames)")
         return ('ulaw_8k', 8000, 1, 8)
     
-    # 🔥 CRITICAL FIX: Treat anything not WAV and not perfect 160-byte frames as raw PCM
-    # This prevents blurry audio from misdetection!
-    # Assume raw 16-bit PCM mono at 16kHz (Sarvam default) if:
-    # 1. Data is even length (16-bit samples)
-    # 2. NOT exactly 160-byte aligned (which would be pre-encoded µ-law)
-    if len(audio_data) % 2 == 0 and len(audio_data) >= 160:  # At least 10ms of PCM
+    # Heuristic: if data looks like PCM (reasonable size, even length for 16-bit)
+    # Assume raw 16-bit PCM mono at 16kHz (Sarvam default)
+    if len(audio_data) % 2 == 0 and len(audio_data) >= 160:  # At least 10ms
         return ('raw_pcm', 16000, 1, 16)  # Assume 16kHz mono 16-bit
     
     return ('unknown', 0, 0, 0)
