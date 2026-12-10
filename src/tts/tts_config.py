@@ -158,14 +158,26 @@ def get_default_tts_config(provider: TTSProvider = None, language: str = 'en', v
         voice_env = os.getenv('SARVAM_DEFAULT_VOICE', 'priya')
         voice = voice_env
     
+    # Read and validate pitch parameter
+    pitch_env = os.getenv('TTS_PITCH', '0.0')
+    try:
+        pitch_val = float(pitch_env)
+        # Validate pitch is in Sarvam API range: -0.5 to 0.5
+        if pitch_val < -0.5 or pitch_val > 0.5:
+            print(f"[TTSConfig] WARNING: TTS_PITCH={pitch_val} is outside valid range (-0.5 to 0.5), clamping to 0.0")
+            pitch_val = 0.0
+    except ValueError:
+        print(f"[TTSConfig] WARNING: TTS_PITCH='{pitch_env}' is not a valid float, using 0.0")
+        pitch_val = 0.0
+    
     config = TTSConfig(
         provider=provider,
         language=language,
         voice=voice,
         api_key=os.getenv('SARVAM_API_KEY') or os.getenv('TTS_API_KEY'),
         sample_rate=int(os.getenv('TTS_SAMPLE_RATE', '16000')),
-        speaking_rate=float(os.getenv('TTS_SPEAKING_RATE', '1.0')),
-        pitch=float(os.getenv('TTS_PITCH', '0.0')),
+        speaking_rate=float(os.getenv('TTS_SPEAKING_RATE', '0.95')),  # Changed default to 0.95 (from README was wrong)
+        pitch=pitch_val,  # Already validated and clamped
         volume=float(os.getenv('TTS_VOLUME', '0.95')),
     )
     

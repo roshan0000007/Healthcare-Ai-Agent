@@ -54,8 +54,9 @@ config = TTSConfig(
     voice=TTSVoice.PRIYA,
     language='en',
     sample_rate=16000,
-    speaking_rate=1.0,
-    pitch=1.0,
+    speaking_rate=0.95,  # Slower delivery for clarity (0.5-2.0)
+    pitch=0.0,           # Natural pitch (-0.5 to 0.5) - MUST be in this range for Sarvam!
+    volume=0.95,         # Slightly lower for natural tone (0.1-2.5)
 )
 ```
 
@@ -64,9 +65,9 @@ config = TTSConfig(
 - `voice`: Voice name (Priya, Arjun, Anjali, etc.)
 - `language`: Language code (en, hi, bn, etc.)
 - `sample_rate`: Audio sample rate (Hz)
-- `speaking_rate`: Speed of speech (0.5-2.0)
-- `pitch`: Pitch adjustment (0.5-2.0)
-- `volume`: Output volume (0.0-1.0)
+- `speaking_rate`: Speed of speech (0.5-2.0, default 0.95 for clarity)
+- `pitch`: Pitch adjustment (-0.5 to 0.5 for Sarvam API, default 0.0 = natural)
+- `volume`: Output volume (0.1-2.5, default 0.95)
 
 ### 2. **audio_output.py** - Output Management
 Handles audio output streaming and buffering:
@@ -231,8 +232,9 @@ SARVAM_API_KEY=sk_xxx
 SARVAM_TTS_MODEL=bulbul:v3
 SARVAM_DEFAULT_VOICE=priya
 TTS_SAMPLE_RATE=16000
-TTS_SPEAKING_RATE=1.0
-TTS_PITCH=1.0
+TTS_SPEAKING_RATE=0.95       # Slower for clarity (0.5-2.0)
+TTS_PITCH=0.0                # Natural pitch (-0.5 to 0.5) ⚠️ CRITICAL: Sarvam rejects values outside this range!
+TTS_VOLUME=0.95              # Slightly lower for natural tone (0.1-2.5)
 ```
 
 ---
