@@ -275,8 +275,8 @@ def seed_database():
         try:
             # 1. Create Apollo tenant
             apollo = Tenant(
-                name='Apollo',
-                did='1800-123-4567',
+                name='Apollo Healthcare Services',
+                did='07971100726',  # 🔥 DNID for Apollo Hospital
                 greeting_en='Welcome to Apollo Diagnostics. How can I help you today?',
                 greeting_hi='अपोलो डायग्नोस्टिक्स में आपका स्वागत है। आज मैं आपकी कैसे मदद कर सकता हूँ?',
                 greeting_bn='Apollo ডায়াগনস্টিক্সে স্বাগতম। আজ আমি আপনাকে কীভাবে সাহায্য করতে পারি?',
