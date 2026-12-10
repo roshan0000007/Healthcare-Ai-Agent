@@ -136,14 +136,27 @@ async def handle_stasis_start(event: Dict[str, Any]) -> bool:
         
         # 🔥 WRAP DB OPERATIONS IN APP CONTEXT
         with app.app_context():
+            # 🔥 DEBUG: Log extracted DNID
+            log.info(f"[CALL] Extracted DNID: '{dnid}' (type: {type(dnid).__name__}, len: {len(dnid) if dnid else 0})")
+            
             tenant = TenantResolver.resolve_by_did(dnid)
             if not tenant:
-                reason = f"Tenant not found for DNID: {dnid}"
-                log.error(f"[CALL] tenant_id resolution FAILED {call_id}: {reason}")
-                return False
+                # 🔥 TRY WITH LEADING ZERO IF NOT FOUND
+                if dnid and not dnid.startswith('0'):
+                    dnid_with_zero = '0' + dnid
+                    log.info(f"[CALL] Retrying with leading zero: '{dnid_with_zero}'")
+                    tenant = TenantResolver.resolve_by_did(dnid_with_zero)
+                    if tenant:
+                        dnid = dnid_with_zero  # Update DNID for rest of flow
+                        log.info(f"[CALL] ✓ Found with leading zero: tenant_id {tenant.id}")
+                
+                if not tenant:
+                    reason = f"Tenant not found for DNID: {dnid} (and tried with leading zero if applicable)"
+                    log.error(f"[CALL] tenant_id resolution FAILED {call_id}: {reason}")
+                    return False
             
             tenant_id = tenant.id
-            log.info(f"[CALL] tenant_id resolved {call_id}: DNID {dnid} → tenant_id {tenant_id} ({tenant.name})")
+            log.info(f"[CALL] ✓ tenant_id resolved {call_id}: DNID '{dnid}' → tenant_id {tenant_id} ({tenant.name})")
             
             # 🔥 CREATE CALLLOG IMMEDIATELY FOR TENANT TRACKING
             try:
@@ -156,7 +169,7 @@ async def handle_stasis_start(event: Dict[str, Any]) -> bool:
                 )
                 db.session.add(call_log)
                 db.session.commit()
-                log.info(f"[CALL] CallLog created {call_id}: tenant_id={tenant_id}, did={dnid}")
+                log.info(f"[CALL] ✓ CallLog created {call_id}: tenant_id={tenant_id}, did={dnid}")
             except Exception as db_error:
                 log.error(f"[CALL] CallLog creation error {call_id}: {db_error}")
                 # Continue anyway - CallLog creation is non-critical for call flow
