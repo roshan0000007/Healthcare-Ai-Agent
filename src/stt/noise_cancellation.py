@@ -285,8 +285,8 @@ class VoiceActivityDetection:
     """Voice Activity Detection (VAD) - detects speech vs silence"""
     
     def __init__(self, 
-                 energy_threshold: float = 0.0001,  # 🔥 REDUCED: 0.02 → 0.0001 (too strict was filtering out speech)
-                 zcr_threshold: float = 0.05,       # 🔥 REDUCED: 0.1 → 0.05 (more sensitive to speech patterns)
+                 energy_threshold: float = 0.00001,  # 🔥 ULTRA-LOWERED: 0.0001 → 0.00001 (100x lower!)
+                 zcr_threshold: float = 0.01,        # 🔥 ULTRA-LOWERED: 0.05 → 0.01 (5x lower!)
                  frame_size: int = 512):
         """Initialize VAD
         
@@ -370,8 +370,8 @@ class VoiceActivityDetection:
             confidence = num_speech_frames / total_frames if total_frames > 0 else 0.0
             
             # Determine if audio contains speech
-            # 🔥 LOWERED: 0.3 → 0.1 (30% → 10% threshold - more permissive for quiet voices)
-            is_speech = confidence > 0.1  
+            # 🔥 ULTRA-LOWERED: 0.1 → 0.01 (10% → 1% of frames need speech - catch ANY voice activity!)
+            is_speech = confidence > 0.01  
             
             logger.debug(f"[VAD] Detection: is_speech={is_speech}, confidence={confidence:.2f}, speech_frames={num_speech_frames}/{total_frames}")
             

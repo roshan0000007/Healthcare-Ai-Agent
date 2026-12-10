@@ -169,28 +169,34 @@ async def _wait_for_complete_utterance(call_id: str, stt_manager, min_speech_ms:
                 # Audio detected
                 if last_audio_time is None:
                     logger.info(f"[ConvOrch] ✅ Audio detected! ({frame_count} frames, {duration_ms:.0f}ms)")
+                    last_audio_time = time.time()  # Mark when speech started
+                else:
+                    # Keep resetting the timeout clock as long as we keep getting frames
+                    last_audio_time = time.time()
                 
-                last_audio_time = time.time()
-                
-                # Once we have enough speech, check for silence timeout
+                # Once we have enough speech accumulated (200ms+), start listening for silence
                 if duration_ms >= min_speech_ms:
+                    # We have minimum speech, now wait for 500ms of silence to detect end of utterance
+                    # This handles natural speech pauses
+                    pass  # Continue to next loop iteration to check for silence
+            else:
+                # No new frames in this poll cycle
+                if last_audio_time:
+                    # Calculate time since last frame arrived
                     silence_duration = (time.time() - last_audio_time) * 1000
                     
-                    if silence_duration >= silence_timeout_ms:
+                    # If we have minimum speech AND silence_timeout triggered
+                    if duration_ms >= min_speech_ms and silence_duration >= silence_timeout_ms:
                         # End of utterance detected
                         audio = stt_session.audio_buffer.get_buffer_data()
                         stt_session.audio_buffer.clear()
-                        logger.info(f"[ConvOrch] ✅ Utterance complete: {duration_ms:.0f}ms speech, {silence_duration:.0f}ms silence, {len(audio)} bytes")
+                        logger.info(f"[ConvOrch] ✅ Utterance complete: {duration_ms:.0f}ms speech + {silence_duration:.0f}ms silence, {len(audio)} bytes")
                         return audio
-            else:
-                # No audio yet
-                if last_audio_time:
-                    silence_duration = (time.time() - last_audio_time) * 1000
-                    if silence_duration >= silence_timeout_ms:
-                        # Return what we have
+                    elif duration_ms >= 15000:
+                        # Long speech (15s+) - return even without silence to avoid delays
                         audio = stt_session.audio_buffer.get_buffer_data()
                         stt_session.audio_buffer.clear()
-                        logger.info(f"[ConvOrch] ✅ Silence detected, returning buffered audio ({len(audio)} bytes)")
+                        logger.info(f"[ConvOrch] ✅ Long speech detected: {duration_ms:.0f}ms (returning without silence), {len(audio)} bytes")
                         return audio
         
         # Max duration reached
