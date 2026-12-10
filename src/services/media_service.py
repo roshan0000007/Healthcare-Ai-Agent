@@ -356,6 +356,51 @@ class MediaSession:
             logger.error(f"[RTP-ENDPOINT] ❌ Error setting remote endpoint: {e}")
             return False
     
+    async def _wait_for_remote_endpoint(self, timeout_seconds: float = 1.5) -> bool:
+        """
+        Wait for Asterisk's ExternalMedia RTP endpoint to be established
+        
+        CRITICAL FIX FOR MISSING DTMF MENU:
+        - After StasisStart, ExternalMedia channel takes ~200-500ms to initialize
+        - Remote IP/Port are populated when first RTP packet is received
+        - System was sending DTMF menu before endpoint was ready, causing silent failure
+        - This polls for endpoint readiness before transmitting audio
+        
+        Args:
+            timeout_seconds: Max seconds to wait (default 1.5s)
+            
+        Returns:
+            True if endpoint ready, False on timeout
+        """
+        import time
+        
+        start_time = time.monotonic()
+        poll_interval = 0.05  # 50ms polls
+        attempt = 0
+        
+        while (time.monotonic() - start_time) < timeout_seconds:
+            attempt += 1
+            
+            if self.remote_ip and self.remote_port:
+                elapsed_ms = (time.monotonic() - start_time) * 1000
+                logger.info(f"[RTP-ENDPOINT-WAIT] ✅ Endpoint ready on attempt {attempt} after {elapsed_ms:.0f}ms")
+                logger.info(f"[RTP-ENDPOINT-WAIT]    Asterisk RTP: {self.remote_ip}:{self.remote_port}")
+                return True
+            
+            if attempt == 1:
+                logger.info(f"[RTP-ENDPOINT-WAIT] ⏳ Waiting for Asterisk ExternalMedia endpoint...")
+                logger.info(f"[RTP-ENDPOINT-WAIT]    Currently: {self.remote_ip}:{self.remote_port}")
+            
+            await asyncio.sleep(poll_interval)
+        
+        # Timeout reached
+        elapsed_ms = (time.monotonic() - start_time) * 1000
+        logger.error(f"[RTP-ENDPOINT-WAIT] ❌ Endpoint not ready after {elapsed_ms:.0f}ms ({attempt} attempts)")
+        logger.error(f"[RTP-ENDPOINT-WAIT]    Remote IP: {self.remote_ip}")
+        logger.error(f"[RTP-ENDPOINT-WAIT]    Remote Port: {self.remote_port}")
+        logger.error(f"[RTP-ENDPOINT-WAIT]    Cannot send audio - Asterisk not responding")
+        return False
+    
     async def send_audio_response(self, audio_data: bytes) -> bool:
         """
         Send TTS audio response to caller via RTP
@@ -366,6 +411,8 @@ class MediaSession:
         - Maintain RTP stream state (sequence, timestamp, SSRC)
         - Pace frames at 20ms with monotonic clock
         - Return False if no remote endpoint
+        
+        CRITICAL: Wait for remote endpoint to be ready before sending (fixes missing DTMF menu)
         
         Args:
             audio_data: Audio bytes (WAV PCM 16-bit or µ-law pre-encoded)
@@ -390,12 +437,19 @@ class MediaSession:
             logger.info(f"[RTP-TX]    Audio Size: {len(audio_data)} bytes")
             logger.info(f"[RTP-TX]    Socket Status: {'OK' if self._udp_socket else 'NOT INITIALIZED'}")
             
-            # Check if remote endpoint is configured
+            # 🔥 CRITICAL FIX: Wait for Asterisk ExternalMedia endpoint to be ready
+            # This fixes the missing DTMF menu issue (sending before endpoint initialized)
             if not self.remote_ip or not self.remote_port:
-                logger.error(f"[RTP-TX] ❌ Remote endpoint not configured: {self.remote_ip}:{self.remote_port}")
-                logger.error(f"[RTP-TX]    Cannot transmit audio without knowing where to send it")
-                logger.error(f"[RTP-TX]    Call ID: {self.call_id}")
-                return False
+                logger.info(f"[RTP-TX] ⏳ Remote endpoint not ready yet, waiting...")
+                endpoint_ready = await self._wait_for_remote_endpoint(timeout_seconds=1.5)
+                
+                if not endpoint_ready:
+                    logger.error(f"[RTP-TX] ❌ Remote endpoint not ready after timeout")
+                    logger.error(f"[RTP-TX]    Call ID: {self.call_id}")
+                    logger.error(f"[RTP-TX]    Cannot send DTMF menu or any audio without Asterisk RTP endpoint")
+                    return False
+            
+            logger.info(f"[RTP-TX] ✅ Remote endpoint ready: {self.remote_ip}:{self.remote_port}")
             
             logger.info(f"[RTP-TX] 🔊 Sending audio response to {self.remote_ip}:{self.remote_port}")
             

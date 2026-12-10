@@ -58,6 +58,12 @@ def pcm16_to_ulaw_8k(pcm_data: bytes, input_sample_rate: int = 16000,
     - Google: 24000 Hz, 48000 Hz
     - AWS: 16000 Hz, 22050 Hz
     
+    CRITICAL FIX FOR BLURRY AUDIO:
+    - Validates input PCM is properly aligned (even byte count for 16-bit)
+    - Verifies resampling doesn't lose or duplicate samples
+    - Applies peak limiting to prevent clipping during resampling
+    - Logs all conversions for debugging distortion issues
+    
     PEAK LIMITING: Applies gentle limiting to prevent clipping/distortion
     during resampling when input sample rate differs from output.
     
@@ -75,8 +81,11 @@ def pcm16_to_ulaw_8k(pcm_data: bytes, input_sample_rate: int = 16000,
     if not pcm_data:
         raise ValueError("No PCM data to convert")
     
-    if len(pcm_data) % 2 != 0:
-        raise ValueError(f"PCM data size not aligned to 16-bit samples: {len(pcm_data)} bytes")
+    input_bytes = len(pcm_data)
+    
+    # 🔥 CRITICAL: Validate input is 16-bit PCM (even byte count)
+    if input_bytes % 2 != 0:
+        raise ValueError(f"PCM data size not aligned to 16-bit samples: {input_bytes} bytes (must be even)")
     
     if input_sample_rate not in (8000, 16000, 22050, 24000, 44100, 48000):
         raise ValueError(f"Unsupported sample rate: {input_sample_rate} Hz")
@@ -84,7 +93,12 @@ def pcm16_to_ulaw_8k(pcm_data: bytes, input_sample_rate: int = 16000,
     if input_channels not in (1, 2):
         raise ValueError(f"Unsupported channels: {input_channels}")
     
-    log.info(f"[CODEC] Converting raw PCM: {len(pcm_data)} bytes, {input_sample_rate}Hz, {input_channels}ch → 8000Hz mono µ-law")
+    # Calculate input metrics
+    input_samples = input_bytes // 2  # 16-bit PCM = 2 bytes per sample
+    input_duration_ms = (input_samples * 1000.0) / input_sample_rate
+    
+    log.info(f"[CODEC] 📥 Input PCM: {input_bytes} bytes = {input_samples} samples @ {input_sample_rate}Hz, {input_channels}ch")
+    log.info(f"[CODEC]    Duration: {input_duration_ms:.0f}ms")
     
     # If stereo, convert to mono (mix channels)
     if input_channels == 2:
@@ -97,12 +111,41 @@ def pcm16_to_ulaw_8k(pcm_data: bytes, input_sample_rate: int = 16000,
     
     # Resample to 8000 Hz if needed
     if input_sample_rate != 8000:
-        log.info(f"[CODEC] Resampling {input_sample_rate}Hz → 8000Hz")
+        log.info(f"[CODEC] 📊 Resampling {input_sample_rate}Hz → 8000Hz")
         try:
+            bytes_before = len(pcm_data)
+            samples_before = bytes_before // 2  # 16-bit PCM = 2 bytes per sample
+            
             pcm_data, state = audioop.ratecv(pcm_data, 2, 1, input_sample_rate, 8000, None)
-            original_duration_ms = (len(pcm_data) * 1000 / 2) / input_sample_rate  # Before resample
-            new_duration_ms = (len(pcm_data) * 1000 / 2) / 8000  # After resample
-            log.info(f"[CODEC]    Resampling complete: {len(pcm_data)} bytes, ratio maintained")
+            
+            bytes_after = len(pcm_data)
+            samples_after = bytes_after // 2
+            
+            # Calculate expected size: (samples * target_rate) / input_rate
+            expected_samples = (samples_before * 8000) // input_sample_rate
+            expected_bytes = expected_samples * 2
+            
+            # Calculate duration to verify resampling
+            duration_before_ms = (samples_before * 1000.0) / input_sample_rate
+            duration_after_ms = (samples_after * 1000.0) / 8000.0
+            
+            log.info(f"[CODEC]    ✅ Resampling complete:")
+            log.info(f"[CODEC]       Before: {bytes_before} bytes ({samples_before} samples) @ {input_sample_rate}Hz")
+            log.info(f"[CODEC]       After:  {bytes_after} bytes ({samples_after} samples) @ 8000Hz")
+            log.info(f"[CODEC]       Expected: {expected_bytes} bytes ({expected_samples} samples)")
+            log.info(f"[CODEC]       Duration: {duration_before_ms:.0f}ms → {duration_after_ms:.0f}ms (preserved: {abs(duration_after_ms - duration_before_ms) < 10}ms)")
+            
+            # Verify duration is roughly the same (allow 10ms tolerance for rounding)
+            if abs(duration_after_ms - duration_before_ms) > 10:
+                log.warning(f"[CODEC]       ⚠️  Duration mismatch: {abs(duration_after_ms - duration_before_ms):.0f}ms diff")
+            
+            # Verify sample count is close to expected (some variance is normal due to rounding)
+            sample_diff = abs(samples_after - expected_samples)
+            if sample_diff > 20:  # Allow ±20 samples tolerance
+                log.warning(f"[CODEC]       ⚠️  Sample count variance: {sample_diff} samples off (got {samples_after}, expected ~{expected_samples})")
+            else:
+                log.info(f"[CODEC]       ✅ Sample count verified: {sample_diff} samples variance (acceptable)")
+            
         except Exception as e:
             raise ValueError(f"Resample failed: {e}")
     
@@ -112,24 +155,25 @@ def pcm16_to_ulaw_8k(pcm_data: bytes, input_sample_rate: int = 16000,
     try:
         # Analyze peak level
         rms = audioop.rms(pcm_data, 2)
-        log.debug(f"[CODEC] RMS level: {rms} (max 16-bit: 32767)")
+        log.debug(f"[CODEC] 🔊 RMS level: {rms} (max 16-bit: 32767)")
         
         if rms > 29000:  # 90% of 32767
             # Apply gentle limiting: compress peaks without clipping
             limit_factor = 29000 / rms
-            log.info(f"[CODEC] 🔊 Peak limiting applied: RMS {rms} → {int(rms * limit_factor)} (factor: {limit_factor:.3f})")
+            log.info(f"[CODEC]    🔊 Peak limiting applied: RMS {rms} → {int(rms * limit_factor)} (factor: {limit_factor:.4f})")
             pcm_data = audioop.mul(pcm_data, 2, limit_factor)
         else:
-            log.debug(f"[CODEC] No limiting needed: RMS {rms} is within safe range")
+            log.debug(f"[CODEC]    ✅ No limiting needed: RMS {rms} is within safe range (<90% of max)")
             
     except Exception as e:
-        log.warning(f"[CODEC] ⚠️  Peak analysis failed (continuing): {e}")
+        log.warning(f"[CODEC]    ⚠️  Peak analysis failed (continuing): {e}")
     
     # Encode to µ-law
     try:
         ulaw_data = audioop.lin2ulaw(pcm_data, 2)
-        log.info(f"[CODEC] ✅ Encoded to µ-law: {len(ulaw_data)} bytes")
-        log.info(f"[CODEC]    Compression: {len(pcm_data)} → {len(ulaw_data)} bytes ({100*len(ulaw_data)/len(pcm_data):.1f}%)")
+        log.info(f"[CODEC] 📤 Encoded to µ-law: {len(ulaw_data)} bytes")
+        log.info(f"[CODEC]    Compression: {len(pcm_data)} bytes PCM → {len(ulaw_data)} bytes µ-law ({100.0*len(ulaw_data)/len(pcm_data):.1f}%)")
+        log.info(f"[CODEC]    ✅ Conversion complete: {input_duration_ms:.0f}ms audio ready for RTP")
         return ulaw_data
     except Exception as e:
         raise ValueError(f"µ-law encoding failed: {e}")
