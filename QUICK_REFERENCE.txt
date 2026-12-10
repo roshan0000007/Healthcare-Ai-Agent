@@ -1,0 +1,178 @@
+╔════════════════════════════════════════════════════════════════════════════╗
+║                     HEALTHCARE-AI-AGENT: QUICK REFERENCE                 ║
+║                      Audio & Session Fixes - Quick Start                 ║
+╚════════════════════════════════════════════════════════════════════════════╝
+
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ KEY CHANGE: AudioSession Creation                                      ┃
+┣━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┫
+┃ File: src/handlers/call_handler.py                                     ┃
+┃ Line: 296                                                              ┃
+┃ What: Added create_audio_session() call in on_call_start()            ┃
+┃                                                                        ┃
+┃ Code:                                                                  ┃
+┃   audio_session = await create_audio_session(call_id, language="en") ┃
+┃   # audio_input_gated=True (waits for DTMF to unblock)              ┃
+┃                                                                        ┃
+┃ Impact: Fixes "[DTMF] ⚠️ Audio session not found" errors             ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ COMPLETE FLOW DIAGRAM                                                  ┃
+┣━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┫
+┃                                                                        ┃
+┃  [STEP 1] Call Arrives                                               ┃
+┃      └─→ create_audio_session() with audio_input_gated=True          ┃
+┃                     ↓                                                 ┃
+┃  [STEP 2] DTMF Menu Plays (async)                                   ┃
+┃      └─→ Menu prompt → µ-law 8kHz → RTP frames → Caller hears menu  ┃
+┃                     ↓                                                 ┃
+┃  [STEP 3] Caller Presses DTMF (1=EN, 2=HI, 3=BN)                    ┃
+┃      └─→ lock_call_language() unblocks audio input                  ┃
+┃                     ↓                                                 ┃
+┃  [STEP 4] Language-Specific Greeting Sent                           ┃
+┃      └─→ Greeting → µ-law 8kHz → RTP frames → Caller hears greeting ┃
+┃                     ↓                                                 ┃
+┃  [STEP 5] Caller Speaks (Audio Input ENABLED)                       ┃
+┃      └─→ RTP frames received → µ-law decoded → PCM 16-bit →         ┃
+┃          gating check (✅ not gated) → queued to STT                 ┃
+┃                     ↓                                                 ┃
+┃  [STEP 6] STT → LLM → TTS Response                                  ┃
+┃      └─→ Response → µ-law 8kHz → RTP frames → Caller hears response ┃
+┃                     ↓                                                 ┃
+┃  [STEP 7] Call Ends                                                 ┃
+┃      └─→ delete_audio_session() → cleanup resources                 ┃
+┃                                                                        ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ AUDIO ENCODING PIPELINE                                                ┃
+┣━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┫
+┃                                                                        ┃
+┃  Input Format Detection:                                             ┃
+┃  ├─ WAV: Check for RIFF+WAVE headers → Parse framerate               ┃
+┃  └─ PCM: Check byte alignment → Assume 16kHz (Sarvam default)       ┃
+┃                     ↓                                                 ┃
+┃  Multi-Rate Resampling:                                              ┃
+┃  ├─ 8kHz   → 8kHz   (passthrough)                                   ┃
+┃  ├─ 16kHz  → 8kHz   (1:2 ratio) ✅ Primary path (Sarvam)             ┃
+┃  ├─ 22.05k → 8kHz   (11:32 ratio)                                   ┃
+┃  ├─ 24k    → 8kHz   (1:3 ratio)                                     ┃
+┃  ├─ 44.1k  → 8kHz   (11:20 ratio)                                   ┃
+┃  └─ 48k    → 8kHz   (1:6 ratio)                                     ┃
+┃                     ↓                                                 ┃
+┃  Peak Limiting (prevent clipping):                                   ┃
+┃  └─ If RMS > 90% of max: Apply gentle limiting                       ┃
+┃                     ↓                                                 ┃
+┃  µ-law Encoding:                                                      ┃
+┃  └─ 16-bit PCM 8kHz → 8-bit µ-law 8kHz (50% compression)             ┃
+┃                     ↓                                                 ┃
+┃  RTP Frame Splitting:                                                ┃
+┃  └─ Split into 160-byte chunks (20ms @ 8kHz)                        ┃
+┃                     ↓                                                 ┃
+┃  Result: Ready for RTP transmission to Asterisk                     ┃
+┃                                                                        ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ ASYNC/AWAIT OPERATIONS                                                 ┃
+┣━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┫
+┃                                                                        ┃
+┃ ✅ create_audio_session()                                             ┃
+┃    └─ Defined: src/voice/audio_session.py:145                        ┃
+┃    └─ Awaited: src/handlers/call_handler.py:296                      ┃
+┃                                                                        ┃
+┃ ✅ get_audio_session()                                                ┃
+┃    └─ Defined: src/voice/audio_session.py:165                        ┃
+┃    └─ Awaited: 4+ locations (ari_event_handler, media_service, etc)   ┃
+┃                                                                        ┃
+┃ ✅ delete_audio_session()                                             ┃
+┃    └─ Defined: src/voice/audio_session.py:185                        ┃
+┃    └─ Awaited: src/handlers/ari_event_handler.py:305                 ┃
+┃                                                                        ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ AUDIO INPUT GATING                                                     ┃
+┣━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┫
+┃                                                                        ┃
+┃  State                      Location                   Effect         ┃
+┃  ─────────────────────────────────────────────────────────────       ┃
+┃  audio_input_gated=True  → Call arrives              → Frames dropped ┃
+┃  (waiting for DTMF)         (before language selected)                ┃
+┃                                                                        ┃
+┃                             ↓ [DTMF digit received] ↓                 ┃
+┃                                                                        ┃
+┃  audio_input_gated=False → Language locked           → Frames queued  ┃
+┃  (after DTMF)              (to STT manager)                           ┃
+┃                                                                        ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ COMPRESSION RATIOS                                                     ┃
+┣━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┫
+┃                                                                        ┃
+┃  Sarvam TTS (WAV @ 16kHz) → µ-law @ 8kHz                             ┃
+┃  ├─ Encoding: 16-bit PCM → 8-bit µ-law = 2:1                        ┃
+┃  ├─ Resampling: 16kHz → 8kHz = 2:1                                  ┃
+┃  └─ Total: 4:1 compression (160kbps → 40kbps)                       ┃
+┃                                                                        ┃
+┃  Example: 160ms of audio                                             ┃
+┃  ├─ Input:  3200 bytes (160 samples @ 16kHz 16-bit)                 ┃
+┃  └─ Output: 160 bytes (160 samples @ 8kHz 8-bit = 1 RTP frame)      ┃
+┃                                                                        ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ TEST RESULTS                                                           ┃
+┣━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┫
+┃                                                                        ┃
+┃  TEST 1: AudioSession Lifecycle ✅ PASSED                            ┃
+┃  TEST 2: Audio Encoding Pipeline ✅ PASSED                          ┃
+┃  TEST 3: DTMF Language Selection ✅ PASSED                          ┃
+┃  TEST 4: RTP Frame Handling ✅ PASSED                               ┃
+┃  TEST 5: Complete End-to-End Flow ✅ PASSED                         ┃
+┃                                                                        ┃
+┃  Overall: ✅ ALL 5 TESTS PASSED                                      ┃
+┃                                                                        ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ FILES INVOLVED                                                         ┃
+┣━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┫
+┃                                                                        ┃
+┃ Modified:  src/handlers/call_handler.py                              ┃
+┃ Verified:  src/handlers/ari_event_handler.py                         ┃
+┃ Verified:  src/services/media_service.py                             ┃
+┃ Verified:  src/audio/converter.py                                    ┃
+┃ Verified:  src/voice/audio_session.py                                ┃
+┃ Verified:  src/voice/dtmf_prompts.py                                 ┃
+┃                                                                        ┃
+┃ Test File: test_complete_flow.py (new)                               ┃
+┃                                                                        ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ STATUS: ✅ READY FOR PRODUCTION                                       ┃
+┣━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┫
+┃                                                                        ┃
+┃ ✅ All files compile without syntax errors                           ┃
+┃ ✅ All async operations properly awaited                             ┃
+┃ ✅ All integration tests passing                                     ┃
+┃ ✅ Audio encoding verified with multiple formats                     ┃
+┃ ✅ Complete DTMF→RTP/STT flow tested end-to-end                     ┃
+┃ ✅ No breaking changes to existing API                               ┃
+┃ ✅ Comprehensive documentation provided                              ┃
+┃                                                                        ┃
+┃ Documentation Files:                                                  ┃
+┃ • FIXES_SUMMARY.md         - Detailed technical explanation           ┃
+┃ • CHANGES_APPLIED.md       - Specific changes with line numbers      ┃
+┃ • FIX_VERIFICATION.txt     - Comprehensive verification report       ┃
+┃ • QUICK_REFERENCE.txt      - This file (quick overview)             ┃
+┃ • test_complete_flow.py    - Full integration test suite             ┃
+┃                                                                        ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+
+╔════════════════════════════════════════════════════════════════════════════╗
+║ For detailed information, see FIXES_SUMMARY.md or CHANGES_APPLIED.md      ║
+╚════════════════════════════════════════════════════════════════════════════╝

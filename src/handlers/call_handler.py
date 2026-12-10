@@ -288,6 +288,21 @@ class CallHandler:
             # Initialize LLM failover service for this call (service not yet available, skipping)
             log.debug(f"[CallHandler] 🤖 LLM failover service not yet available, skipping")
             
+            # 🔧 CRITICAL: Create AudioSession for language selection and gating
+            try:
+                from ..voice.audio_session import create_audio_session
+                
+                # Create AudioSession BEFORE media - this gates incoming audio until DTMF selects language
+                audio_session = await create_audio_session(call_id, language="en")
+                if audio_session:
+                    log.info(f"[CallHandler] ✅ AudioSession created for {call_id}: language locked=False, audio_input_gated=True")
+                    log.info(f"[CallHandler]    └─ Audio input is BLOCKED until DTMF digit selects language")
+                else:
+                    log.warning(f"[CallHandler] ⚠️  Failed to create AudioSession for {call_id}")
+                    
+            except Exception as e:
+                log.warning(f"[CallHandler] Error creating AudioSession: {e}")
+            
             # 🔧 CRITICAL: Create media (RTP) session for audio streaming
             try:
                 from ..services.media_service import get_media_service, MediaConfig
