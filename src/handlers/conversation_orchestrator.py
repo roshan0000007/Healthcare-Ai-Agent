@@ -67,9 +67,9 @@ async def start_conversation_orchestrator(call_id: str, language: str = "en") ->
         
         # ========== MAIN CONVERSATION LOOP ==========
         turn_number = 0
-        MIN_SPEECH_MS = 300           # Minimum 300ms of speech
-        SILENCE_TIMEOUT_MS = 800      # 800ms silence = end utterance
-        MAX_UTTERANCE_MS = 30000      # 30 second max
+        MIN_SPEECH_MS = 200           # Minimum 200ms of speech (more lenient)
+        SILENCE_TIMEOUT_MS = 500      # 500ms silence = end utterance (FAST!)
+        MAX_UTTERANCE_MS = 15000      # 15 second max (not 30)
         
         while True:
             turn_number += 1
@@ -223,7 +223,7 @@ async def _transcribe_utterance(stt_manager, call_id: str, audio_data: bytes) ->
         
         # Process with timeout
         result = await asyncio.wait_for(
-            stt_manager._processor.process_buffer(buffer),
+            stt_manager.processor.process_buffer(buffer),
             timeout=10.0
         )
         
