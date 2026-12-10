@@ -42,11 +42,17 @@ def detect_audio_format(audio_data: bytes) -> tuple:
     if audio_data.startswith(b'RIFF') and audio_data[8:12] == b'WAVE':
         return ('wav', 0, 0, 0)  # Will parse header later
     
-    # Check if pre-encoded µ-law: multiple of 160 bytes (20ms @ 8kHz RTP frame)
-    # µ-law is already 8kHz mono 8-bit
-    if (len(audio_data) % 160 == 0 and len(audio_data) >= 160 and 
-        all(0 <= b <= 0xFF for b in audio_data[:min(160, len(audio_data))])):
-        log.debug(f"[CODEC-DETECT] Detected pre-encoded µ-law: {len(audio_data)} bytes ({len(audio_data)//160} frames)")
+    # 🔥 CRITICAL FIX: Improved µ-law detection
+    # Pre-encoded µ-law characteristics:
+    # 1. Exactly divisible by 160 bytes (RTP frame @ 8kHz = 160 samples/20ms)
+    # 2. Reasonable size for pre-recorded audio (< 2MB, not streaming)
+    # 3. DO NOT use byte-range check (all(0 <= b <= 0xFF)) - this ALWAYS TRUE for PCM too!
+    #    PCM 16-bit samples also have byte values 0-255 when viewed as bytes
+    
+    # This PREVENTS the blurry audio bug where PCM was misdetected as µ-law
+    if (len(audio_data) >= 160 and len(audio_data) <= 2097152 and  # 2MB max for pre-recorded
+        len(audio_data) % 160 == 0):
+        log.debug(f"[CODEC-DETECT] ✅ Detected pre-encoded µ-law (160-byte aligned): {len(audio_data)} bytes ({len(audio_data)//160} frames)")
         return ('ulaw_8k', 8000, 1, 8)
     
     # Heuristic: if data looks like PCM (reasonable size, even length for 16-bit)

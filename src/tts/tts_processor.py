@@ -182,7 +182,7 @@ class TTSProcessor:
                 "text": text,
                 "language_code": self._map_language_code(language),
                 "speaker": voice,
-                "pitch": 0.0,  # Force to valid range (-0.5 to 0.5), ignore config
+                "pitch": self.config.pitch,  # Use configured pitch value
                 "pace": self.config.speaking_rate,
                 "loudness": self.config.volume,
                 "output_audio_codec": "wav"
@@ -202,6 +202,13 @@ class TTSProcessor:
                 audio_data = await response.read()
                 
                 processing_time = (time.time() - start_time) * 1000
+                
+                # 🔥 DEBUG: Log actual Sarvam response format
+                logger.debug(f"[TTSProcessor] Sarvam raw response: {len(audio_data)} bytes")
+                logger.debug(f"[TTSProcessor]    First 50 bytes (hex): {audio_data[:50].hex()}")
+                logger.debug(f"[TTSProcessor]    First 50 bytes (ascii): {repr(audio_data[:50])}")
+                logger.debug(f"[TTSProcessor]    Starts with RIFF: {audio_data.startswith(b'RIFF')}")
+                logger.debug(f"[TTSProcessor]    Response content-type: {response.content_type}")
                 
                 # 🔥 CRITICAL FIX: Calculate duration based on ACTUAL audio format
                 # Sarvam returns WAV format (with RIFF header), not raw PCM

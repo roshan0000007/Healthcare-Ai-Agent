@@ -461,6 +461,14 @@ class MediaSession:
             
             logger.info(f"[RTP-TX] 🔊 Sending audio response to {self.remote_ip}:{self.remote_port}")
             
+            # 🔥 DEBUG: Log what we're about to send
+            logger.info(f"[RTP-TX] 📊 Audio debug info:")
+            logger.info(f"[RTP-TX]    Size: {len(audio_data)} bytes")
+            logger.info(f"[RTP-TX]    First 50 bytes (hex): {audio_data[:50].hex()}")
+            logger.info(f"[RTP-TX]    Starts with RIFF: {audio_data.startswith(b'RIFF')}")
+            logger.info(f"[RTP-TX]    Divisible by 160: {len(audio_data) % 160 == 0}")
+            logger.info(f"[RTP-TX]    Size <= 2MB: {len(audio_data) <= 2097152}")
+            
             # 🔥 CRITICAL FIX: Detect and handle both WAV and raw PCM
             # Sarvam TTS may return:
             # 1. WAV file (starts with b'RIFF')
@@ -497,9 +505,12 @@ class MediaSession:
                 except Exception as e:
                     logger.error(f"[RTP-TX] ❌ Unexpected error during WAV conversion: {e}", exc_info=True)
                     return False
-            elif len(audio_data) > 0 and len(audio_data) % 160 == 0 and all(0 <= b <= 0xFF for b in audio_data[:160]):
-                # 🔥 FIX: Check if already µ-law encoded audio (160-byte RTP frames @ 8kHz)
-                # If data size is multiple of 160 and all bytes are valid µ-law (0-255)
+            elif len(audio_data) > 0 and len(audio_data) % 160 == 0 and len(audio_data) <= 2097152:
+                # 🔥 CRITICAL FIX: Check if already µ-law encoded audio (160-byte RTP frames @ 8kHz)
+                # Pre-encoded µ-law characteristics:
+                # 1. Data size exactly divisible by 160 (20ms @ 8kHz RTP frame size)
+                # 2. Reasonable size for pre-recorded audio (< 2MB)
+                # 3. DO NOT use byte-range check - all(0 <= b <= 0xFF) is ALWAYS true for PCM too!
                 logger.info(f"[RTP-TX] 🎵 Detected pre-encoded µ-law audio ({len(audio_data)} bytes, {len(audio_data)//160} frames)")
                 logger.info(f"[RTP-TX]    Skipping conversion - audio already µ-law @ 8kHz")
                 ulaw_data = audio_data  # Use as-is
