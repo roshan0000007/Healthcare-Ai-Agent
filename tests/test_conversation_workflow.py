@@ -23,7 +23,7 @@ from typing import Optional
 import sys
 sys.path.insert(0, '/d:/Apollo Healthcare')
 
-from src.models.call_session import (
+from src.session_manager import (
     CallSession, CallState, BookingStatus, BookingState,
     ConversationTurn, create_call_session, delete_call_session
 )

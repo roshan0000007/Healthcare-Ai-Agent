@@ -73,6 +73,7 @@ class ConversationStateMachine:
             from ..tts import get_tts_manager
             from ..llm.orchestrator import ConversationManager
             from ..voice.receptionist_flow import ReceptionistFlow
+            from ..session_manager import CallState  # Update import
             
             stt_manager = get_stt_manager()
             tts_manager = get_tts_manager()

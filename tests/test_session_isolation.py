@@ -18,7 +18,7 @@ from typing import List
 import sys
 sys.path.insert(0, '/d:/Apollo Healthcare')
 
-from src.models.call_session import (
+from src.session_manager import (
     CallSession, CallState, BookingStatus, BookingState,
     create_call_session, get_call_session, delete_call_session, get_active_session_count
 )
