@@ -243,6 +243,7 @@ class ReceptionistFlow:
         """Generate natural response based on conversation state
         
         🔥 CRITICAL FIX: Now calls LLM ConversationManager instead of hardcoded responses
+        🔥 FLASK CONTEXT FIX: Wraps database access in app context for async calls
         
         Returns the most appropriate response without delays.
         """
@@ -250,32 +251,38 @@ class ReceptionistFlow:
             # 🔥 IMPORT LLM MANAGER
             from ..llm.orchestrator import ConversationManager
             from ..models import CallLog
+            from ..app import create_app
             
-            # Get tenant_id from call log
-            call_log = CallLog.query.filter_by(call_id=self.call_id).first()
-            if not call_log:
-                logger.error(f"[ReceptionistFlow] ❌ Call log not found for {self.call_id}")
-                return "I'm having trouble processing that. Can you repeat?"
+            # 🔥 FIX: Create Flask app context for database access
+            # This is needed because we're in an async context outside of normal request handling
+            app = create_app()
             
-            tenant_id = call_log.tenant_id
+            with app.app_context():
+                # Get tenant_id from call log
+                call_log = CallLog.query.filter_by(call_id=self.call_id).first()
+                if not call_log:
+                    logger.error(f"[ReceptionistFlow] ❌ Call log not found for {self.call_id}")
+                    return "I'm having trouble processing that. Can you repeat?"
+                
+                tenant_id = call_log.tenant_id
             
-            # Build conversation history from context (for multi-turn awareness)
-            # For now, start with empty history - will be built up over conversation
-            conversation_history = []
-            
-            # 🔥 CALL LLM TO GENERATE RESPONSE
-            # This replaces the old keyword-matching logic
-            ai_response, updated_history = ConversationManager.process_message(
-                call_id=self.call_id,
-                tenant_id=tenant_id,
-                language=self.language,
-                caller_text=customer_input,
-                conversation_history=conversation_history
-            )
-            
-            logger.info(f"[ReceptionistFlow] 🤖 LLM Response Generated: '{ai_response[:60]}...'")
-            
-            return ai_response
+                # Build conversation history from context (for multi-turn awareness)
+                # For now, start with empty history - will be built up over conversation
+                conversation_history = []
+                
+                # 🔥 CALL LLM TO GENERATE RESPONSE
+                # This replaces the old keyword-matching logic
+                ai_response, updated_history = ConversationManager.process_message(
+                    call_id=self.call_id,
+                    tenant_id=tenant_id,
+                    language=self.language,
+                    caller_text=customer_input,
+                    conversation_history=conversation_history
+                )
+                
+                logger.info(f"[ReceptionistFlow] 🤖 LLM Response Generated: '{ai_response[:60]}...'")
+                
+                return ai_response
         
         except Exception as e:
             logger.error(f"[ReceptionistFlow] ❌ LLM processing error: {e}", exc_info=True)
