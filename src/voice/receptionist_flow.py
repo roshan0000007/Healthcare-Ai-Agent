@@ -195,112 +195,46 @@ class ReceptionistFlow:
     async def _generate_contextual_response(self, customer_input: str) -> Optional[str]:
         """Generate natural response based on conversation state
         
+        🔥 CRITICAL FIX: Now calls LLM ConversationManager instead of hardcoded responses
+        
         Returns the most appropriate response without delays.
         """
-        state = self.context.state
+        try:
+            # 🔥 IMPORT LLM MANAGER
+            from ..llm.orchestrator import ConversationManager
+            from ..models import CallLog
+            
+            # Get tenant_id from call log
+            call_log = CallLog.query.filter_by(call_id=self.call_id).first()
+            if not call_log:
+                logger.error(f"[ReceptionistFlow] ❌ Call log not found for {self.call_id}")
+                return "I'm having trouble processing that. Can you repeat?"
+            
+            tenant_id = call_log.tenant_id
+            
+            # Build conversation history from context (for multi-turn awareness)
+            # For now, start with empty history - will be built up over conversation
+            conversation_history = []
+            
+            # 🔥 CALL LLM TO GENERATE RESPONSE
+            # This replaces the old keyword-matching logic
+            ai_response, updated_history = ConversationManager.process_message(
+                call_id=self.call_id,
+                tenant_id=tenant_id,
+                language=self.language,
+                caller_text=customer_input,
+                conversation_history=conversation_history
+            )
+            
+            logger.info(f"[ReceptionistFlow] 🤖 LLM Response Generated: '{ai_response[:60]}...'")
+            
+            return ai_response
         
-        if state == "INQUIRY_TYPE":
-            return await self._handle_inquiry_type(customer_input)
-        elif state == "PACKAGE_SELECTION":
-            return await self._handle_package_selection(customer_input)
-        elif state == "PERSONAL_INFO":
-            return await self._handle_personal_info(customer_input)
-        elif state == "CONTACT_INFO":
-            return await self._handle_contact_info(customer_input)
-        elif state == "LOCATION_PREFERENCE":
-            return await self._handle_location(customer_input)
-        elif state == "APPOINTMENT_BOOKING":
-            return await self._handle_appointment(customer_input)
-        else:
-            return "How else can I assist you?"
-    
-    async def _handle_inquiry_type(self, customer_input: str) -> str:
-        """Handle initial inquiry classification"""
-        input_lower = customer_input.lower()
-        
-        if any(word in input_lower for word in ['book', 'appointment', 'schedule', 'when']):
-            self.context.state = "PACKAGE_SELECTION"
-            return self.flow_config['package_inquiry']['intro'] + " " + self.flow_config['package_inquiry']['options']
-        
-        elif any(word in input_lower for word in ['info', 'package', 'test', 'price', 'cost']):
-            self.context.state = "PACKAGE_SELECTION"
-            return self.flow_config['package_inquiry']['options']
-        
-        elif any(word in input_lower for word in ['question', 'help', 'concern', 'health']):
-            self.context.state = "PERSONAL_INFO"
-            return self.flow_config['health_history']['intro']
-        
-        else:
-            # Default to package selection
-            self.context.state = "PACKAGE_SELECTION"
-            return self.flow_config['package_inquiry']['intro']
-    
-    async def _handle_package_selection(self, customer_input: str) -> str:
-        """Handle package selection"""
-        packages = {
-            'basic': 'Basic Wellness Package',
-            'advanced': 'Advanced Health Checkup',
-            'preventive': 'Preventive Screening Package',
-        }
-        
-        for key, name in packages.items():
-            if key in customer_input.lower():
-                self.context.selected_package = name
-                self.context.state = "PERSONAL_INFO"
-                return f"Excellent choice! {name} is very popular. {self.flow_config['health_history']['intro']}"
-        
-        # Unclear choice, repeat options
-        return self.flow_config['package_inquiry']['clarify']
-    
-    async def _handle_personal_info(self, customer_input: str) -> str:
-        """Handle personal information collection"""
-        # Try to extract name if not already provided
-        if not self.context.customer_name:
-            self.context.customer_name = customer_input.strip()
-            self.context.state = "DEMOGRAPHIC"
-            return f"Nice to meet you, {self.context.customer_name}! {self.flow_config['demographic']['intro']}"
-        
-        # Try to extract age
-        if not self.context.customer_age:
-            self.context.customer_age = customer_input
-            self.context.state = "HEALTH_HISTORY"
-            return self.flow_config['health_history']['options']
-        
-        return self.flow_config['health_history']['flexible']
-    
-    async def _handle_contact_info(self, customer_input: str) -> str:
-        """Handle contact information"""
-        # Extract phone number
-        phone = ''.join(filter(str.isdigit, customer_input))
-        
-        if len(phone) == 10:
-            self.context.customer_phone = phone
-            self.context.state = "LOCATION_PREFERENCE"
-            return f"Perfect! I have your number as {phone}. {self.flow_config['location']['intro']}"
-        else:
-            return self.flow_config['errors']['invalid_phone']
-    
-    async def _handle_location(self, customer_input: str) -> str:
-        """Handle location preference"""
-        locations = ['mumbai', 'bangalore', 'delhi', 'hyderabad', 'chennai']
-        
-        for loc in locations:
-            if loc in customer_input.lower():
-                self.context.preferred_location = loc.capitalize()
-                self.context.state = "APPOINTMENT_BOOKING"
-                return f"Great! Our {self.context.preferred_location} center is ready. {self.flow_config['scheduling']['availability']}"
-        
-        return self.flow_config['location']['options']
-    
-    async def _handle_appointment(self, customer_input: str) -> str:
-        """Handle appointment scheduling"""
-        # Store appointment preference
-        self.context.appointment_date = customer_input[:20]  # Truncate to date
-        self.context.state = "CONFIRMATION"
-        
-        # Generate confirmation
-        summary = self._generate_booking_summary()
-        return self.flow_config['booking_confirmation']['confirmation'] + " " + summary
+        except Exception as e:
+            logger.error(f"[ReceptionistFlow] ❌ LLM processing error: {e}", exc_info=True)
+            # Fallback to simple response
+            return "I didn't quite understand that. Could you please rephrase?"
+
     
     def _get_opening_prompt(self) -> str:
         """Get natural opening prompt"""
