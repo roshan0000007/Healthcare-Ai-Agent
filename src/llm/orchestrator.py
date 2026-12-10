@@ -435,14 +435,21 @@ class LLMTools:
         try:
             query = args.get('query', '')
             language = args.get('language', 'en')
+            tenant_id = args.get('tenant_id')  # 🔥 TENANT ISOLATION - Get tenant_id
             n_results = args.get('n_results', 3)
             
             if not query:
                 return False, "Query required"
             
-            results = SemanticSearchEngine.search_similar_tests(
+            if not tenant_id:
+                return False, "tenant_id required"
+            
+            # 🔥 TENANT ISOLATION - Pass tenant_id to search
+            from src.vector_db import VectorDatabase
+            results = VectorDatabase.search_tests(
                 query=query,
                 language=language,
+                tenant_id=tenant_id,
                 n_results=n_results
             )
             
@@ -470,14 +477,21 @@ class LLMTools:
         try:
             query = args.get('query', '')
             language = args.get('language', 'en')
+            tenant_id = args.get('tenant_id')  # 🔥 TENANT ISOLATION - Get tenant_id
             n_results = args.get('n_results', 3)
             
             if not query:
                 return False, "Query required"
             
-            results = SemanticSearchEngine.search_similar_packages(
+            if not tenant_id:
+                return False, "tenant_id required"
+            
+            # 🔥 TENANT ISOLATION - Pass tenant_id to search
+            from src.vector_db import VectorDatabase
+            results = VectorDatabase.search_packages(
                 query=query,
                 language=language,
+                tenant_id=tenant_id,
                 n_results=n_results
             )
             

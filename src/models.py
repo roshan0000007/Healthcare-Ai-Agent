@@ -281,6 +281,7 @@ class ConversationHistory(db.Model):
         Index('idx_uuid', 'uuid'),
         Index('idx_dnid', 'dnid'),
         Index('idx_userid', 'userid'),
+        Index('idx_tenant_id', 'tenant_id'),  # 🔥 Explicit tenant filtering
         Index('idx_campid', 'campid'),
         Index('idx_caller_number', 'caller_number'),
         Index('idx_call_id', 'call_id'),
@@ -296,11 +297,15 @@ class ConversationHistory(db.Model):
         Index('idx_dnid_created', 'dnid', 'created_at'),
         Index('idx_call_id_created', 'call_id', 'created_at'),
         Index('idx_customer_phone_created', 'customer_phone', 'created_at'),
+        Index('idx_tenant_dnid_created', 'tenant_id', 'dnid', 'created_at'),  # 🔥 Composite index for tenant filtering
     )
     
     # Primary & Unique Identifiers
     id = db.Column(db.BigInteger, primary_key=True)
     uuid = db.Column(db.String(100), nullable=False, unique=True, default=lambda: str(__import__('uuid').uuid4()))
+    
+    # 🔥 TENANT ISOLATION
+    tenant_id = db.Column(db.Integer, db.ForeignKey('tenants.id'), nullable=False)  # Tenant identifier for data isolation
     
     # Call Metadata
     dnid = db.Column(db.String(20), nullable=False)  # DID/Phone number called

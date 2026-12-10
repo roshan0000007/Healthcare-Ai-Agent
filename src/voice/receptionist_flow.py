@@ -46,6 +46,10 @@ class ConversationContext:
     is_first_response: bool = True
     skip_introduction: bool = False
     
+    # 🔥 TENANT ISOLATION - Full conversation transcript for saving
+    conversation_history: List[Dict[str, str]] = field(default_factory=list)
+    full_conversation_text: str = ""  # Complete transcript for database
+    
     # Metadata
     start_time: datetime = field(default_factory=datetime.now)
     last_activity: datetime = field(default_factory=datetime.now)
@@ -65,6 +69,8 @@ class ConversationContext:
             'appointment_date': self.appointment_date,
             'appointment_time': self.appointment_time,
             'turn_count': self.turn_count,
+            'conversation_history': self.conversation_history,
+            'full_conversation_text': self.full_conversation_text,
         }
 
 
@@ -118,6 +124,14 @@ class ReceptionistFlow:
         try:
             logger.info(f"[ReceptionistFlow] 🎙️ Starting greeting sequence...")
             
+            # 🔥 TRACK CONVERSATION - Opening greeting
+            self.context.conversation_history.append({
+                "turn": 0,
+                "speaker": "assistant",
+                "text": greeting
+            })
+            self.context.full_conversation_text += f"Assistant: {greeting}\n"
+            
             # ========== PHASE 1: GREETING ==========
             # 1. Synthesize greeting (cached if possible)
             logger.info(f"[ReceptionistFlow] 🎙️ Synthesizing greeting (listening will be paused)...")
@@ -132,6 +146,15 @@ class ReceptionistFlow:
             # ========== PHASE 2: OPENING PROMPT ==========
             # 2. Send opening prompt (listening will be paused again)
             opening_prompt = self._get_opening_prompt()
+            
+            # 🔥 TRACK CONVERSATION - Opening prompt
+            self.context.conversation_history.append({
+                "turn": 0,
+                "speaker": "assistant",
+                "text": opening_prompt
+            })
+            self.context.full_conversation_text += f"Assistant: {opening_prompt}\n"
+            
             logger.info(f"[ReceptionistFlow] 📢 Playing opening prompt (listening will be paused)...")
             await self._synthesize_and_send(opening_prompt, "opening_prompt")
             
@@ -165,6 +188,14 @@ class ReceptionistFlow:
             logger.info(f"[ReceptionistFlow] Session: {self.call_id} (persistent)")
             logger.info(f"[ReceptionistFlow] 👤 Customer input: {response_text}")
             
+            # 🔥 TRACK CONVERSATION - Customer input
+            self.context.conversation_history.append({
+                "turn": self.context.turn_count,
+                "speaker": "customer",
+                "text": response_text
+            })
+            self.context.full_conversation_text += f"Customer: {response_text}\n"
+            
             # Determine context and generate response
             response = await self._generate_contextual_response(response_text)
             
@@ -174,6 +205,15 @@ class ReceptionistFlow:
                 logger.info(f"[ReceptionistFlow] 👤 Customer: {self.context.customer_name}")
             if self.context.selected_package:
                 logger.info(f"[ReceptionistFlow] 📦 Package: {self.context.selected_package}")
+            
+            # 🔥 TRACK CONVERSATION - AI response
+            if response:
+                self.context.conversation_history.append({
+                    "turn": self.context.turn_count,
+                    "speaker": "assistant",
+                    "text": response
+                })
+                self.context.full_conversation_text += f"Assistant: {response}\n"
             
             # Send response (fire-and-forget, non-blocking)
             # _synthesize_and_send now handles:
@@ -190,7 +230,14 @@ class ReceptionistFlow:
         except Exception as e:
             logger.error(f"[ReceptionistFlow] Error processing response: {e}", exc_info=True)
             # Return fallback response
-            return "I didn't quite catch that. Could you please repeat?"
+            fallback = "I didn't quite catch that. Could you please repeat?"
+            self.context.conversation_history.append({
+                "turn": self.context.turn_count,
+                "speaker": "assistant",
+                "text": fallback
+            })
+            self.context.full_conversation_text += f"Assistant: {fallback}\n"
+            return fallback
     
     async def _generate_contextual_response(self, customer_input: str) -> Optional[str]:
         """Generate natural response based on conversation state

@@ -20,6 +20,7 @@ class ConversationService:
     def save_conversation(
         dnid: str,
         userid: int,
+        tenant_id: int,  # 🔥 TENANT ISOLATION - Required parameter
         campid: int,
         caller_number: str,
         conversation_text: str,
@@ -54,6 +55,7 @@ class ConversationService:
         Args:
             dnid: DID/Phone number called
             userid: User/Agent ID
+            tenant_id: 🔥 Tenant ID for data isolation
             campid: Campaign ID
             caller_number: Caller's phone number
             conversation_text: Full conversation transcript
@@ -95,9 +97,10 @@ class ConversationService:
             if isinstance(key_intents, list):
                 key_intents_str = json.dumps(key_intents)
             
-            # Create record
+            # Create record with tenant_id for isolation
             record = ConversationHistory(
                 uuid=str(uuid4()),
+                tenant_id=tenant_id,  # 🔥 Explicit tenant tracking
                 dnid=dnid,
                 userid=userid,
                 campid=campid,
@@ -133,7 +136,7 @@ class ConversationService:
             db.session.add(record)
             db.session.commit()
             
-            logger.info(f"✓ Conversation saved: {record.uuid} (call_id: {call_id})")
+            logger.info(f"✓ Conversation saved: {record.uuid} (call_id: {call_id}, tenant_id: {tenant_id})")
             return record
             
         except Exception as e:

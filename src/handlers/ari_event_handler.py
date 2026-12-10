@@ -128,6 +128,41 @@ async def handle_stasis_start(event: Dict[str, Any]) -> bool:
         log.error(f"[CALL] StasisStart FAILED {call_id}: {reason}")
         return False
     
+    # 🔥 CRITICAL: Resolve DNID to tenant_id using TenantResolver
+    try:
+        from ..agent_core import TenantResolver
+        from ..models import Tenant, CallLog, db
+        
+        tenant = TenantResolver.resolve_by_did(dnid)
+        if not tenant:
+            reason = f"Tenant not found for DNID: {dnid}"
+            log.error(f"[CALL] tenant_id resolution FAILED {call_id}: {reason}")
+            return False
+        
+        tenant_id = tenant.id
+        log.info(f"[CALL] tenant_id resolved {call_id}: DNID {dnid} → tenant_id {tenant_id} ({tenant.name})")
+        
+        # 🔥 CREATE CALLLOG IMMEDIATELY FOR TENANT TRACKING
+        try:
+            call_log = CallLog(
+                call_id=call_id,
+                tenant_id=tenant_id,
+                did=dnid,
+                language='en',
+                status='ongoing',
+            )
+            db.session.add(call_log)
+            db.session.commit()
+            log.info(f"[CALL] CallLog created {call_id}: tenant_id={tenant_id}, did={dnid}")
+        except Exception as db_error:
+            log.error(f"[CALL] CallLog creation error {call_id}: {db_error}")
+            # Continue anyway - CallLog creation is non-critical for call flow
+        
+    except Exception as e:
+        reason = f"Tenant resolution error: {str(e)}"
+        log.error(f"[CALL] tenant_id resolution FAILED {call_id}: {reason}")
+        return False
+    
     try:
         from ..transport.asterisk import (
             answer_channel, create_bridge, add_channel_to_bridge, 
@@ -146,7 +181,7 @@ async def handle_stasis_start(event: Dict[str, Any]) -> bool:
         call_handler = get_call_handler()
         success = await call_handler.on_call_start(
             call_id=call_id,
-            user_id=1,
+            user_id=tenant_id,  # 🔥 Use resolved tenant_id instead of hardcoded 1
             dnid=dnid,
             caller_number=caller_number
         )
