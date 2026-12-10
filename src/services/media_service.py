@@ -407,13 +407,33 @@ class MediaSession:
             
             if audio_data.startswith(b'RIFF'):
                 # WAV format: parse header and extract PCM
-                logger.info(f"[RTP-TX] 🎵 Detected WAV format, converting to µ-law 8kHz...")
+                logger.info(f"[RTP-TX] 🎵 Detected WAV format, parsing header and converting to µ-law 8kHz...")
                 try:
+                    import io
+                    import wave as wave_module
+                    
+                    # Parse WAV header to get actual sample rate
+                    wav_file = io.BytesIO(audio_data)
+                    with wave_module.open(wav_file, 'rb') as wav:
+                        num_channels = wav.getnchannels()
+                        sample_width = wav.getsampwidth()
+                        frame_rate = wav.getframerate()
+                        num_frames = wav.getnframes()
+                        
+                        logger.info(f"[RTP-TX]    WAV Header: {num_channels}ch, {sample_width*8}bit, {frame_rate}Hz, {num_frames} frames")
+                        logger.info(f"[RTP-TX]    WAV Duration: {(num_frames/frame_rate)*1000:.0f}ms")
+                    
                     from ..audio.converter import wav_to_ulaw_8k
                     ulaw_data = wav_to_ulaw_8k(audio_data)
-                    logger.info(f"[RTP-TX] ✅ Converted WAV: {len(ulaw_data)} bytes µ-law @ 8kHz")
+                    
+                    logger.info(f"[RTP-TX] ✅ Converted WAV: {len(audio_data)} bytes WAV → {len(ulaw_data)} bytes µ-law @ 8kHz")
+                    
                 except ValueError as e:
                     logger.error(f"[RTP-TX] ❌ WAV conversion failed: {e}")
+                    logger.error(f"[RTP-TX]    Cannot proceed - audio format validation failed")
+                    return False
+                except Exception as e:
+                    logger.error(f"[RTP-TX] ❌ Unexpected error during WAV conversion: {e}", exc_info=True)
                     return False
             else:
                 # Raw PCM detected (from Sarvam TTS or similar provider)
@@ -424,11 +444,17 @@ class MediaSession:
                     # Assume Sarvam defaults: 16000 Hz, 1 channel (mono), 16-bit
                     # If this fails, it means data is not valid PCM
                     ulaw_data = pcm16_to_ulaw_8k(audio_data, input_sample_rate=16000, input_channels=1)
-                    logger.info(f"[RTP-TX] ✅ Converted raw PCM: {len(ulaw_data)} bytes µ-law @ 8kHz")
+                    
+                    logger.info(f"[RTP-TX] ✅ Converted raw PCM: {len(audio_data)} bytes @ 16kHz → {len(ulaw_data)} bytes µ-law @ 8kHz")
+                    logger.info(f"[RTP-TX]    Compression ratio: {len(audio_data)/len(ulaw_data):.2f}x")
+                    
                 except ValueError as e:
                     logger.error(f"[RTP-TX] ❌ PCM conversion failed: {e}")
                     logger.error(f"[RTP-TX]    Data size: {len(audio_data)} bytes")
                     logger.error(f"[RTP-TX]    Expected: even multiple of 2 (16-bit samples), >= 160 bytes (10ms)")
+                    return False
+                except Exception as e:
+                    logger.error(f"[RTP-TX] ❌ Unexpected error during PCM conversion: {e}", exc_info=True)
                     return False
             
             # Split into 20ms frames (160 bytes each at 8kHz µ-law)

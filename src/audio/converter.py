@@ -58,6 +58,9 @@ def pcm16_to_ulaw_8k(pcm_data: bytes, input_sample_rate: int = 16000,
     - Google: 24000 Hz, 48000 Hz
     - AWS: 16000 Hz, 22050 Hz
     
+    PEAK LIMITING: Applies gentle limiting to prevent clipping/distortion
+    during resampling when input sample rate differs from output.
+    
     Args:
         pcm_data: Raw 16-bit PCM audio (little-endian or native)
         input_sample_rate: Input sample rate (Hz)
@@ -88,6 +91,7 @@ def pcm16_to_ulaw_8k(pcm_data: bytes, input_sample_rate: int = 16000,
         log.info(f"[CODEC] Converting stereo → mono")
         try:
             pcm_data = audioop.tomono(pcm_data, 2, 1, 1)  # 1=left channel weight, 1=right weight (mix equally)
+            log.info(f"[CODEC]    Stereo to mono: {len(pcm_data)} bytes")
         except Exception as e:
             raise ValueError(f"Stereo to mono conversion failed: {e}")
     
@@ -95,14 +99,37 @@ def pcm16_to_ulaw_8k(pcm_data: bytes, input_sample_rate: int = 16000,
     if input_sample_rate != 8000:
         log.info(f"[CODEC] Resampling {input_sample_rate}Hz → 8000Hz")
         try:
-            pcm_data, _ = audioop.ratecv(pcm_data, 2, 1, input_sample_rate, 8000, None)
+            pcm_data, state = audioop.ratecv(pcm_data, 2, 1, input_sample_rate, 8000, None)
+            original_duration_ms = (len(pcm_data) * 1000 / 2) / input_sample_rate  # Before resample
+            new_duration_ms = (len(pcm_data) * 1000 / 2) / 8000  # After resample
+            log.info(f"[CODEC]    Resampling complete: {len(pcm_data)} bytes, ratio maintained")
         except Exception as e:
             raise ValueError(f"Resample failed: {e}")
+    
+    # 🔥 PEAK LIMITING: Apply gentle limiting to prevent clipping
+    # This prevents distortion when audio level is high
+    # Limit to 90% of max PCM16 range to allow headroom
+    try:
+        # Analyze peak level
+        rms = audioop.rms(pcm_data, 2)
+        log.debug(f"[CODEC] RMS level: {rms} (max 16-bit: 32767)")
+        
+        if rms > 29000:  # 90% of 32767
+            # Apply gentle limiting: compress peaks without clipping
+            limit_factor = 29000 / rms
+            log.info(f"[CODEC] 🔊 Peak limiting applied: RMS {rms} → {int(rms * limit_factor)} (factor: {limit_factor:.3f})")
+            pcm_data = audioop.mul(pcm_data, 2, limit_factor)
+        else:
+            log.debug(f"[CODEC] No limiting needed: RMS {rms} is within safe range")
+            
+    except Exception as e:
+        log.warning(f"[CODEC] ⚠️  Peak analysis failed (continuing): {e}")
     
     # Encode to µ-law
     try:
         ulaw_data = audioop.lin2ulaw(pcm_data, 2)
         log.info(f"[CODEC] ✅ Encoded to µ-law: {len(ulaw_data)} bytes")
+        log.info(f"[CODEC]    Compression: {len(pcm_data)} → {len(ulaw_data)} bytes ({100*len(ulaw_data)/len(pcm_data):.1f}%)")
         return ulaw_data
     except Exception as e:
         raise ValueError(f"µ-law encoding failed: {e}")

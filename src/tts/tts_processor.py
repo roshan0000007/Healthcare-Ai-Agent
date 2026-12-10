@@ -203,9 +203,34 @@ class TTSProcessor:
                 
                 processing_time = (time.time() - start_time) * 1000
                 
-                # Calculate duration (in bytes, 16-bit PCM at 16kHz)
-                # bytes / (sample_rate * channels * bytes_per_sample) = seconds
-                duration_ms = (len(audio_data) / (self.config.sample_rate * self.config.channels * 2)) * 1000
+                # 🔥 CRITICAL FIX: Calculate duration based on ACTUAL audio format
+                # Sarvam returns WAV format (with RIFF header), not raw PCM
+                # The header takes ~44-100 bytes, so we must parse the WAV to get true duration
+                
+                duration_ms = 0
+                if audio_data.startswith(b'RIFF'):
+                    # WAV format - parse header to get duration
+                    try:
+                        import io
+                        import wave
+                        wav_file = io.BytesIO(audio_data)
+                        with wave.open(wav_file, 'rb') as wav:
+                            num_frames = wav.getnframes()
+                            frame_rate = wav.getframerate()
+                            duration_ms = (num_frames / frame_rate) * 1000
+                            actual_channels = wav.getnchannels()
+                            actual_sample_width = wav.getsampwidth()
+                            
+                            logger.debug(f"[TTSProcessor] WAV header parsed: {actual_channels}ch, {actual_sample_width}B, {frame_rate}Hz, {num_frames} frames")
+                    except Exception as e:
+                        # Fallback: assume config values (this should not happen with Sarvam)
+                        logger.warning(f"[TTSProcessor] ⚠️ Could not parse WAV header: {e}, using config defaults")
+                        duration_ms = (len(audio_data) / (self.config.sample_rate * self.config.channels * 2)) * 1000
+                else:
+                    # Raw PCM format (unlikely with Sarvam WAV output, but handle it)
+                    # bytes / (sample_rate * channels * bytes_per_sample) = seconds
+                    logger.warning(f"[TTSProcessor] ⚠️ Non-WAV audio detected ({len(audio_data)} bytes), assuming raw PCM @ {self.config.sample_rate}Hz")
+                    duration_ms = (len(audio_data) / (self.config.sample_rate * self.config.channels * 2)) * 1000
                 
                 result = TTSAudio(
                     audio_data=audio_data,
@@ -220,7 +245,7 @@ class TTSProcessor:
                     processing_time_ms=processing_time,
                 )
                 
-                logger.info(f"[TTSProcessor] Sarvam result: {len(audio_data)} bytes, duration: {duration_ms:.0f}ms, time: {processing_time:.0f}ms")
+                logger.info(f"[TTSProcessor] ✅ Sarvam result: {len(audio_data)} bytes WAV, duration: {duration_ms:.0f}ms, processing: {processing_time:.0f}ms")
                 
                 return result
         

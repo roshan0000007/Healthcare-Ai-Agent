@@ -329,106 +329,95 @@ class CallHandler:
             except Exception as e:
                 log.warning(f"[CallHandler] Error creating media session: {e}")
             
-            # ⚡ ZERO-LATENCY GREETING OPTIMIZATION (2-second target)
-            # ⚡ Fire-and-forget greeting synthesis & streaming (non-blocking)
-            # ⚡ Customer can speak immediately while greeting plays
+            # 🎙️ DTMF MENU PLAYBACK - Play language selection prompt at call start
+            # 🎙️ This plays AFTER call arrival: "Please press 1 for English, 2 for Hindi, 3 for Bengali"
+            # 🎙️ Wait for DTMF digit → language locked → language-specific greeting sent
             try:
-                from ..config import CLIENT_GREETING, GREETING_RTP_WAIT_S
-                from ..tts import get_tts_service
+                from ..voice.dtmf_prompts import get_language_selection_audio
                 
-                greeting_text = CLIENT_GREETING
-                log.info(f"[CallHandler] 🎙️ Starting async greeting synthesis (non-blocking)")
-                log.info(f"[CallHandler] 📝 Greeting: {greeting_text[:60]}...")
+                log.info(f"[CallHandler] 🎙️ Playing DTMF language selection menu (pre-cached)")
                 
-                # Create async task for greeting - DON'T AWAIT (fire-and-forget)
-                # This allows system to return to customer input readiness within 2 seconds
-                async def _play_greeting_async():
+                # Create async task for DTMF menu playback - DON'T AWAIT (fire-and-forget)
+                # This allows system to be ready for DTMF input immediately
+                async def _play_dtmf_menu_async():
                     """
-                    Play greeting in background without blocking call initialization.
-                    Greeting plays while system is ready to receive customer queries.
+                    Play DTMF language selection menu without blocking call initialization.
+                    Caller hears: "Please press 1 for English, 2 for Hindi, 3 for Bengali"
+                    Then system waits for DTMF digit to lock language.
                     """
                     try:
-                        tts_service = get_tts_service()
-                        if not tts_service:
-                            log.warning(f"[CallHandler] ⚠️ TTS service not available for greeting")
+                        log.info(f"[CallHandler] 📢 DTMF menu playback starting...")
+                        
+                        # Get pre-generated DTMF menu prompt from cache
+                        dtmf_audio = get_language_selection_audio()
+                        
+                        if not dtmf_audio:
+                            log.warning(f"[CallHandler] ⚠️ DTMF menu audio not available, skipping playback")
                             return
                         
-                        # Create TTS session for this call FIRST
-                        tts_service.start_call_response(call_id, language='en', voice='priya')
+                        log.info(f"[CallHandler] 📢 DTMF menu audio retrieved: {len(dtmf_audio)} bytes")
                         
-                        # Synthesize greeting (may take 300-500ms)
-                        log.info(f"[CallHandler] 🎵 TTS synthesis started: {len(greeting_text)} chars")
-                        
-                        tts_result = await tts_service.convert_response_to_speech(
-                            call_id=call_id,
-                            text=greeting_text,
-                            language='en',
-                            timeout_seconds=30  # 30-second timeout for TTS API
-                        )
-                        
-                        if tts_result and tts_result.get('success'):
-                            audio_data = tts_result.get('audio_data')
-                            duration_ms = tts_result.get('duration_ms', 0)
-                            
-                            log.info(f"[CallHandler] ✅ Greeting synthesized: {len(audio_data)} bytes, {duration_ms}ms")
-                            
-                            # Stream greeting to caller via RTP (non-blocking send)
-                            if media_service:
-                                media_session = await media_service.get_session(call_id)
-                                if media_session:
-                                    log.info(f"[CallHandler] 📡 Streaming greeting to caller...")
-                                    await media_session.send_audio_response(audio_data)
-                                    log.info(f"[CallHandler] ✅ Greeting sent ({duration_ms}ms audio)")
-                                else:
-                                    log.warning(f"[CallHandler] ⚠️ Media session not found for greeting")
+                        # Stream DTMF menu to caller via RTP (non-blocking send)
+                        if media_service:
+                            media_session = await media_service.get_session(call_id)
+                            if media_session:
+                                log.info(f"[CallHandler] 📡 Streaming DTMF menu to caller...")
+                                log.info(f"[CallHandler]    ├─ Prompt: 'Please press 1 for English, 2 for Hindi, 3 for Bengali'")
+                                log.info(f"[CallHandler]    ├─ Audio size: {len(dtmf_audio)} bytes")
+                                log.info(f"[CallHandler]    └─ System waiting for DTMF digit (1, 2, or 3)...")
+                                
+                                await media_session.send_audio_response(dtmf_audio)
+                                
+                                log.info(f"[CallHandler] ✅ DTMF menu sent to caller")
+                                log.info(f"[CallHandler] ⏱️  Waiting for caller to press 1 (EN), 2 (HI), or 3 (BN)")
                             else:
-                                log.warning(f"[CallHandler] ⚠️ Media service not available for greeting")
+                                log.warning(f"[CallHandler] ⚠️ Media session not found for DTMF menu")
                         else:
-                            error_msg = tts_result.get('error', 'Unknown error') if tts_result else 'No result'
-                            log.warning(f"[CallHandler] ⚠️ Greeting synthesis failed: {error_msg}")
+                            log.warning(f"[CallHandler] ⚠️ Media service not available for DTMF menu")
                             
                     except asyncio.TimeoutError:
-                        log.warning(f"[CallHandler] ⚠️ Greeting synthesis timeout (20 seconds)")
+                        log.warning(f"[CallHandler] ⚠️ DTMF menu playback timeout")
                     except Exception as e:
-                        log.error(f"[CallHandler] ❌ Error playing greeting: {e}", exc_info=True)
+                        log.error(f"[CallHandler] ❌ Error playing DTMF menu: {e}", exc_info=True)
                 
                 # 🔥 CRITICAL: Use asyncio.create_task() for FIRE-AND-FORGET
-                # This returns immediately without waiting for greeting completion
-                # System is READY FOR CUSTOMER INPUT within 2 seconds
-                greeting_task = asyncio.create_task(_play_greeting_async())
+                # This returns immediately, system is READY FOR DTMF INPUT
+                dtmf_menu_task = asyncio.create_task(_play_dtmf_menu_async())
                 
-                log.info(f"[CallHandler] ⏱️  Greeting task created (async, non-blocking)")
-                log.info(f"[CallHandler] ✅ System READY for customer input within 2 seconds")
+                log.info(f"[CallHandler] ⏱️  DTMF menu task created (async, non-blocking)")
+                log.info(f"[CallHandler] ✅ System READY for DTMF input (waiting for digit 1, 2, or 3)")
                 
-                # 🔊 ADD GREETING TO CONVERSATION HISTORY
-                # Greeting is part of the complete conversation from start to end
+                # 🔊 ADD DTMF MENU PROMPT TO CONVERSATION HISTORY
+                # DTMF menu is the first message in the call conversation
                 try:
-                    greeting_message = {
+                    dtmf_menu_text = "Please select your language. Press 1 for English, Press 2 for Hindi, Press 3 for Bengali."
+                    dtmf_message = {
                         "sender": "AGENT",
-                        "text": greeting_text,
+                        "text": dtmf_menu_text,
                         "timestamp": datetime.utcnow().isoformat(),
-                        "turn": 0  # First turn - greeting
+                        "turn": 0,  # First turn - DTMF menu
+                        "type": "dtmf_menu"
                     }
                     
                     # Add to session conversation
                     if "conversation" not in session:
                         session["conversation"] = []
                     
-                    session["conversation"].insert(0, greeting_message)
+                    session["conversation"].insert(0, dtmf_message)
                     
-                    # Update session with greeting in conversation
+                    # Update session with DTMF menu in conversation
                     await session_mgr.update_session(
                         call_id,
                         {"conversation": session["conversation"]}
                     )
                     
-                    log.info(f"[CallHandler] 🎙️ Greeting added to conversation history (turn 0)")
+                    log.info(f"[CallHandler] 🎙️ DTMF menu prompt added to conversation history (turn 0)")
                 except Exception as e:
-                    log.warning(f"[CallHandler] ⚠️ Error adding greeting to conversation: {e}")
+                    log.warning(f"[CallHandler] ⚠️ Error adding DTMF menu to conversation: {e}")
                 
             except Exception as e:
-                log.warning(f"[CallHandler] Error initializing greeting: {e}")
-                # Continue even if greeting fails - call can proceed
+                log.warning(f"[CallHandler] Error initializing DTMF menu: {e}")
+                # Continue even if DTMF menu fails - call can still proceed with DTMF reception
             
             return True
 
