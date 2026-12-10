@@ -232,24 +232,31 @@ class STTProcessor:
                 logger.warning(f"[STTProcessor] ⚠️  Falling back to original 8kHz audio")
                 audio_base64 = base64.b64encode(audio_data).decode('utf-8')
             
-            # Prepare request
+            # 🔥 FIX: Use multipart/form-data with file upload, NOT JSON
             url = "https://api.sarvam.ai/speech-to-text"
             headers = {
                 "Authorization": f"Bearer {self.config.api_key}",
-                "Content-Type": "application/json",
+                # DO NOT set Content-Type - aiohttp will set it automatically with boundary
             }
             
-            payload = {
-                "model": self.config.model,
-                "language_code": self._map_language_code(self.config.language),
-                "audio": f"data:audio/wav;base64,{audio_base64}",  # Explicitly specify WAV format
-                "prompt": "",
-            }
+            # Prepare multipart form data (Sarvam API requires this format)
+            data = aiohttp.FormData()
+            data.add_field("model", self.config.model)
+            data.add_field("language_code", self._map_language_code(self.config.language))
+            data.add_field("prompt", "")
+            
+            # Add file field (Sarvam API expects "file" field with actual audio bytes)
+            # This is the CRITICAL FIX - must be "file" field with binary data, not "audio"
+            data.add_field('file',
+                          io.BytesIO(wav_bytes),
+                          filename='audio.wav',
+                          content_type='audio/wav')
             
             logger.info(f"[STTProcessor] 📤 Calling Sarvam API: model={self.config.model}, language={self.config.language}, format=WAV")
+            logger.info(f"[STTProcessor]    Using multipart/form-data with 'file' field (NOT JSON)")
             
-            # Make request
-            async with self.session.post(url, json=payload, headers=headers, timeout=aiohttp.ClientTimeout(self.config.timeout_seconds)) as response:
+            # Make request with multipart form data
+            async with self.session.post(url, data=data, headers=headers, timeout=aiohttp.ClientTimeout(self.config.timeout_seconds)) as response:
                 if response.status != 200:
                     error_text = await response.text()
                     logger.error(f"[STTProcessor] Sarvam error: {response.status} - {error_text}")

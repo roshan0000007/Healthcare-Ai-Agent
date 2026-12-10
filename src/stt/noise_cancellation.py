@@ -285,21 +285,21 @@ class VoiceActivityDetection:
     """Voice Activity Detection (VAD) - detects speech vs silence"""
     
     def __init__(self, 
-                 energy_threshold: float = 0.02,
-                 zcr_threshold: float = 0.1,
+                 energy_threshold: float = 0.0001,  # 🔥 REDUCED: 0.02 → 0.0001 (too strict was filtering out speech)
+                 zcr_threshold: float = 0.05,       # 🔥 REDUCED: 0.1 → 0.05 (more sensitive to speech patterns)
                  frame_size: int = 512):
         """Initialize VAD
         
         Args:
-            energy_threshold: Energy threshold for speech detection
-            zcr_threshold: Zero-crossing rate threshold
+            energy_threshold: Energy threshold for speech detection (LOWERED - too aggressive before)
+            zcr_threshold: Zero-crossing rate threshold (LOWERED - too conservative before)
             frame_size: Frame size for analysis
         """
         self.energy_threshold = energy_threshold
         self.zcr_threshold = zcr_threshold
         self.frame_size = frame_size
         
-        logger.info(f"[VAD] Initialized: energy_thresh={energy_threshold}, zcr_thresh={zcr_threshold}")
+        logger.info(f"[VAD] Initialized: energy_thresh={energy_threshold} (LOWERED for sensitivity), zcr_thresh={zcr_threshold}")
     
     def _compute_energy(self, frame: np.ndarray) -> float:
         """Compute frame energy
@@ -355,8 +355,10 @@ class VoiceActivityDetection:
                 energy = self._compute_energy(frame)
                 zcr = self._compute_zcr(frame)
                 
-                # Check if frame contains speech
-                # Speech typically has moderate-to-high energy and moderate ZCR
+                # 🔥 FIXED: More lenient speech detection
+                # Speech can have varying energy/ZCR - check if EITHER metric suggests speech
+                # Original: (energy > 0.02) OR (zcr > 0.05) - too strict
+                # New: (energy > 0.0001) OR (zcr > 0.025) - catches quiet speech
                 is_speech = (energy > self.energy_threshold) or (zcr > self.zcr_threshold * 0.5)
                 
                 if is_speech:
@@ -368,9 +370,10 @@ class VoiceActivityDetection:
             confidence = num_speech_frames / total_frames if total_frames > 0 else 0.0
             
             # Determine if audio contains speech
-            is_speech = confidence > 0.3  # 30% threshold
+            # 🔥 LOWERED: 0.3 → 0.1 (30% → 10% threshold - more permissive for quiet voices)
+            is_speech = confidence > 0.1  
             
-            logger.debug(f"[VAD] Detection: is_speech={is_speech}, confidence={confidence:.2f}")
+            logger.debug(f"[VAD] Detection: is_speech={is_speech}, confidence={confidence:.2f}, speech_frames={num_speech_frames}/{total_frames}")
             
             return is_speech, confidence
         
