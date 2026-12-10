@@ -531,6 +531,23 @@ async def handle_channel_dtmf_received(event: Dict[str, Any]) -> bool:
         log.info(f"[DTMF]    ├─ All responses will be in {selected_language}")
         log.info(f"[DTMF]    └─ Conversation can now begin with LLM in {selected_language}")
 
+        # 🔥 CRITICAL FIX: Start conversation orchestrator AFTER language is locked!
+        # This ensures the listening loop doesn't timeout during DTMF menu
+        try:
+            from ..handlers.conversation_orchestrator import start_conversation_orchestrator
+            import asyncio
+            
+            orchestrator_task = asyncio.create_task(
+                start_conversation_orchestrator(call_id, selected_language)
+            )
+            
+            log.info(f"[DTMF] 🎙️ Conversation orchestrator started (after language locked)")
+            log.info(f"[DTMF]    └─ Main listening loop is now ACTIVE for {selected_language}")
+            
+        except Exception as e:
+            log.warning(f"[DTMF] Error starting conversation orchestrator: {e}")
+            # Continue even if orchestrator fails
+
         return True
 
     except Exception as e:

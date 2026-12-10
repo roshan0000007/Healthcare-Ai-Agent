@@ -468,24 +468,9 @@ class CallHandler:
             # 4. Convert response to speech (TTS)
             # 5. Send audio to caller
             # 6. Resume listening for next response
-            # This runs in background as async task - doesn't block call start
-            try:
-                from ..handlers.conversation_orchestrator import start_conversation_orchestrator
-                
-                # Determine initial language (will be "en" until DTMF selects actual language)
-                initial_language = "en"
-                
-                # Create background orchestrator task (fire-and-forget)
-                orchestrator_task = asyncio.create_task(
-                    start_conversation_orchestrator(call_id, initial_language)
-                )
-                
-                log.info(f"[CallHandler] 🎙️ Conversation orchestrator started (background task)")
-                log.info(f"[CallHandler]    └─ Main listening loop is now ACTIVE")
-                
-            except Exception as e:
-                log.warning(f"[CallHandler] Error starting conversation orchestrator: {e}")
-                # Continue even if orchestrator fails - call structure still valid
+            # ⚠️ REMOVED: Don't start orchestrator here - it will timeout during DTMF menu!
+            # Instead, start it after DTMF digit is received and language is locked.
+            # (see ari_event_handler.py line ~535)
             
             return True
 
