@@ -47,20 +47,21 @@ async def start_conversation_orchestrator(call_id: str, language: str = "en") ->
         tts_manager.create_session(call_id, language=language)
         receptionist = ReceptionistFlow(call_id, language)
         
-        # Play greeting
-        greeting = await receptionist.start_conversation()
-        logger.info(f"[ConvOrch] 📢 Greeting completed")
+        # 🔥 FIX: Greeting was ALREADY played in ARI handler!
+        # Don't play it again - just verify audio is unblocked and start listening
+        logger.info(f"[ConvOrch] ✅ Greeting already played by ARI handler")
         
         # 🔥 CRITICAL FIX: Ensure audio input is unblocked after greeting
         # (ReceptionistFlow._synthesize_and_send should do this, but verify)
-        await asyncio.sleep(0.5)  # Small delay to ensure greeting TTS completed
+        await asyncio.sleep(0.2)  # Small delay to ensure greeting TTS completed
         audio_session = await get_audio_session(call_id)
-        if audio_session and audio_session.audio_input_gated:
-            logger.warning(f"[ConvOrch] ⚠️ Audio input still GATED after greeting! Forcing unblock...")
-            audio_session.unlock_audio_input()
-            logger.info(f"[ConvOrch] ✅ Audio input now UNBLOCKED")
-        elif audio_session:
-            logger.info(f"[ConvOrch] ✅ Audio input confirmed UNBLOCKED after greeting")
+        if audio_session:
+            if audio_session.audio_input_gated:
+                logger.warning(f"[ConvOrch] ⚠️ Audio input still GATED! Forcing unblock...")
+                audio_session.unlock_audio_input()
+                logger.info(f"[ConvOrch] ✅ Audio input now UNBLOCKED")
+            else:
+                logger.info(f"[ConvOrch] ✅ Audio input confirmed UNBLOCKED")
         else:
             logger.warning(f"[ConvOrch] ⚠️ No audio session found for {call_id}")
         
@@ -147,19 +148,22 @@ async def _wait_for_complete_utterance(call_id: str, stt_manager, min_speech_ms:
         utterance_start = time.time()
         last_audio_time = None
         poll_count = 0
+        last_frame_count = 0
         
         logger.info(f"[ConvOrch] 🎤 Waiting for utterance (min={min_speech_ms}ms, silence={silence_timeout_ms}ms, max={max_utterance_ms}ms)")
         
         while (time.time() - utterance_start) * 1000 < max_utterance_ms:
-            await asyncio.sleep(0.05)  # Check every 50ms
+            await asyncio.sleep(0.1)  # Check every 100ms (more responsive)
             poll_count += 1
             
             frame_count = stt_session.audio_buffer.get_frame_count()
             duration_ms = stt_session.audio_buffer.get_total_duration_ms(sample_rate=8000)
             
-            # Debug log every 10 polls (every 500ms)
-            if poll_count % 10 == 0:
-                logger.debug(f"[ConvOrch] Poll {poll_count}: frames={frame_count}, duration={duration_ms:.0f}ms, last_audio={last_audio_time is not None}")
+            # Debug log on frame change or every 10 polls
+            if frame_count != last_frame_count or poll_count % 10 == 0:
+                elapsed_ms = (time.time() - utterance_start) * 1000
+                logger.debug(f"[ConvOrch] Poll {poll_count} ({elapsed_ms:.0f}ms): frames={frame_count}, duration={duration_ms:.0f}ms")
+                last_frame_count = frame_count
             
             if frame_count > 0:
                 # Audio detected
@@ -170,7 +174,7 @@ async def _wait_for_complete_utterance(call_id: str, stt_manager, min_speech_ms:
                 
                 # Once we have enough speech, check for silence timeout
                 if duration_ms >= min_speech_ms:
-                    silence_duration = (time.time() - last_audio_time) * 1000 if last_audio_time else 0
+                    silence_duration = (time.time() - last_audio_time) * 1000
                     
                     if silence_duration >= silence_timeout_ms:
                         # End of utterance detected
@@ -190,14 +194,15 @@ async def _wait_for_complete_utterance(call_id: str, stt_manager, min_speech_ms:
                         return audio
         
         # Max duration reached
-        logger.warning(f"[ConvOrch] ⚠️  Max utterance duration reached")
+        logger.warning(f"[ConvOrch] ⚠️  Max utterance duration reached (30s)")
+        logger.info(f"[ConvOrch] 📊 Final state: {frame_count} frames, {duration_ms:.0f}ms duration")
         audio = stt_session.audio_buffer.get_buffer_data()
         stt_session.audio_buffer.clear()
         if audio:
-            logger.info(f"[ConvOrch] Returning partial utterance ({len(audio)} bytes)")
+            logger.info(f"[ConvOrch] 📦 Returning {len(audio)} bytes from timeout")
             return audio
         else:
-            logger.warning(f"[ConvOrch] ⚠️  No audio received during entire listening window")
+            logger.warning(f"[ConvOrch] ⚠️  No audio received during entire 30s listening window - caller may be silent")
             return None
     
     except Exception as e:
@@ -210,9 +215,11 @@ async def _transcribe_utterance(stt_manager, call_id: str, audio_data: bytes) ->
     try:
         from ..stt.audio_buffer import AudioBuffer
         
-        # Create buffer with complete audio
-        buffer = AudioBuffer(sample_rate=8000)
+        # Create buffer with complete audio (no sample_rate param needed)
+        buffer = AudioBuffer(buffer_size=max(32000, len(audio_data) + 1000))
         buffer.add_frame(audio_data)
+        
+        logger.info(f"[ConvOrch] 📊 STT buffer prepared: {len(audio_data)} bytes")
         
         # Process with timeout
         result = await asyncio.wait_for(
@@ -221,15 +228,20 @@ async def _transcribe_utterance(stt_manager, call_id: str, audio_data: bytes) ->
         )
         
         if result and result.text and result.confidence > 0.1:
+            logger.info(f"[ConvOrch] ✅ STT result: '{result.text}' (conf: {result.confidence:.2f})")
             return result.text
+        elif result and result.text:
+            logger.warning(f"[ConvOrch] ⚠️ Low confidence: '{result.text}' (conf: {result.confidence:.2f})")
+            return result.text  # Return anyway - better than empty
         
+        logger.warning(f"[ConvOrch] ⚠️ No transcription result")
         return None
     
     except asyncio.TimeoutError:
-        logger.warning("[ConvOrch] STT timeout")
+        logger.warning("[ConvOrch] STT timeout (>10s)")
         return None
     except Exception as e:
-        logger.error(f"[ConvOrch] Transcription error: {e}")
+        logger.error(f"[ConvOrch] Transcription error: {e}", exc_info=True)
         return None
 
 
