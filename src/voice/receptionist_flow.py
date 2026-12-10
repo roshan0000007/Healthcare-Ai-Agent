@@ -251,12 +251,10 @@ class ReceptionistFlow:
             # 🔥 IMPORT LLM MANAGER
             from ..llm.orchestrator import ConversationManager
             from ..models import CallLog
-            from ..app import create_app
+            from ..app import app
             
             # 🔥 FIX: Create Flask app context for database access
             # This is needed because we're in an async context outside of normal request handling
-            app = create_app()
-            
             with app.app_context():
                 # Get tenant_id from call log
                 call_log = CallLog.query.filter_by(call_id=self.call_id).first()
