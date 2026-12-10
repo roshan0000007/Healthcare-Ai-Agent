@@ -419,12 +419,17 @@ class NoiseCancellationPipeline:
             self.spectral_subtraction.update_noise_profile(audio_data, sample_rate)
             logger.info("[NoiseCancellationPipeline] Noise profile updated")
     
-    def process(self, audio_data: bytes, sample_rate: int = 16000) -> Tuple[bytes, dict]:
+    def process(self, audio_data: bytes, sample_rate: int = 8000) -> Tuple[bytes, dict]:
         """Process audio through noise cancellation pipeline
+        
+        🔥 CRITICAL FIX: Default sample_rate changed from 16000 to 8000
+        - RTP input arrives at 8kHz (from µ-law decoded frames)
+        - Noise filters must work at 8kHz for correct spectral processing
+        - After noise cancellation, resampling to 16kHz happens in STT processor
         
         Args:
             audio_data: Audio bytes (PCM 16-bit)
-            sample_rate: Sample rate in Hz
+            sample_rate: Sample rate in Hz (default 8000 for telephony input)
         
         Returns:
             Tuple of (processed audio bytes, stats dict)
@@ -434,19 +439,22 @@ class NoiseCancellationPipeline:
                 'original_size': len(audio_data),
                 'has_speech': True,
                 'vad_confidence': 1.0,
+                'sample_rate': sample_rate,  # Log the sample rate being used
             }
             
             processed_audio = audio_data
             
+            logger.info(f"[NoiseCancellationPipeline] 🎙️ Processing {len(audio_data)} bytes @ {sample_rate}Hz")
+            
             # Step 1: Noise Gate (remove very quiet audio)
             if self.noise_gate:
                 processed_audio = self.noise_gate.process(processed_audio, sample_rate)
-                logger.debug("[NoiseCancellationPipeline] Applied noise gate")
+                logger.debug(f"[NoiseCancellationPipeline] ✅ Applied noise gate @ {sample_rate}Hz")
             
             # Step 2: Spectral Subtraction (remove noise spectrum)
             if self.spectral_subtraction:
                 processed_audio = self.spectral_subtraction.process(processed_audio, sample_rate)
-                logger.debug("[NoiseCancellationPipeline] Applied spectral subtraction")
+                logger.debug(f"[NoiseCancellationPipeline] ✅ Applied spectral subtraction @ {sample_rate}Hz")
             
             # Step 3: Voice Activity Detection (verify speech present)
             if self.vad:
@@ -455,15 +463,21 @@ class NoiseCancellationPipeline:
                 stats['vad_confidence'] = vad_confidence
                 
                 if not has_speech:
-                    logger.warning(f"[NoiseCancellationPipeline] No speech detected (confidence: {vad_confidence:.2f})")
+                    logger.warning(f"[NoiseCancellationPipeline] ⚠️ No speech detected @ {sample_rate}Hz (confidence: {vad_confidence:.2f})")
             
             stats['processed_size'] = len(processed_audio)
             stats['compression_ratio'] = stats['processed_size'] / stats['original_size'] if stats['original_size'] > 0 else 1.0
             
+            logger.info(f"[NoiseCancellationPipeline] ✅ Processing complete @ {sample_rate}Hz:")
+            logger.info(f"[NoiseCancellationPipeline]    Input: {stats['original_size']} bytes")
+            logger.info(f"[NoiseCancellationPipeline]    Output: {stats['processed_size']} bytes")
+            logger.info(f"[NoiseCancellationPipeline]    Has speech: {stats['has_speech']}")
+            logger.info(f"[NoiseCancellationPipeline]    VAD confidence: {stats['vad_confidence']:.2f}")
+            
             return processed_audio, stats
         
         except Exception as e:
-            logger.error(f"[NoiseCancellationPipeline] Error processing audio: {e}")
+            logger.error(f"[NoiseCancellationPipeline] Error processing audio: {e}", exc_info=True)
             return audio_data, {'error': str(e)}
 
 

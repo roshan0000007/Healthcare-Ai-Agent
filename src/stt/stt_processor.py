@@ -82,7 +82,7 @@ class STTProcessor:
         """Process audio and return transcription
         
         Args:
-            audio_data: Audio bytes to process
+            audio_data: Audio bytes to process (PCM16 @ 8kHz from RTP decoder)
         
         Returns:
             STTResult or None if error
@@ -91,9 +91,9 @@ class STTProcessor:
             await self.initialize()
             
             # 🔥 NOISE CANCELLATION: Filter background noise before transcription
-            logger.info(f"[STTProcessor] 📢 Original audio: {len(audio_data)} bytes")
+            logger.info(f"[STTProcessor] 📢 Original audio: {len(audio_data)} bytes @ 8kHz (from RTP)")
             
-            # Apply noise cancellation pipeline
+            # Apply noise cancellation pipeline with correct sample rate (8kHz)
             noise_pipeline = get_noise_cancellation_pipeline(
                 enable_gate=True,          # Remove very quiet audio
                 enable_spectral=True,      # Spectral subtraction for noise reduction
@@ -101,9 +101,10 @@ class STTProcessor:
                 noise_factor=0.8           # Aggressive noise reduction
             )
             
-            processed_audio, noise_stats = noise_pipeline.process(audio_data)
+            # 🔥 CRITICAL FIX: Pass sample_rate=8000 (from RTP input)
+            processed_audio, noise_stats = noise_pipeline.process(audio_data, sample_rate=8000)
             
-            logger.info(f"[STTProcessor] ✅ Noise cancellation applied:")
+            logger.info(f"[STTProcessor] ✅ Noise cancellation applied @ 8kHz:")
             logger.info(f"[STTProcessor]    ├─ Has Speech: {noise_stats.get('has_speech', True)}")
             logger.info(f"[STTProcessor]    ├─ VAD Confidence: {noise_stats.get('vad_confidence', 1.0):.2f}")
             logger.info(f"[STTProcessor]    ├─ Original Size: {noise_stats.get('original_size', 0)} bytes")
@@ -137,7 +138,7 @@ class STTProcessor:
         """Process audio buffer and return transcription
         
         Args:
-            audio_buffer: AudioBuffer instance
+            audio_buffer: AudioBuffer instance (contains PCM16 @ 8kHz from RTP)
         
         Returns:
             STTResult or None if error
@@ -150,7 +151,7 @@ class STTProcessor:
                 logger.warning("[STTProcessor] Empty audio buffer")
                 return None
             
-            logger.info(f"[STTProcessor] Processing buffer: {len(audio_data)} bytes, {audio_buffer.get_frame_count()} frames")
+            logger.info(f"[STTProcessor] Processing buffer: {len(audio_data)} bytes, {audio_buffer.get_frame_count()} frames @ 8kHz")
             
             # 🔥 NOISE CANCELLATION: Apply before processing
             noise_pipeline = get_noise_cancellation_pipeline(
@@ -160,9 +161,10 @@ class STTProcessor:
                 noise_factor=0.8
             )
             
-            processed_audio, noise_stats = noise_pipeline.process(audio_data)
+            # 🔥 CRITICAL FIX: Pass sample_rate=8000 (from buffer/RTP input)
+            processed_audio, noise_stats = noise_pipeline.process(audio_data, sample_rate=8000)
             
-            logger.info(f"[STTProcessor] 🎙️ Noise cancellation for buffer:")
+            logger.info(f"[STTProcessor] 🎙️ Noise cancellation for buffer @ 8kHz:")
             logger.info(f"[STTProcessor]    ├─ Has Speech: {noise_stats.get('has_speech', True)}")
             logger.info(f"[STTProcessor]    ├─ VAD Confidence: {noise_stats.get('vad_confidence', 1.0):.2f}")
             logger.info(f"[STTProcessor]    └─ Compression: {noise_stats.get('compression_ratio', 1.0):.2f}x")
@@ -177,20 +179,58 @@ class STTProcessor:
     async def _process_sarvam(self, audio_data: bytes) -> Optional[STTResult]:
         """Process audio using Sarvam API
         
+        🔥 CRITICAL FIX: Resample PCM16 @ 8kHz → PCM16 @ 16kHz before Sarvam API
+        - Sarvam STT API requires 16kHz input for optimal accuracy
+        - Input comes from RTP as 8kHz (from µ-law decoded + noise filtered)
+        - Resampling to 16kHz improves transcription accuracy significantly
+        
         Args:
-            audio_data: Audio bytes
+            audio_data: Audio bytes (PCM16 @ 8kHz from noise pipeline)
         
         Returns:
             STTResult or None
         """
         import base64
         import time
+        import io
+        import wave
         
         try:
             start_time = time.time()
             
-            # Encode audio to base64
-            audio_base64 = base64.b64encode(audio_data).decode('utf-8')
+            # 🔥 CRITICAL: Resample 8kHz → 16kHz for Sarvam API
+            logger.info(f"[STTProcessor] 🎙️ Input audio: {len(audio_data)} bytes @ 8kHz")
+            
+            try:
+                import audioop
+                
+                # Resample 8000 Hz → 16000 Hz
+                logger.info(f"[STTProcessor] 📊 Resampling 8kHz → 16kHz for Sarvam API")
+                resampled_audio, _ = audioop.ratecv(audio_data, 2, 1, 8000, 16000, None)
+                
+                logger.info(f"[STTProcessor] ✅ Resampled: {len(audio_data)} bytes @ 8kHz → {len(resampled_audio)} bytes @ 16kHz")
+                logger.info(f"[STTProcessor]    Resampling ratio: {len(resampled_audio) / len(audio_data):.2f}x (expected ~2.0x)")
+                
+                # Create WAV wrapper for Sarvam API
+                wav_buffer = io.BytesIO()
+                with wave.open(wav_buffer, 'wb') as wav_file:
+                    wav_file.setnchannels(1)           # Mono
+                    wav_file.setsampwidth(2)           # 16-bit
+                    wav_file.setframerate(16000)       # 16kHz
+                    wav_file.writeframes(resampled_audio)
+                
+                wav_bytes = wav_buffer.getvalue()
+                
+                logger.info(f"[STTProcessor] ✅ Created WAV wrapper: {len(wav_bytes)} bytes")
+                logger.info(f"[STTProcessor]    Format: WAV, 16-bit mono @ 16kHz")
+                
+                # Encode audio to base64
+                audio_base64 = base64.b64encode(wav_bytes).decode('utf-8')
+                
+            except Exception as resample_error:
+                logger.error(f"[STTProcessor] ❌ Resampling failed: {resample_error}")
+                logger.warning(f"[STTProcessor] ⚠️  Falling back to original 8kHz audio")
+                audio_base64 = base64.b64encode(audio_data).decode('utf-8')
             
             # Prepare request
             url = "https://api.sarvam.ai/speech-to-text"
@@ -202,11 +242,11 @@ class STTProcessor:
             payload = {
                 "model": self.config.model,
                 "language_code": self._map_language_code(self.config.language),
-                "audio": f"data:audio/{self.config.audio_format};base64,{audio_base64}",
+                "audio": f"data:audio/wav;base64,{audio_base64}",  # Explicitly specify WAV format
                 "prompt": "",
             }
             
-            logger.debug(f"[STTProcessor] Calling Sarvam API: model={self.config.model}, language={self.config.language}")
+            logger.info(f"[STTProcessor] 📤 Calling Sarvam API: model={self.config.model}, language={self.config.language}, format=WAV")
             
             # Make request
             async with self.session.post(url, json=payload, headers=headers, timeout=aiohttp.ClientTimeout(self.config.timeout_seconds)) as response:
@@ -233,7 +273,9 @@ class STTProcessor:
                     processing_time_ms=processing_time,
                 )
                 
-                logger.info(f"[STTProcessor] Sarvam result: '{text}' (confidence: {confidence:.2f}, time: {processing_time:.0f}ms)")
+                logger.info(f"[STTProcessor] ✅ Sarvam transcription: '{text}'")
+                logger.info(f"[STTProcessor]    Confidence: {confidence:.2f}")
+                logger.info(f"[STTProcessor]    Processing time: {processing_time:.0f}ms")
                 
                 return result
         

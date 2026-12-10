@@ -193,10 +193,15 @@ class MediaSession:
     
     def _decode_ulaw(self, ulaw_frame: bytes) -> Optional[bytes]:
         """
-        Decode µ-law frame to 16-bit PCM
+        Decode µ-law frame to 16-bit PCM @ 8kHz
+        
+        CRITICAL FIX: Proper sample_width parameter for 16-bit output
+        - Input: 160 bytes µ-law (8-bit samples)
+        - Output: 320 bytes PCM16 (16-bit = 2 bytes per sample)
+        - Duration: 20ms @ 8kHz (160 samples)
         
         Args:
-            ulaw_frame: µ-law encoded frame (160 bytes)
+            ulaw_frame: µ-law encoded frame (160 bytes @ 8kHz)
             
         Returns:
             PCM 16-bit frame (320 bytes) or None on error
@@ -207,32 +212,35 @@ class MediaSession:
             if len(ulaw_frame) != 160:
                 logger.warning(f"[CODEC-RX] ⚠️  Unexpected µ-law frame size: {len(ulaw_frame)} (expected 160)")
             
-            pcm_samples = []
-            ulaw_lut = [
-                -32124, -31868, -31612, -31356, -31100, -30844, -30588, -30332,
-                -30076, -29820, -29564, -29308, -29052, -28796, -28540, -28284,
-                # ... (full 256-entry lookup table - simplified here)
-            ]
+            # 🔥 CRITICAL FIX: Use sample_width=2 for 16-bit output!
+            # audioop.ulaw2lin(data, sample_width) where:
+            # - data: µ-law bytes (1 byte per sample)
+            # - sample_width: Output bytes per sample (2 for 16-bit PCM)
+            # Result: Input 160 bytes → Output 320 bytes (160 samples * 2 bytes each)
             
-            # Use Python's built-in audioop for µ-law decoding if available
             try:
                 import audioop
-                pcm_frame = audioop.ulaw2lin(ulaw_frame, 1)
+                logger.debug(f"[CODEC-RX] 📥 Decoding µ-law: 160 bytes input")
+                pcm_frame = audioop.ulaw2lin(ulaw_frame, 2)  # ✅ sample_width=2 for 16-bit
+                logger.debug(f"[CODEC-RX] ✅ Decoded to PCM16: {len(pcm_frame)} bytes output")
                 return pcm_frame
-            except:
+            except Exception as audioop_error:
+                logger.warning(f"[CODEC-RX] ⚠️  audioop decoding failed: {audioop_error}, using fallback")
                 # Fallback: manual decoding
-                logger.debug(f"[CODEC-RX] Using fallback µ-law decoding")
+                logger.debug(f"[CODEC-RX] Using fallback µ-law→PCM16 decoding")
                 
                 pcm_data = bytearray()
                 for byte in ulaw_frame:
                     # Simple µ-law to PCM conversion
                     sample = self._ulaw_to_pcm(byte)
-                    pcm_data.extend(struct.pack('<h', sample))
+                    pcm_data.extend(struct.pack('<h', sample))  # 16-bit little-endian
                 
-                return bytes(pcm_data)
+                result = bytes(pcm_data)
+                logger.debug(f"[CODEC-RX] ✅ Fallback decoded: {len(result)} bytes")
+                return result
         
         except Exception as e:
-            logger.error(f"[CODEC-RX] ❌ Error decoding µ-law: {e}")
+            logger.error(f"[CODEC-RX] ❌ Error decoding µ-law: {e}", exc_info=True)
             return None
     
     def _ulaw_to_pcm(self, ulaw_byte: int) -> int:
