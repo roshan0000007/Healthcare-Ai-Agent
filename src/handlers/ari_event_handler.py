@@ -132,31 +132,34 @@ async def handle_stasis_start(event: Dict[str, Any]) -> bool:
     try:
         from ..agent_core import TenantResolver
         from ..models import Tenant, CallLog, db
+        from ..app import app  # 🔥 Import Flask app for context
         
-        tenant = TenantResolver.resolve_by_did(dnid)
-        if not tenant:
-            reason = f"Tenant not found for DNID: {dnid}"
-            log.error(f"[CALL] tenant_id resolution FAILED {call_id}: {reason}")
-            return False
-        
-        tenant_id = tenant.id
-        log.info(f"[CALL] tenant_id resolved {call_id}: DNID {dnid} → tenant_id {tenant_id} ({tenant.name})")
-        
-        # 🔥 CREATE CALLLOG IMMEDIATELY FOR TENANT TRACKING
-        try:
-            call_log = CallLog(
-                call_id=call_id,
-                tenant_id=tenant_id,
-                did=dnid,
-                language='en',
-                status='ongoing',
-            )
-            db.session.add(call_log)
-            db.session.commit()
-            log.info(f"[CALL] CallLog created {call_id}: tenant_id={tenant_id}, did={dnid}")
-        except Exception as db_error:
-            log.error(f"[CALL] CallLog creation error {call_id}: {db_error}")
-            # Continue anyway - CallLog creation is non-critical for call flow
+        # 🔥 WRAP DB OPERATIONS IN APP CONTEXT
+        with app.app_context():
+            tenant = TenantResolver.resolve_by_did(dnid)
+            if not tenant:
+                reason = f"Tenant not found for DNID: {dnid}"
+                log.error(f"[CALL] tenant_id resolution FAILED {call_id}: {reason}")
+                return False
+            
+            tenant_id = tenant.id
+            log.info(f"[CALL] tenant_id resolved {call_id}: DNID {dnid} → tenant_id {tenant_id} ({tenant.name})")
+            
+            # 🔥 CREATE CALLLOG IMMEDIATELY FOR TENANT TRACKING
+            try:
+                call_log = CallLog(
+                    call_id=call_id,
+                    tenant_id=tenant_id,
+                    did=dnid,
+                    language='en',
+                    status='ongoing',
+                )
+                db.session.add(call_log)
+                db.session.commit()
+                log.info(f"[CALL] CallLog created {call_id}: tenant_id={tenant_id}, did={dnid}")
+            except Exception as db_error:
+                log.error(f"[CALL] CallLog creation error {call_id}: {db_error}")
+                # Continue anyway - CallLog creation is non-critical for call flow
         
     except Exception as e:
         reason = f"Tenant resolution error: {str(e)}"

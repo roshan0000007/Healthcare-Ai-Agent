@@ -558,59 +558,62 @@ class CallHandler:
             try:
                 from ..services.conversation_service import ConversationService
                 from ..models import CallLog
+                from ..app import app  # 🔥 Import Flask app for context
                 from datetime import datetime
                 
-                # Get tenant_id from call_log
-                call_log = CallLog.query.filter_by(call_id=call_id).first()
-                if not call_log:
-                    log.warning(f"[CallHandler] ⚠️ Call log not found for {call_id} - conversation not saved")
-                else:
-                    tenant_id = call_log.tenant_id
-                    dnid = call_log.did
-                    
-                    # Get conversation context from receptionist flow
-                    from ..voice.receptionist_flow import get_receptionist_flow
-                    receptionist = get_receptionist_flow(call_id)
-                    context = receptionist.context
-                    
-                    # Get STT manager to get full transcript
-                    from ..stt import get_stt_manager
-                    stt_manager = get_stt_manager()
-                    stt_transcript = ""
-                    if stt_manager:
-                        stt_session = stt_manager.get_session(call_id)
-                        if stt_session:
-                            stt_transcript = stt_session.full_transcript.strip()
-                    
-                    # Combine conversation text
-                    conversation_text = context.full_conversation_text or stt_transcript or "No conversation recorded"
-                    
-                    # 🔥 SAVE WITH TENANT_ID
-                    result = ConversationService.save_conversation(
-                        dnid=dnid,
-                        userid=tenant_id,  # user_id = tenant_id (aliasing)
-                        tenant_id=tenant_id,  # Explicit tenant_id parameter for data isolation
-                        campid=0,  # Campaign ID (optional)
-                        caller_number=ari_caller_number or "unknown",
-                        conversation_text=conversation_text,
-                        call_id=call_id,
-                        call_duration=int((datetime.utcnow() - (call_log.created_at or datetime.utcnow())).total_seconds()),
-                        call_arrived_time=call_log.created_at,
-                        call_start_time=call_log.created_at,
-                        call_end_time=datetime.utcnow(),
-                        detected_language=context.language,
-                        customer_name=context.customer_name,
-                        customer_phone=context.customer_phone,
-                        selected_package=context.selected_package,
-                        total_turns=context.turn_count,
-                        total_customer_messages=len([t for t in context.conversation_history if t.get("speaker") == "customer"]),
-                        total_priya_messages=len([t for t in context.conversation_history if t.get("speaker") == "assistant"]),
-                    )
-                    
-                    if result:
-                        log.info(f"[CallHandler] ✅ Conversation saved with tenant_id={tenant_id}: {result.uuid}")
+                # 🔥 WRAP DB OPERATIONS IN APP CONTEXT
+                with app.app_context():
+                    # Get tenant_id from call_log
+                    call_log = CallLog.query.filter_by(call_id=call_id).first()
+                    if not call_log:
+                        log.warning(f"[CallHandler] ⚠️ Call log not found for {call_id} - conversation not saved")
                     else:
-                        log.warning(f"[CallHandler] ⚠️ Failed to save conversation for {call_id}")
+                        tenant_id = call_log.tenant_id
+                        dnid = call_log.did
+                        
+                        # Get conversation context from receptionist flow
+                        from ..voice.receptionist_flow import get_receptionist_flow
+                        receptionist = get_receptionist_flow(call_id)
+                        context = receptionist.context
+                        
+                        # Get STT manager to get full transcript
+                        from ..stt import get_stt_manager
+                        stt_manager = get_stt_manager()
+                        stt_transcript = ""
+                        if stt_manager:
+                            stt_session = stt_manager.get_session(call_id)
+                            if stt_session:
+                                stt_transcript = stt_session.full_transcript.strip()
+                        
+                        # Combine conversation text
+                        conversation_text = context.full_conversation_text or stt_transcript or "No conversation recorded"
+                        
+                        # 🔥 SAVE WITH TENANT_ID
+                        result = ConversationService.save_conversation(
+                            dnid=dnid,
+                            userid=tenant_id,  # user_id = tenant_id (aliasing)
+                            tenant_id=tenant_id,  # Explicit tenant_id parameter for data isolation
+                            campid=0,  # Campaign ID (optional)
+                            caller_number=ari_caller_number or "unknown",
+                            conversation_text=conversation_text,
+                            call_id=call_id,
+                            call_duration=int((datetime.utcnow() - (call_log.created_at or datetime.utcnow())).total_seconds()),
+                            call_arrived_time=call_log.created_at,
+                            call_start_time=call_log.created_at,
+                            call_end_time=datetime.utcnow(),
+                            detected_language=context.language,
+                            customer_name=context.customer_name,
+                            customer_phone=context.customer_phone,
+                            selected_package=context.selected_package,
+                            total_turns=context.turn_count,
+                            total_customer_messages=len([t for t in context.conversation_history if t.get("speaker") == "customer"]),
+                            total_priya_messages=len([t for t in context.conversation_history if t.get("speaker") == "assistant"]),
+                        )
+                        
+                        if result:
+                            log.info(f"[CallHandler] ✅ Conversation saved with tenant_id={tenant_id}: {result.uuid}")
+                        else:
+                            log.warning(f"[CallHandler] ⚠️ Failed to save conversation for {call_id}")
             
             except Exception as e:
                 log.warning(f"[CallHandler] ⚠️ Error saving conversation: {e}", exc_info=True)
