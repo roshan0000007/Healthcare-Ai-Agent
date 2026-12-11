@@ -77,14 +77,27 @@ class STTManager:
             config: STT configuration (uses defaults if None)
         """
         self.config = config or get_default_stt_config()
-        self.processor = STTProcessor(self.config)
-        self.batch_processor = STTBatchProcessor(self.config)
+        
+        # 🔥 PRE-INITIALIZE NOISE CANCELLATION PIPELINE (singleton, reused across all calls)
+        # Avoid per-utterance overhead (50-100ms) by creating once at startup
+        from src.stt.noise_cancellation import get_noise_cancellation_pipeline
+        self.noise_pipeline = get_noise_cancellation_pipeline(
+            enable_gate=True,          # Remove very quiet audio
+            enable_spectral=True,      # Spectral subtraction for noise reduction
+            enable_vad=True,           # Voice activity detection
+            noise_factor=0.8           # Aggressive noise reduction (matches config)
+        )
+        
+        # Pass pre-initialized pipeline to processors
+        self.processor = STTProcessor(self.config, noise_pipeline=self.noise_pipeline)
+        self.batch_processor = STTBatchProcessor(self.config, max_concurrent=5, noise_pipeline=self.noise_pipeline)
         
         # Session management
         self.sessions: Dict[str, CallSTTSession] = {}
         self.stream_buffer = get_audio_stream_buffer()
         
         logger.info(f"[STTManager] Initialized: provider={self.config.provider.value}, language={self.config.language}")
+        logger.info(f"[STTManager] 🔧 Noise cancellation pipeline pre-initialized (reused across calls)")
     
     async def initialize(self):
         """Initialize async resources"""

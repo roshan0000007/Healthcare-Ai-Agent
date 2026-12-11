@@ -282,12 +282,21 @@ class ReceptionistFlow:
                 # 🔥 CRITICAL FIX: Retrieve conversation history from Redis for multi-turn awareness
                 # This enables the bot to remember previous turns and respond contextually
                 try:
-                    redis_client = redis.Redis(
-                        host=REDIS_HOST, 
-                        port=REDIS_PORT, 
-                        password=os.getenv('REDIS_PASSWORD', None),
-                        decode_responses=True
-                    )
+                    from urllib.parse import quote_plus
+                    
+                    # Build Redis connection with proper password encoding
+                    redis_password = os.getenv('REDIS_PASSWORD', None)
+                    if redis_password:
+                        encoded_password = quote_plus(str(redis_password))
+                        redis_url = f"redis://:{encoded_password}@{REDIS_HOST}:{REDIS_PORT}/{os.getenv('REDIS_DB', 0)}"
+                        redis_client = redis.Redis.from_url(redis_url, decode_responses=True)
+                    else:
+                        redis_client = redis.Redis(
+                            host=REDIS_HOST, 
+                            port=REDIS_PORT, 
+                            decode_responses=True
+                        )
+                    
                     call_state = redis_client.hgetall(f"call:{self.call_id}")
                     
                     # Get conversation history from Redis
@@ -314,19 +323,111 @@ class ReceptionistFlow:
                 # 🔥 CALL LLM TO GENERATE RESPONSE
                 # This replaces the old keyword-matching logic
                 # Now includes full conversation history for context-aware responses
+                
+                # 🔥 ENHANCED: Search Vector DB first to provide healthcare context to LLM
+                logger.info(f"[ReceptionistFlow] 🔍 Searching Vector DB for healthcare context...")
+                
+                try:
+                    from src.vector_db import VectorDatabase
+                    
+                    # Perform semantic search for context
+                    search_results = {
+                        'tests': [],
+                        'packages': [],
+                        'faq': [],
+                    }
+                    
+                    # Search for relevant tests
+                    try:
+                        similar_tests = VectorDatabase.search_tests(customer_input, language=self.language, n_results=3)
+                        if similar_tests:
+                            search_results['tests'] = similar_tests
+                            logger.info(f"[ReceptionistFlow]    ✅ Found {len(similar_tests)} relevant tests")
+                            for test in similar_tests[:2]:  # Log top 2
+                                test_name = test.get('name_en') if self.language == 'en' else test.get(f'name_{self.language}', test.get('name_en'))
+                                logger.info(f"[ReceptionistFlow]       - {test_name}")
+                    except Exception as test_search_error:
+                        logger.debug(f"[ReceptionistFlow]    ⚠️ Test search failed: {test_search_error}")
+                    
+                    # Search for relevant packages
+                    try:
+                        similar_packages = VectorDatabase.search_services(customer_input, language=self.language, n_results=3)
+                        if similar_packages:
+                            search_results['packages'] = similar_packages
+                            logger.info(f"[ReceptionistFlow]    ✅ Found {len(similar_packages)} relevant packages")
+                            for pkg in similar_packages[:2]:  # Log top 2
+                                pkg_name = pkg.get('name_en') if self.language == 'en' else pkg.get(f'name_{self.language}', pkg.get('name_en'))
+                                logger.info(f"[ReceptionistFlow]       - {pkg_name}")
+                    except Exception as pkg_search_error:
+                        logger.debug(f"[ReceptionistFlow]    ⚠️ Package search failed: {pkg_search_error}")
+                    
+                    # Search for FAQ answers
+                    try:
+                        faq_results = VectorDatabase.search_faq(customer_input, language=self.language, n_results=2)
+                        if faq_results:
+                            search_results['faq'] = faq_results
+                            logger.info(f"[ReceptionistFlow]    ✅ Found {len(faq_results)} FAQ matches")
+                    except Exception as faq_search_error:
+                        logger.debug(f"[ReceptionistFlow]    ⚠️ FAQ search failed: {faq_search_error}")
+                
+                except Exception as vector_db_error:
+                    logger.warning(f"[ReceptionistFlow]    ⚠️ Vector DB search failed: {vector_db_error}")
+                    search_results = {'tests': [], 'packages': [], 'faq': []}
+                
+                # 🔥 BUILD ENHANCED SYSTEM PROMPT WITH VECTOR DB CONTEXT
+                vector_db_context = ""
+                if search_results['tests']:
+                    vector_db_context += "\n\n📋 AVAILABLE TESTS (from our database):\n"
+                    for test in search_results['tests'][:3]:
+                        test_name = test.get('name_en') if self.language == 'en' else test.get(f'name_{self.language}', test.get('name_en'))
+                        test_desc = test.get('description_en') if self.language == 'en' else test.get(f'description_{self.language}', test.get('description_en'))
+                        prep = test.get('preparation_en') if self.language == 'en' else test.get(f'preparation_{self.language}', '')
+                        vector_db_context += f"- {test_name}: {test_desc}\n"
+                        if prep:
+                            vector_db_context += f"  Preparation: {prep}\n"
+                
+                if search_results['packages']:
+                    vector_db_context += "\n📦 AVAILABLE SERVICES:\n"
+                    for pkg in search_results['packages'][:3]:
+                        pkg_name = pkg.get('name_en') if self.language == 'en' else pkg.get(f'name_{self.language}', pkg.get('name_en'))
+                        pkg_desc = pkg.get('description_en') if self.language == 'en' else pkg.get(f'description_{self.language}', pkg.get('description_en'))
+                        vector_db_context += f"- {pkg_name}: {pkg_desc}\n"
+                
+                if search_results['faq']:
+                    vector_db_context += "\n❓ RELEVANT INFORMATION:\n"
+                    for faq in search_results['faq'][:2]:
+                        faq_text = faq.get('text', '')
+                        vector_db_context += f"- {faq_text[:150]}...\n"
+                
+                logger.info(f"[ReceptionistFlow] 🔍 Vector DB context prepared ({sum(len(v) for v in search_results.values())} items)")
+                
                 logger.info(f"[ReceptionistFlow] 🤖 Calling LLM with context:")
                 logger.info(f"[ReceptionistFlow]    ├─ Tenant ID: {tenant_id}")
                 logger.info(f"[ReceptionistFlow]    ├─ Language: {self.language}")
                 logger.info(f"[ReceptionistFlow]    ├─ Customer input: '{customer_input}'")
+                logger.info(f"[ReceptionistFlow]    ├─ Vector DB context: {len(vector_db_context)} chars")
                 logger.info(f"[ReceptionistFlow]    ├─ Conversation history: {len(conversation_history)} messages")
                 logger.info(f"[ReceptionistFlow]    └─ Call ID: {self.call_id}")
+                
+                # Add Vector DB context to conversation history for LLM context window
+                # This ensures LLM sees the healthcare data when generating response
+                enhanced_history = []
+                if vector_db_context:
+                    enhanced_history.append({
+                        "role": "user",
+                        "content": f"[SYSTEM CONTEXT - Healthcare data from database]\n{vector_db_context}\n\nCustomer question: {customer_input}"
+                    })
+                    # Include original conversation history
+                    enhanced_history.extend(conversation_history)
+                else:
+                    enhanced_history = conversation_history
                 
                 ai_response, updated_history = ConversationManager.process_message(
                     call_id=self.call_id,
                     tenant_id=tenant_id,
                     language=self.language,
                     caller_text=customer_input,
-                    conversation_history=conversation_history
+                    conversation_history=enhanced_history
                 )
                 
                 logger.info(f"[ReceptionistFlow] ✅ LLM Response Generated: '{ai_response[:60]}...'")
