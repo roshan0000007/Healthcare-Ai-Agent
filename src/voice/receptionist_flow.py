@@ -249,14 +249,19 @@ class ReceptionistFlow:
         
         🔥 CRITICAL FIX: Now calls LLM ConversationManager instead of hardcoded responses
         🔥 FLASK CONTEXT FIX: Wraps database access in app context for async calls
+        🔥 CONVERSATION HISTORY FIX: Retrieves conversation history from Redis for multi-turn awareness
         
         Returns the most appropriate response without delays.
         """
         try:
+            import json
+            import redis
+            
             # 🔥 IMPORT LLM MANAGER
             from ..llm.orchestrator import ConversationManager
             from ..models import CallLog
             from ..app import app
+            from ..config import REDIS_HOST, REDIS_PORT
             
             # 🔥 FIX: Create Flask app context for database access
             # This is needed because we're in an async context outside of normal request handling
@@ -269,12 +274,32 @@ class ReceptionistFlow:
                 
                 tenant_id = call_log.tenant_id
             
-                # Build conversation history from context (for multi-turn awareness)
-                # For now, start with empty history - will be built up over conversation
-                conversation_history = []
+                # 🔥 CRITICAL FIX: Retrieve conversation history from Redis for multi-turn awareness
+                # This enables the bot to remember previous turns and respond contextually
+                try:
+                    redis_client = redis.Redis(host=REDIS_HOST, port=REDIS_PORT, decode_responses=True)
+                    call_state = redis_client.hgetall(f"call:{self.call_id}")
+                    
+                    # Get conversation history from Redis
+                    conversation_history_json = call_state.get('conversation_history', '[]')
+                    conversation_history = json.loads(conversation_history_json)
+                    
+                    logger.info(f"[ReceptionistFlow] 📋 Retrieved conversation history: {len(conversation_history)} previous messages")
+                    
+                    # Log conversation context for debugging
+                    if conversation_history:
+                        logger.info(f"[ReceptionistFlow]    Previous turns:")
+                        for i, msg in enumerate(conversation_history[-4:]):  # Show last 2 exchanges (4 messages)
+                            role = msg.get('role', 'unknown')
+                            content = msg.get('content', '')[:50]
+                            logger.debug(f"[ReceptionistFlow]    [{i}] {role}: {content}...")
+                except Exception as redis_error:
+                    logger.warning(f"[ReceptionistFlow] ⚠️ Could not retrieve conversation history from Redis: {redis_error}")
+                    conversation_history = []
                 
                 # 🔥 CALL LLM TO GENERATE RESPONSE
                 # This replaces the old keyword-matching logic
+                # Now includes full conversation history for context-aware responses
                 ai_response, updated_history = ConversationManager.process_message(
                     call_id=self.call_id,
                     tenant_id=tenant_id,
@@ -284,6 +309,20 @@ class ReceptionistFlow:
                 )
                 
                 logger.info(f"[ReceptionistFlow] 🤖 LLM Response Generated: '{ai_response[:60]}...'")
+                
+                # 🔥 FIX: Save updated conversation history back to Redis
+                try:
+                    redis_client = redis.Redis(host=REDIS_HOST, port=REDIS_PORT, decode_responses=True)
+                    redis_client.hset(
+                        f"call:{self.call_id}",
+                        mapping={
+                            'conversation_history': json.dumps(updated_history),
+                            'last_update': str(datetime.now()),
+                        }
+                    )
+                    logger.debug(f"[ReceptionistFlow] ✅ Saved updated conversation history ({len(updated_history)} messages)")
+                except Exception as redis_save_error:
+                    logger.warning(f"[ReceptionistFlow] ⚠️ Could not save conversation history to Redis: {redis_save_error}")
                 
                 return ai_response
         
