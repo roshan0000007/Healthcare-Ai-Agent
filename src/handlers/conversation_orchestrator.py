@@ -251,11 +251,22 @@ async def _transcribe_utterance(stt_manager, call_id: str, audio_data: bytes) ->
         
         logger.info(f"[ConvOrch] 📊 STT buffer prepared: {len(audio_data)} bytes")
         
+        # 🔥 FIX: Get session language and set STT processor to correct language
+        session = stt_manager.get_session(call_id)
+        if session:
+            original_language = stt_manager.processor.config.language
+            stt_manager.processor.config.language = session.language
+            logger.info(f"[ConvOrch] 📢 STT language set to: {session.language} (call: {call_id})")
+        
         # Process with timeout
         result = await asyncio.wait_for(
             stt_manager.processor.process_buffer(buffer),
             timeout=10.0
         )
+        
+        # Restore original language
+        if session:
+            stt_manager.processor.config.language = original_language
         
         if result and result.text and result.confidence > 0.1:
             logger.info(f"[ConvOrch] ✅ STT result: '{result.text}' (conf: {result.confidence:.2f})")
