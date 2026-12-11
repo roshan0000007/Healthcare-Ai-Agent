@@ -266,7 +266,28 @@ class STTProcessor:
                 
                 # Extract result
                 text = data.get('transcript', '').strip()
-                confidence = data.get('confidence', 0.0)
+                
+                # 🔥 CRITICAL FIX: Handle confidence properly
+                # Sarvam may return confidence in different formats:
+                # 1. Float 0-1 (ideal)
+                # 2. Percentage 0-100 (need to normalize)
+                # 3. Missing/None (default to 0.5)
+                confidence = data.get('confidence')
+                
+                if confidence is None:
+                    # Confidence not provided, use moderate default
+                    confidence = 0.5
+                    logger.debug(f"[STTProcessor] ℹ️ Confidence not provided by Sarvam, using default: 0.5")
+                elif isinstance(confidence, (int, float)):
+                    confidence = float(confidence)
+                    # Normalize if percentage (0-100)
+                    if confidence > 1.0:
+                        confidence = confidence / 100.0
+                        logger.debug(f"[STTProcessor] 📊 Normalized confidence from percentage: {data.get('confidence')}% → {confidence:.2f}")
+                else:
+                    # Can't parse confidence
+                    confidence = 0.5
+                    logger.warning(f"[STTProcessor] ⚠️ Could not parse confidence: {confidence}, using default: 0.5")
                 
                 processing_time = (time.time() - start_time) * 1000
                 

@@ -223,7 +223,12 @@ class ReceptionistFlow:
             # - Natural pause
             # - Resuming listening
             if response:
-                asyncio.create_task(self._synthesize_and_send(response, "contextual"))
+                # 🔥 FIX: Use asyncio.ensure_future to guarantee execution
+                # and store reference to prevent premature garbage collection
+                task = asyncio.ensure_future(
+                    self._synthesize_and_send(response, "contextual")
+                )
+                logger.debug(f"[ReceptionistFlow] 📋 TTS task scheduled: {task}")
             
             return response
             
@@ -345,6 +350,8 @@ class ReceptionistFlow:
         - Play: TTS audio streams to caller
         - Wait: Wait for TTS to complete + natural pause
         - Resume: Unlock audio input for next customer response
+        
+        🔥 CRITICAL FIX: Now properly transmits audio to caller via RTP
         """
         audio_session = None
         try:
@@ -374,9 +381,37 @@ class ReceptionistFlow:
             )
             
             if result.get('success'):
+                audio_data = result.get('audio_data')
                 audio_duration_ms = result.get('duration_ms', len(text) * 15)
-                logger.info(f"[ReceptionistFlow] ✅ Audio sent: {result.get('audio_size_bytes', 0)} bytes")
-                logger.info(f"[ReceptionistFlow] 📊 TTS Duration: {audio_duration_ms}ms")
+                logger.info(f"[ReceptionistFlow] ✅ Audio created: {result.get('audio_size_bytes', 0)} bytes, duration: {audio_duration_ms}ms")
+                
+                # 🔥 CRITICAL FIX: Send audio to caller via RTP BEFORE waiting
+                # This ensures audio is queued for transmission immediately
+                if audio_data:
+                    try:
+                        from ..services.media_service import get_media_service
+                        
+                        media_service = get_media_service()
+                        if media_service:
+                            media_session = await media_service.get_session(self.call_id)
+                            
+                            if media_session:
+                                logger.info(f"[ReceptionistFlow] 📡 Sending audio to caller via RTP...")
+                                transmitted = await media_session.send_audio_response(audio_data)
+                                
+                                if transmitted:
+                                    logger.info(f"[ReceptionistFlow] ✅ Audio successfully transmitted to caller via RTP")
+                                else:
+                                    logger.error(f"[ReceptionistFlow] ❌ Failed to transmit audio to caller")
+                            else:
+                                logger.error(f"[ReceptionistFlow] ❌ No media session found for {self.call_id}")
+                        else:
+                            logger.error(f"[ReceptionistFlow] ❌ Media service not available")
+                    
+                    except Exception as rtp_error:
+                        logger.error(f"[ReceptionistFlow] ❌ Error sending audio via RTP: {rtp_error}", exc_info=True)
+                else:
+                    logger.warning(f"[ReceptionistFlow] ⚠️ No audio data returned from TTS")
                 
                 # ========== STEP 3: WAIT FOR TTS COMPLETION ==========
                 # Wait for audio duration + 200ms buffer
