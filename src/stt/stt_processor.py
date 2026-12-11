@@ -272,22 +272,30 @@ class STTProcessor:
                 # 1. Float 0-1 (ideal)
                 # 2. Percentage 0-100 (need to normalize)
                 # 3. Missing/None (default to 0.5)
+                # 4. Zero (Sarvam bug - use 0.8 as default for valid transcriptions)
                 confidence = data.get('confidence')
+                
+                logger.debug(f"[STTProcessor] 📊 Raw confidence from Sarvam: {confidence} (type: {type(confidence).__name__})")
                 
                 if confidence is None:
                     # Confidence not provided, use moderate default
-                    confidence = 0.5
-                    logger.debug(f"[STTProcessor] ℹ️ Confidence not provided by Sarvam, using default: 0.5")
+                    confidence = 0.8
+                    logger.debug(f"[STTProcessor] ℹ️ Confidence not provided by Sarvam, using default: 0.8")
                 elif isinstance(confidence, (int, float)):
                     confidence = float(confidence)
+                    # 🔥 FIX: Handle zero confidence (Sarvam API bug where confidence is not computed)
+                    # For valid transcriptions, treat zero confidence as unknown and use 0.8 default
+                    if confidence == 0 and text:
+                        logger.warning(f"[STTProcessor] ⚠️ Sarvam returned zero confidence for valid transcription, using default: 0.8")
+                        confidence = 0.8
                     # Normalize if percentage (0-100)
-                    if confidence > 1.0:
+                    elif confidence > 1.0:
                         confidence = confidence / 100.0
                         logger.debug(f"[STTProcessor] 📊 Normalized confidence from percentage: {data.get('confidence')}% → {confidence:.2f}")
                 else:
                     # Can't parse confidence
-                    confidence = 0.5
-                    logger.warning(f"[STTProcessor] ⚠️ Could not parse confidence: {confidence}, using default: 0.5")
+                    confidence = 0.8
+                    logger.warning(f"[STTProcessor] ⚠️ Could not parse confidence type {type(confidence).__name__}: {confidence}, using default: 0.8")
                 
                 processing_time = (time.time() - start_time) * 1000
                 

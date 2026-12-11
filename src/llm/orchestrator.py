@@ -649,13 +649,22 @@ TONE REMINDERS:
         caller_text: str,
         conversation_history: List[Dict],
     ) -> Tuple[str, List[Dict]]:
-        """Process caller message and generate response"""
+        """Process caller message and generate response with multi-turn context awareness"""
+        
+        logger.info(f"[ConversationManager] 🔄 Processing message:")
+        logger.info(f"[ConversationManager]    ├─ Call ID: {call_id}")
+        logger.info(f"[ConversationManager]    ├─ Tenant ID: {tenant_id}")
+        logger.info(f"[ConversationManager]    ├─ Language: {language}")
+        logger.info(f"[ConversationManager]    ├─ Caller text: '{caller_text}'")
+        logger.info(f"[ConversationManager]    └─ Conversation history: {len(conversation_history)} previous messages")
         
         # Check safety first
         if SafetyManager.check_emergency(caller_text, language):
+            logger.warning(f"[ConversationManager] 🚨 Emergency detected")
             return "Emergency detected - transferring to agent", conversation_history
         
         if SafetyManager.check_medical_question(caller_text):
+            logger.info(f"[ConversationManager] ⚕️ Medical question detected - using safe response")
             safe_response = SafetyManager.get_safe_response('medical_advice', language)
             return safe_response, conversation_history
         
@@ -671,10 +680,14 @@ TONE REMINDERS:
         
         # Add conversation history (skip first if it's system message)
         if conversation_history:
+            logger.info(f"[ConversationManager] 📚 Building message context with {len(conversation_history)} previous messages")
             messages = [messages[0]] + conversation_history + [messages[1]]
+        else:
+            logger.info(f"[ConversationManager] 📚 This is first message in conversation (no history)")
         
         # Call LLM with tools
         try:
+            logger.info(f"[ConversationManager] 🤖 Calling LLM with {len(messages)} messages (system + history + current)")
             response = groq_client.chat.completions.create(
                 model=GROQ_MODEL,
                 messages=messages,
@@ -690,12 +703,13 @@ TONE REMINDERS:
             
             # Handle tool calls
             if agent_message.tool_calls:
+                logger.info(f"[ConversationManager] 🔧 Tool calls detected: {len(agent_message.tool_calls)}")
                 for tool_call in agent_message.tool_calls:
                     success, result = LLMTools.execute_tool(
                         tool_call.function.name,
                         json.loads(tool_call.function.arguments)
                     )
-                    logger.info(f"Tool {tool_call.function.name}: {result}")
+                    logger.info(f"[ConversationManager] 🔧 Tool {tool_call.function.name}: {result}")
             
             # Get the text response
             response_text = agent_message.content if agent_message.content else "Let me help you with that."
@@ -703,15 +717,20 @@ TONE REMINDERS:
             # Sanitize output
             response_text = OutputGuard.sanitize_output(response_text, language)
             
+            logger.info(f"[ConversationManager] ✅ Generated response: '{response_text[:60]}...'")
+            
             # Update conversation history
             conversation_history.append({"role": "user", "content": caller_text})
             conversation_history.append({"role": "assistant", "content": response_text})
             
+            logger.info(f"[ConversationManager] 📚 Updated history: {len(conversation_history)} messages")
+            
             return response_text, conversation_history
         
         except Exception as e:
-            logger.error(f"LLM processing error: {e}")
+            logger.error(f"[ConversationManager] ❌ LLM processing error: {e}", exc_info=True)
             fallback = "I'm having trouble processing that. Can you rephrase?"
             conversation_history.append({"role": "user", "content": caller_text})
             conversation_history.append({"role": "assistant", "content": fallback})
+            logger.info(f"[ConversationManager] 📚 Updated history with fallback: {len(conversation_history)} messages")
             return fallback, conversation_history
