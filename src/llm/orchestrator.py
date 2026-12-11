@@ -841,6 +841,21 @@ Remember: You are the voice of Apollo Healthcare. Every response should feel lik
             # Sanitize output
             response_text = OutputGuard.sanitize_output(response_text, language)
             
+            # 🔥 NEW: Prepend acknowledgment based on workflow type
+            from ..llm.acknowledgments import AcknowledgmentGenerator, WORKFLOW_TO_ACKNOWLEDGMENT
+            
+            # Get workflow type from routing context if available
+            workflow_type = "general_llm_conversation"
+            if routing_context and routing_context.get("workflow_type"):
+                workflow_type = routing_context["workflow_type"]
+            
+            ack_type = WORKFLOW_TO_ACKNOWLEDGMENT.get(workflow_type, AcknowledgmentGenerator.AcknowledgmentType.GENERAL)
+            acknowledgment = AcknowledgmentGenerator.get_acknowledgment(language, ack_type)
+            
+            # Prepend acknowledgment to response
+            response_text = f"{acknowledgment} {response_text}"
+            logger.info(f"[ConversationManager] 🎤 Added acknowledgment: {acknowledgment}")
+            
             logger.info(f"[ConversationManager] ✅ Generated response: '{response_text[:60]}...'")
             
             # Update conversation history
@@ -854,6 +869,13 @@ Remember: You are the voice of Apollo Healthcare. Every response should feel lik
         except Exception as e:
             logger.error(f"[ConversationManager] ❌ LLM processing error: {e}", exc_info=True)
             fallback = "I'm having trouble processing that. Can you rephrase?"
+            
+            # 🔥 NEW: Add acknowledgment to fallback response
+            from ..llm.acknowledgments import AcknowledgmentGenerator
+            
+            ack = AcknowledgmentGenerator.get_acknowledgment(language, AcknowledgmentGenerator.AcknowledgmentType.ERROR)
+            fallback = f"{ack} {fallback}"
+            
             conversation_history.append({"role": "user", "content": caller_text})
             conversation_history.append({"role": "assistant", "content": fallback})
             logger.info(f"[ConversationManager] 📚 Updated history with fallback: {len(conversation_history)} messages")
