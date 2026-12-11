@@ -788,12 +788,50 @@ Remember: You are the voice of Apollo Healthcare. Every response should feel lik
                     followup_response = groq_client.chat.completions.create(
                         model=GROQ_MODEL,
                         messages=messages_with_results,
+                        tools=LLMTools.get_tools_definition(),  # 🔥 FIX: Include tools
+                        tool_choice="auto",  # 🔥 FIX: Allow tools if needed
                         temperature=0.3,
                         max_tokens=500,
                     )
                     
-                    response_text = followup_response.choices[0].message.content
-                    logger.info(f"[ConversationManager] 📝 Follow-up response: '{response_text[:60]}...'")
+                    # 🔥 FIX: Handle case where follow-up call also wants to use tools
+                    followup_message = followup_response.choices[0].message
+                    if followup_message.content:
+                        response_text = followup_message.content
+                    elif followup_message.tool_calls:
+                        # Follow-up also wants to call tools - execute and get results
+                        logger.info(f"[ConversationManager] 🔧 Follow-up call also made tool calls")
+                        followup_tools_summary = ""
+                        for tool_call in followup_message.tool_calls:
+                            success, result = LLMTools.execute_tool(
+                                tool_call.function.name,
+                                json.loads(tool_call.function.arguments)
+                            )
+                            followup_tools_summary += f"\n- {tool_call.function.name}: {result}"
+                        
+                        # Make THIRD LLM call with follow-up tool results
+                        logger.warning(f"[ConversationManager] ⚠️ Making third LLM call after follow-up tool execution")
+                        messages_with_followup_results = messages_with_results.copy()
+                        messages_with_followup_results.append({
+                            "role": "assistant",
+                            "content": f"Tool results: {followup_tools_summary}"
+                        })
+                        messages_with_followup_results.append({
+                            "role": "user",
+                            "content": "Now provide the final response incorporating all tool results"
+                        })
+                        
+                        third_response = groq_client.chat.completions.create(
+                            model=GROQ_MODEL,
+                            messages=messages_with_followup_results,
+                            temperature=0.3,
+                            max_tokens=500,
+                        )
+                        response_text = third_response.choices[0].message.content
+                    else:
+                        response_text = None
+                    
+                    logger.info(f"[ConversationManager] 📝 Follow-up response: '{response_text[:60] if response_text else 'None'}...'")
             
             # Fallback if still no response
             if not response_text:
