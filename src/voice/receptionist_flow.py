@@ -424,7 +424,8 @@ class ReceptionistFlow:
                     tenant_id=tenant_id,
                     language=self.language,
                     caller_text=customer_input,
-                    conversation_history=enhanced_history
+                    conversation_history=enhanced_history,
+                    routing_context=getattr(self, 'routing_context', None),  # 🔥 Pass routing context if available
                 )
                 
                 logger.info(f"[ReceptionistFlow] ✅ LLM Response Generated: '{ai_response[:60]}...'")

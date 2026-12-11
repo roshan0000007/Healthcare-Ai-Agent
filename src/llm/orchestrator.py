@@ -690,6 +690,7 @@ Remember: You are the voice of Apollo Healthcare. Every response should feel lik
         language: str,
         caller_text: str,
         conversation_history: List[Dict],
+        routing_context: Optional[Dict] = None,  # 🔥 NEW: Allow routing context override
     ) -> Tuple[str, List[Dict]]:
         """Process caller message and generate response with multi-turn context awareness"""
         
@@ -711,7 +712,12 @@ Remember: You are the voice of Apollo Healthcare. Every response should feel lik
             return safe_response, conversation_history
         
         # Build system prompt
-        system_prompt = ConversationManager.build_system_prompt(tenant_id, language)
+        # 🔥 FIX: Use routing context override if provided (from intent router)
+        if routing_context and routing_context.get('system_prompt_override'):
+            system_prompt = routing_context['system_prompt_override']
+            logger.info(f"[ConversationManager] 🔀 Using routing-based system prompt for workflow: {routing_context.get('workflow_type')}")
+        else:
+            system_prompt = ConversationManager.build_system_prompt(tenant_id, language)
         
         # Prepare messages for LLM
         # 🔥 FIX: Put system prompt in first message, don't use 'system' parameter

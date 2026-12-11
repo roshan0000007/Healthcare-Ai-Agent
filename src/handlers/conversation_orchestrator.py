@@ -105,6 +105,46 @@ async def start_conversation_orchestrator(call_id: str, language: str = "en") ->
                 
                 logger.info(f"[ConvOrch] ✅ Transcribed: '{stt_result[:100]}'")
                 
+                # ========== STEP 2.5: INTENT-BASED ROUTING ==========
+                logger.info(f"[ConvOrch] 🔀 Detecting customer intent...")
+                try:
+                    from ..routing.intent_router import RoutingDecision
+                    from ..session_manager import SESSION_MANAGER
+                    
+                    # Get current session
+                    session = SESSION_MANAGER.get_session(call_id) if SESSION_MANAGER else None
+                    
+                    # Retrieve conversation history from Redis or session
+                    conversation_history = []
+                    if session and session.call_session and session.call_session.conversation_history:
+                        conversation_history = session.call_session.conversation_history
+                    
+                    # Make routing decision
+                    workflow_type, workflow_config, system_prompt = await RoutingDecision.make_decision(
+                        customer_input=stt_result,
+                        language=language,
+                        call_id=call_id,
+                        tenant_id=1,  # TODO: Get from session
+                        conversation_history=conversation_history,
+                        vector_db=None  # Will use module-level instance
+                    )
+                    
+                    logger.info(f"[ConvOrch] 🔀 Routing Result:")
+                    logger.info(f"[ConvOrch]    ├─ Workflow: {workflow_type}")
+                    logger.info(f"[ConvOrch]    └─ Config: {workflow_config}")
+                    
+                    # Store routing context in receptionist for LLM to use
+                    if hasattr(receptionist, 'routing_context'):
+                        receptionist.routing_context = {
+                            "workflow_type": workflow_type,
+                            "workflow_config": workflow_config,
+                            "system_prompt_override": system_prompt,
+                        }
+                    
+                except Exception as routing_error:
+                    logger.warning(f"[ConvOrch] ⚠️ Intent routing failed: {routing_error}")
+                    # Continue with default LLM conversation
+                
                 # ========== STEP 3: GENERATE LLM RESPONSE ==========
                 logger.info(f"[ConvOrch] 🤖 Processing through LLM...")
                 ai_response = await receptionist.process_customer_response(stt_result)
