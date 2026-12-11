@@ -296,6 +296,65 @@ class CallHandler:
             # Initialize LLM failover service for this call (service not yet available, skipping)
             log.debug(f"[CallHandler] 🤖 LLM failover service not yet available, skipping")
             
+            # 🔥 NEW: Patient lookup on call arrival
+            # Check if caller is existing patient or new patient for booking flow
+            try:
+                from ..services.patient_lookup_service import PatientLookupService
+                
+                log.info(f"[CallHandler] 🔍 Checking patient database...")
+                
+                patient, lookup_status = PatientLookupService.lookup_patient_by_phone(
+                    phone_number=caller_number,
+                    tenant_id=user_id
+                )
+                
+                # Store patient info in session for use during booking
+                if patient:
+                    log.info(f"[CallHandler] ✅ Existing patient identified")
+                    log.info(f"[CallHandler]    ├─ Patient ID: {patient.id}")
+                    log.info(f"[CallHandler]    ├─ UHID: {patient.uhid}")
+                    log.info(f"[CallHandler]    ├─ Name: {patient.name}")
+                    log.info(f"[CallHandler]    ├─ Age: {patient.age}")
+                    log.info(f"[CallHandler]    ├─ Gender: {patient.gender}")
+                    log.info(f"[CallHandler]    └─ Status: Ready for booking (existing patient)")
+                    
+                    # Store in session
+                    try:
+                        await session_mgr.update_session(
+                            call_id,
+                            {
+                                "patient_id": patient.id,
+                                "patient_uhid": patient.uhid,
+                                "patient_name": patient.name,
+                                "patient_age": patient.age,
+                                "patient_gender": patient.gender,
+                                "patient_status": "existing"
+                            }
+                        )
+                        log.info(f"[CallHandler] ✅ Existing patient info stored in session")
+                    except Exception as e:
+                        log.warning(f"[CallHandler] ⚠️ Could not store patient info: {e}")
+                else:
+                    log.info(f"[CallHandler] ℹ️ New patient (not in database)")
+                    log.info(f"[CallHandler]    └─ Will create patient record if booking is initiated")
+                    
+                    # Store in session that this is new patient
+                    try:
+                        await session_mgr.update_session(
+                            call_id,
+                            {
+                                "patient_status": "new",
+                                "patient_phone": caller_number  # Store for new patient creation
+                            }
+                        )
+                        log.info(f"[CallHandler] ✅ New patient flow initialized")
+                    except Exception as e:
+                        log.warning(f"[CallHandler] ⚠️ Could not store new patient status: {e}")
+                        
+            except Exception as e:
+                log.warning(f"[CallHandler] ⚠️ Patient lookup error (non-critical): {e}")
+                log.warning(f"[CallHandler]    └─ Continuing with call, booking will trigger lookup again")
+            
             # 🔧 CRITICAL: Create AudioSession for language selection and gating
             try:
                 from ..voice.audio_session import create_audio_session

@@ -838,6 +838,53 @@ Remember: You are the voice of Apollo Healthcare. Every response should feel lik
                 response_text = "Let me help you with that."
                 logger.warning(f"[ConversationManager] ⚠️ No response from LLM, using fallback")
             
+            # 🔥 NEW: Patient handling for booking flow
+            # If booking workflow detected and no patient yet, create new patient record
+            if routing_context and routing_context.get("workflow_type") == "booking_workflow":
+                try:
+                    from ..services.patient_lookup_service import PatientLookupService
+                    
+                    logger.info(f"[ConversationManager] 🔥 Booking workflow detected - checking patient status")
+                    
+                    # Get patient status from session
+                    session_data = conversation_history[-1] if conversation_history else {}
+                    patient_status = session_data.get("patient_status") or "unknown"
+                    patient_id = session_data.get("patient_id")
+                    
+                    if patient_id:
+                        logger.info(f"[ConversationManager] ✅ Existing patient found: ID={patient_id}")
+                        # Patient already exists, can proceed with booking
+                    else:
+                        # Try to create new patient
+                        logger.info(f"[ConversationManager] 🆕 Creating new patient for booking")
+                        
+                        # Extract caller info if available
+                        caller_phone = session_data.get("patient_phone") or session_data.get("caller_number")
+                        caller_name = session_data.get("customer_name")
+                        
+                        if caller_phone:
+                            new_patient, status = PatientLookupService.create_new_patient(
+                                tenant_id=tenant_id,
+                                phone_number=caller_phone,
+                                name=caller_name,
+                                age=None,
+                                gender=None
+                            )
+                            
+                            if new_patient:
+                                logger.info(f"[ConversationManager] ✅ New patient created: {new_patient.uhid}")
+                                # Store in context for use in response
+                                routing_context["patient_id"] = new_patient.id
+                                routing_context["patient_uhid"] = new_patient.uhid
+                            else:
+                                logger.warning(f"[ConversationManager] ⚠️ Failed to create patient: {status}")
+                        else:
+                            logger.warning(f"[ConversationManager] ⚠️ No caller phone available for patient creation")
+                            
+                except Exception as e:
+                    logger.error(f"[ConversationManager] ❌ Error in booking patient handling: {e}")
+                    # Continue without error - booking can proceed without patient ID
+            
             # Sanitize output
             response_text = OutputGuard.sanitize_output(response_text, language)
             
