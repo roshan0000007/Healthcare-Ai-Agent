@@ -370,25 +370,54 @@ class CallHandler:
             except Exception as e:
                 log.warning(f"[CallHandler] Error creating STT session: {e}")
             
-            # 🎙️ DTMF MENU PLAYBACK - Play language selection prompt at call start
-            # 🎙️ This plays AFTER call arrival: "Please press 1 for English, 2 for Hindi, 3 for Bengali"
-            # 🎙️ Wait for DTMF digit → language locked → language-specific greeting sent
+            # 🔥 NEW: WELCOME MESSAGE - Play before DTMF menu on call arrival
+            # This greets the caller with "Welcome to Apollo Healthcare"
+            # Then plays the DTMF language selection menu
             try:
-                from ..voice.dtmf_prompts import get_language_selection_audio
+                from ..voice.dtmf_prompts import get_welcome_message_audio, get_language_selection_audio
                 
-                log.info(f"[CallHandler] 🎙️ Playing DTMF language selection menu (pre-cached)")
+                log.info(f"[CallHandler] 👋 Playing welcome message + DTMF language selection menu (pre-cached)")
                 
-                # Create async task for DTMF menu playback - DON'T AWAIT (fire-and-forget)
-                # This allows system to be ready for DTMF input immediately
-                async def _play_dtmf_menu_async():
+                # Create async task for welcome + DTMF menu playback - DON'T AWAIT (fire-and-forget)
+                # This allows system to be ready for DTMF input immediately after both messages
+                async def _play_welcome_and_dtmf_menu_async():
                     """
-                    Play DTMF language selection menu without blocking call initialization.
-                    Caller hears: "Please press 1 for English, 2 for Hindi, 3 for Bengali"
-                    Then system waits for DTMF digit to lock language.
+                    🔥 NEW: Play welcome message, then DTMF language selection menu without blocking call initialization.
+                    
+                    Sequence:
+                    1. Play "Welcome to Apollo Healthcare" (2-3 seconds)
+                    2. Wait for natural pause (500ms)
+                    3. Play "Please press 1 for English, 2 for Hindi, 3 for Bengali" (3-4 seconds)
+                    4. System waits for DTMF digit to lock language
                     """
                     try:
-                        log.info(f"[CallHandler] 📢 DTMF menu playback starting...")
+                        log.info(f"[CallHandler] 👋 Welcome + DTMF playback starting...")
                         
+                        # 🔥 PHASE 1: Play welcome message first
+                        welcome_audio = get_welcome_message_audio()
+                        
+                        if welcome_audio:
+                            log.info(f"[CallHandler] 👋 Welcome message audio retrieved: {len(welcome_audio)} bytes")
+                            log.info(f"[CallHandler] 📡 Streaming welcome message to caller...")
+                            log.info(f"[CallHandler]    └─ Greeting: 'Welcome to Apollo Healthcare'")
+                            
+                            if media_service:
+                                media_session = await media_service.get_session(call_id)
+                                if media_session:
+                                    await media_session.send_audio_response(welcome_audio)
+                                    log.info(f"[CallHandler] ✅ Welcome message sent to caller")
+                                    
+                                    # Natural pause between welcome and DTMF menu (500ms)
+                                    await asyncio.sleep(0.5)
+                                    log.info(f"[CallHandler] ⏱️  Natural pause after welcome message (500ms)")
+                                else:
+                                    log.warning(f"[CallHandler] ⚠️ Media session not found for welcome message")
+                            else:
+                                log.warning(f"[CallHandler] ⚠️ Media service not available for welcome message")
+                        else:
+                            log.warning(f"[CallHandler] ⚠️ Welcome message audio not available, skipping")
+                        
+                        # 🔥 PHASE 2: Play DTMF menu
                         # Get pre-generated DTMF menu prompt from cache
                         dtmf_audio = get_language_selection_audio()
                         
@@ -423,9 +452,9 @@ class CallHandler:
                 
                 # 🔥 CRITICAL: Use asyncio.create_task() for FIRE-AND-FORGET
                 # This returns immediately, system is READY FOR DTMF INPUT
-                dtmf_menu_task = asyncio.create_task(_play_dtmf_menu_async())
+                welcome_dtmf_task = asyncio.create_task(_play_welcome_and_dtmf_menu_async())
                 
-                log.info(f"[CallHandler] ⏱️  DTMF menu task created (async, non-blocking)")
+                log.info(f"[CallHandler] 👋 Welcome + DTMF menu task created (async, non-blocking)")
                 log.info(f"[CallHandler] ✅ System READY for DTMF input (waiting for digit 1, 2, or 3)")
                 
                 # 🔊 ADD DTMF MENU PROMPT TO CONVERSATION HISTORY

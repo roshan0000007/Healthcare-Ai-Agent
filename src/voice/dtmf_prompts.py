@@ -20,6 +20,7 @@ logger = logging.getLogger(__name__)
 
 # Global cache for generated audio prompts
 _dtmf_prompts_cache = {
+    'welcome': None,  # 🔥 NEW: Welcome message for call arrival
     'language_selection': None,
     'greeting_en': None,
     'greeting_hi': None,
@@ -54,6 +55,60 @@ async def init_dtmf_prompts():
         session = tts_manager.create_session("dtmf_init", language="en", voice="priya")
         
         try:
+            # 🔥 NEW: 0. Generate welcome message first (plays immediately on call arrival)
+            logger.info("[DTMFPrompts] 🎙️ Generating welcome message...")
+            welcome_text = "Welcome to Apollo Healthcare"
+            
+            try:
+                result = await tts_service.convert_response_to_speech(
+                    call_id="dtmf_init",
+                    text=welcome_text,
+                    language="en",
+                    voice="priya",
+                    timeout_seconds=30
+                )
+                
+                if result.get('success') and result.get('audio_data'):
+                    audio_bytes = result['audio_data']
+                    logger.info(f"[DTMFPrompts] ✅ Welcome message generated: {len(audio_bytes)} bytes")
+                    
+                    # 🔥 CRITICAL: Convert audio to µ-law 8kHz for RTP transmission
+                    from ..audio.converter import wav_to_ulaw_8k, pcm16_to_ulaw_8k
+                    
+                    try:
+                        # Try WAV format first
+                        if audio_bytes.startswith(b'RIFF'):
+                            logger.info(f"[DTMFPrompts]    Format: WAV, converting to µ-law @ 8kHz...")
+                            ulaw_audio = wav_to_ulaw_8k(audio_bytes)
+                        else:
+                            # Assume raw PCM @ 16kHz
+                            logger.info(f"[DTMFPrompts]    Format: Raw PCM @ 16kHz, converting to µ-law @ 8kHz...")
+                            ulaw_audio = pcm16_to_ulaw_8k(audio_bytes, input_sample_rate=16000, input_channels=1)
+                        
+                        # 🔥 CRITICAL: Pad to 160-byte alignment for RTP frames
+                        remainder = len(ulaw_audio) % 160
+                        if remainder != 0:
+                            padding_needed = 160 - remainder
+                            ulaw_audio = ulaw_audio + (b'\x00' * padding_needed)
+                            logger.info(f"[DTMFPrompts]    Padded: {len(ulaw_audio) - padding_needed} bytes → {len(ulaw_audio)} bytes (added {padding_needed} bytes)")
+                        
+                        logger.info(f"[DTMFPrompts] ✅ Converted to µ-law: {len(audio_bytes)} bytes → {len(ulaw_audio)} bytes @ 8kHz")
+                        logger.info(f"[DTMFPrompts]    160-byte alignment: PASS (frames: {len(ulaw_audio)//160})")
+                        
+                        _dtmf_prompts_cache['welcome'] = ulaw_audio
+                    except Exception as e:
+                        logger.error(f"[DTMFPrompts] ❌ Failed to convert welcome audio to µ-law: {e}")
+                        logger.error(f"[DTMFPrompts]    Using original audio (may not be compatible with RTP)")
+                        _dtmf_prompts_cache['welcome'] = audio_bytes
+                else:
+                    logger.warning("[DTMFPrompts] ⚠️ Failed to generate welcome message - using fallback")
+                    logger.warning(f"[DTMFPrompts]    Result: {result}")
+                    _dtmf_prompts_cache['welcome'] = await _generate_tone_prompt("welcome")
+                    
+            except Exception as e:
+                logger.warning(f"[DTMFPrompts] ⚠️ Error generating welcome message: {e} - using fallback")
+                _dtmf_prompts_cache['welcome'] = await _generate_tone_prompt("welcome")
+            
             # 1. Generate language selection prompt (English)
             logger.info("[DTMFPrompts] 🎙️ Generating language selection prompt...")
             lang_selection_text = "Please select your language. Press 1 for English, Press 2 for Hindi, Press 3 for Bengali."
@@ -289,6 +344,9 @@ async def _generate_fallback_prompts():
     """
     logger.warning("[DTMFPrompts] 🔔 Generating fallback tone-based prompts (Sarvam API failed or unavailable)")
     
+    if not _dtmf_prompts_cache['welcome']:
+        _dtmf_prompts_cache['welcome'] = await _generate_tone_prompt("welcome")
+    
     if not _dtmf_prompts_cache['language_selection']:
         _dtmf_prompts_cache['language_selection'] = await _generate_tone_prompt("lang_select")
     
@@ -369,6 +427,29 @@ def get_language_selection_audio() -> Optional[bytes]:
     return None
 
 
+def get_welcome_message_audio() -> Optional[bytes]:
+    """
+    🔥 NEW: Get pre-generated welcome message audio
+    
+    Prompt: "Welcome to Apollo Healthcare"
+    Plays immediately when call arrives, before DTMF menu
+    Falls back to beep-based prompt if TTS unavailable
+    
+    Returns:
+        Audio bytes or None if not available
+    """
+    global _dtmf_prompts_cache
+    
+    audio_data = _dtmf_prompts_cache.get('welcome')
+    
+    if audio_data:
+        logger.debug(f"[DTMFPrompts] 👋 Returning cached welcome message ({len(audio_data)} bytes)")
+        return audio_data
+    
+    logger.warning("[DTMFPrompts] ⚠️ Welcome message not cached - THIS SHOULD NOT HAPPEN")
+    return None
+
+
 def get_greeting_audio(language: str = 'en') -> Optional[bytes]:
     """
     Get pre-generated language-specific greeting audio
@@ -411,6 +492,7 @@ def clear_dtmf_prompts_cache():
     global _dtmf_prompts_cache
     
     _dtmf_prompts_cache = {
+        'welcome': None,  # 🔥 NEW
         'language_selection': None,
         'greeting_en': None,
         'greeting_hi': None,
@@ -432,6 +514,7 @@ def get_cache_stats() -> dict:
     total_size = sum(len(data) for data in _dtmf_prompts_cache.values() if data)
     
     return {
+        'welcome_cached': _dtmf_prompts_cache['welcome'] is not None,  # 🔥 NEW
         'language_selection_cached': _dtmf_prompts_cache['language_selection'] is not None,
         'greeting_en_cached': _dtmf_prompts_cache['greeting_en'] is not None,
         'greeting_hi_cached': _dtmf_prompts_cache['greeting_hi'] is not None,
