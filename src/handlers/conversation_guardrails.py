@@ -71,9 +71,9 @@ class ConversationGuardrails:
     # Phase transition rules
     PHASE_RULES = {
         ConversationPhase.GREETING: {
-            "max_turns": 1,
+            "max_turns": 1,  # Only the system greeting counts (no caller input in greeting phase)
             "allowed_responses": ["greeting", "welcome"],
-            "transitions": [ConversationPhase.QUALIFICATION],
+            "transitions": [ConversationPhase.QUALIFICATION],  # Auto-transition after greeting
         },
         ConversationPhase.QUALIFICATION: {
             "max_turns": 3,
@@ -145,6 +145,15 @@ class ConversationGuardrails:
             self.turn_count += 1
             self.phase_turn_count[self.current_phase] += 1
             self.last_caller_input = caller_input
+            
+            # 🔥 FIX #14: Auto-transition from GREETING to QUALIFICATION on first caller input
+            # Greeting phase should only be for system-generated greetings (no caller input counted)
+            # Once caller speaks, we're now in qualification phase
+            if self.current_phase == ConversationPhase.GREETING:
+                logger.info(f"[ConvGuardrails] 🔄 Auto-transitioning GREETING → QUALIFICATION (caller speaking)")
+                self.current_phase = ConversationPhase.QUALIFICATION
+                self.phase_turn_count[ConversationPhase.GREETING] = 0  # Reset greeting phase count
+                self.phase_turn_count[ConversationPhase.QUALIFICATION] = 1  # Start qualification with this turn
             
             logger.info(f"[ConvGuardrails] 🔍 Checking response for phase: {self.current_phase.value}")
             logger.info(f"[ConvGuardrails]    ├─ Caller: '{caller_input[:50]}...'")

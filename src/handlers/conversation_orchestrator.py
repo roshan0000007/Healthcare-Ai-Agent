@@ -62,7 +62,7 @@ async def start_conversation_orchestrator(call_id: str, language: str = "en") ->
         if audio_session:
             if audio_session.audio_input_gated:
                 logger.warning(f"[ConvOrch] ⚠️ Audio input still GATED! Forcing unblock...")
-                audio_session.unlock_audio_input()
+                await audio_session.unlock_audio_input_atomic()  # Use atomic unlock (FIX #9)
                 logger.info(f"[ConvOrch] ✅ Audio input now UNBLOCKED")
             else:
                 logger.info(f"[ConvOrch] ✅ Audio input confirmed UNBLOCKED")
@@ -164,10 +164,10 @@ async def start_conversation_orchestrator(call_id: str, language: str = "en") ->
                 
                 try:
                     from ..routing.intent_router import RoutingDecision
-                    from ..session_manager import SESSION_MANAGER
+                    from ..session_manager import get_call_session  # 🔥 FIX #8: Use correct import
                     
                     # Get current session
-                    session = SESSION_MANAGER.get_session(call_id) if SESSION_MANAGER else None
+                    session = get_call_session(call_id)
                     
                     # Retrieve conversation history from Redis or session
                     conversation_history = []

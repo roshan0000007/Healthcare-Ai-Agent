@@ -431,29 +431,14 @@ async def handle_channel_dtmf_received(event: Dict[str, Any]) -> bool:
         else:
             log.warning(f"[DTMF] ⚠️ Audio session not found for {call_id}, but continuing...")
 
-        # 🔧 STEP 1b: Send language-specific greeting AFTER DTMF
-        # Now that language is locked, play the appropriate greeting
-        log.info(f"[DTMF] 📢 Sending language-specific greeting in {selected_language}")
+        # 🔧 STEP 1b: Ungate audio input after language lock
+        # Audio input gate will be released so the conversation can begin
+        if audio_session:
+            await audio_session.unlock_audio_input_atomic()  # Use atomic unlock
+            logger.info(f"[DTMF] ✅ Audio input gate RELEASED after language lock")
         
-        try:
-            from ..voice.dtmf_prompts import get_greeting_audio
-            
-            media_service = get_media_service()
-            if media_service:
-                media_session = await media_service.get_session(call_id)
-                greeting_audio = get_greeting_audio(selected_language)
-                
-                if greeting_audio and media_session:
-                    log.info(f"[DTMF]    ├─ Sending {len(greeting_audio)} bytes of {selected_language} greeting")
-                    await media_session.send_audio_response(greeting_audio)
-                    log.info(f"[DTMF]    ✅ {selected_language.upper()} greeting sent to caller")
-                else:
-                    log.warning(f"[DTMF]    ⚠️ Could not get greeting audio for {selected_language}")
-            else:
-                log.warning(f"[DTMF]    ⚠️ Media service not available")
-        except Exception as e:
-            log.warning(f"[DTMF] Error sending language-specific greeting: {e}")
-            # Don't fail - conversation can continue without greeting
+        # NOTE: Greeting already played during call setup - do NOT send it again here
+        # The conversation orchestrator will handle the full conversation flow
 
         # 🔧 STEP 2: Save language selection to state (for call records)
         try:
