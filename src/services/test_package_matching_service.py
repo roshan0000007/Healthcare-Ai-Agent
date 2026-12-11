@@ -8,8 +8,8 @@ Supports multilingual matching (en/hi/bn)
 import logging
 from typing import Optional, List, Dict, Any, Tuple
 
-from ..models import db, Test, Package, TestAlias, Vector DB
-from ..vector_db import get_vector_db
+from ..models import db, Test, Package, TestAlias
+from ..vector_db import VectorDatabase
 
 logger = logging.getLogger(__name__)
 
@@ -221,7 +221,7 @@ class TestPackageMatchingService:
                          service_type: Optional[str]) -> Optional[ServiceMatch]:
         """Match using vector DB semantic search"""
         try:
-            vector_db = get_vector_db()
+            vector_db = VectorDatabase()
             if not vector_db:
                 return None
             
