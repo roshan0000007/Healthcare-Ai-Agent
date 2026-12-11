@@ -889,14 +889,14 @@ Remember: You are the voice of Apollo Healthcare. Every response should feel lik
             response_text = OutputGuard.sanitize_output(response_text, language)
             
             # 🔥 NEW: Prepend acknowledgment based on workflow type
-            from ..llm.acknowledgments import AcknowledgmentGenerator, WORKFLOW_TO_ACKNOWLEDGMENT
+            from ..llm.acknowledgments import AcknowledgmentGenerator, WORKFLOW_TO_ACKNOWLEDGMENT, AcknowledgmentType
             
             # Get workflow type from routing context if available
             workflow_type = "general_llm_conversation"
             if routing_context and routing_context.get("workflow_type"):
                 workflow_type = routing_context["workflow_type"]
             
-            ack_type = WORKFLOW_TO_ACKNOWLEDGMENT.get(workflow_type, AcknowledgmentGenerator.AcknowledgmentType.GENERAL)
+            ack_type = WORKFLOW_TO_ACKNOWLEDGMENT.get(workflow_type, AcknowledgmentType.GENERAL)
             acknowledgment = AcknowledgmentGenerator.get_acknowledgment(language, ack_type)
             
             # Prepend acknowledgment to response
@@ -918,9 +918,9 @@ Remember: You are the voice of Apollo Healthcare. Every response should feel lik
             fallback = "I'm having trouble processing that. Can you rephrase?"
             
             # 🔥 NEW: Add acknowledgment to fallback response
-            from ..llm.acknowledgments import AcknowledgmentGenerator
+            from ..llm.acknowledgments import AcknowledgmentGenerator, AcknowledgmentType
             
-            ack = AcknowledgmentGenerator.get_acknowledgment(language, AcknowledgmentGenerator.AcknowledgmentType.ERROR)
+            ack = AcknowledgmentGenerator.get_acknowledgment(language, AcknowledgmentType.ERROR)
             fallback = f"{ack} {fallback}"
             
             conversation_history.append({"role": "user", "content": caller_text})
