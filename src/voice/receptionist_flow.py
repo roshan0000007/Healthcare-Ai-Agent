@@ -344,7 +344,7 @@ class ReceptionistFlow:
                             search_results['tests'] = similar_tests
                             logger.info(f"[ReceptionistFlow]    ✅ Found {len(similar_tests)} relevant tests")
                             for test in similar_tests[:2]:  # Log top 2
-                                test_name = test.get('name_en') if self.language == 'en' else test.get(f'name_{self.language}', test.get('name_en'))
+                                test_name = test.get('name')  # Result already has correct language version
                                 logger.info(f"[ReceptionistFlow]       - {test_name}")
                     except Exception as test_search_error:
                         logger.debug(f"[ReceptionistFlow]    ⚠️ Test search failed: {test_search_error}")
@@ -356,7 +356,7 @@ class ReceptionistFlow:
                             search_results['packages'] = similar_packages
                             logger.info(f"[ReceptionistFlow]    ✅ Found {len(similar_packages)} relevant packages")
                             for pkg in similar_packages[:2]:  # Log top 2
-                                pkg_name = pkg.get('name_en') if self.language == 'en' else pkg.get(f'name_{self.language}', pkg.get('name_en'))
+                                pkg_name = pkg.get('name')  # Result already has correct language version
                                 logger.info(f"[ReceptionistFlow]       - {pkg_name}")
                     except Exception as pkg_search_error:
                         logger.debug(f"[ReceptionistFlow]    ⚠️ Package search failed: {pkg_search_error}")
@@ -379,24 +379,21 @@ class ReceptionistFlow:
                 if search_results['tests']:
                     vector_db_context += "\n\n📋 AVAILABLE TESTS (from our database):\n"
                     for test in search_results['tests'][:3]:
-                        test_name = test.get('name_en') if self.language == 'en' else test.get(f'name_{self.language}', test.get('name_en'))
-                        test_desc = test.get('description_en') if self.language == 'en' else test.get(f'description_{self.language}', test.get('description_en'))
-                        prep = test.get('preparation_en') if self.language == 'en' else test.get(f'preparation_{self.language}', '')
+                        test_name = test.get('name')  # Result already has correct language version
+                        test_desc = test.get('description')  # Result already has correct language version
                         vector_db_context += f"- {test_name}: {test_desc}\n"
-                        if prep:
-                            vector_db_context += f"  Preparation: {prep}\n"
                 
                 if search_results['packages']:
                     vector_db_context += "\n📦 AVAILABLE SERVICES:\n"
                     for pkg in search_results['packages'][:3]:
-                        pkg_name = pkg.get('name_en') if self.language == 'en' else pkg.get(f'name_{self.language}', pkg.get('name_en'))
-                        pkg_desc = pkg.get('description_en') if self.language == 'en' else pkg.get(f'description_{self.language}', pkg.get('description_en'))
+                        pkg_name = pkg.get('name')  # Result already has correct language version
+                        pkg_desc = pkg.get('description')  # Result already has correct language version
                         vector_db_context += f"- {pkg_name}: {pkg_desc}\n"
                 
                 if search_results['faq']:
                     vector_db_context += "\n❓ RELEVANT INFORMATION:\n"
                     for faq in search_results['faq'][:2]:
-                        faq_text = faq.get('text', '')
+                        faq_text = faq.get('answer', '')  # FAQ results have 'answer' field from search_faq()
                         vector_db_context += f"- {faq_text[:150]}...\n"
                 
                 logger.info(f"[ReceptionistFlow] 🔍 Vector DB context prepared ({sum(len(v) for v in search_results.values())} items)")
