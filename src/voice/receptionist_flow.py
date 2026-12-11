@@ -6,6 +6,7 @@ No awkward pauses, natural transitions, progressive information gathering
 
 import logging
 import asyncio
+import os
 from typing import Dict, Optional, List, Any
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -15,6 +16,8 @@ from ..config import (
     RECEPTIONIST_VOICE,
     CONVERSATION_TIMINGS,
     QUICK_RESPONSES,
+    REDIS_HOST,
+    REDIS_PORT,
 )
 from ..tts import get_tts_service
 
@@ -279,7 +282,12 @@ class ReceptionistFlow:
                 # 🔥 CRITICAL FIX: Retrieve conversation history from Redis for multi-turn awareness
                 # This enables the bot to remember previous turns and respond contextually
                 try:
-                    redis_client = redis.Redis(host=REDIS_HOST, port=REDIS_PORT, decode_responses=True)
+                    redis_client = redis.Redis(
+                        host=REDIS_HOST, 
+                        port=REDIS_PORT, 
+                        password=os.getenv('REDIS_PASSWORD', None),
+                        decode_responses=True
+                    )
                     call_state = redis_client.hgetall(f"call:{self.call_id}")
                     
                     # Get conversation history from Redis
@@ -326,7 +334,12 @@ class ReceptionistFlow:
                 
                 # 🔥 FIX: Save updated conversation history back to Redis
                 try:
-                    redis_client = redis.Redis(host=REDIS_HOST, port=REDIS_PORT, decode_responses=True)
+                    redis_client = redis.Redis(
+                        host=REDIS_HOST, 
+                        port=REDIS_PORT, 
+                        password=os.getenv('REDIS_PASSWORD', None),
+                        decode_responses=True
+                    )
                     redis_client.hset(
                         f"call:{self.call_id}",
                         mapping={
@@ -396,140 +409,98 @@ class ReceptionistFlow:
         return summary
     
     async def _synthesize_and_send(self, text: str, purpose: str = "response"):
-        """Synthesize text to speech and send to caller (non-blocking)
+        """Synthesize text to speech and send to caller (non-blocking with early listening resumption)
         
-        🔇 PAUSE LISTENING DURING TTS PLAYBACK:
+        🔥 STREAMING FIX: Don't wait for entire TTS duration
         - Pause: Gate audio input before TTS starts
-        - Play: TTS audio streams to caller
-        - Wait: Wait for TTS to complete + natural pause
-        - Resume: Unlock audio input for next customer response
+        - Synthesize: Get TTS audio (may take 4-5 seconds for long text)
+        - Transmit: Send audio to RTP immediately
+        - Resume: Unlock audio input IMMEDIATELY for caller interruption
+        - Play: Audio continues playing in background while caller can speak
         
-        🔥 CRITICAL FIX: Now properly transmits audio to caller via RTP
+        ✅ BENEFIT: Caller can interrupt bot response instead of waiting 18+ seconds
         """
         audio_session = None
         try:
             if not text or not self.tts_service:
-                logger.warning(f"[ReceptionistFlow] ⚠️  TTS skipped: text={bool(text)}, tts_service={bool(self.tts_service)}")
+                logger.warning(f"[ReceptionistFlow] ⚠️ TTS skipped: text={bool(text)}, tts_service={bool(self.tts_service)}")
                 return
             
             logger.info(f"[ReceptionistFlow] 🎵 TTS task starting: {purpose} ({len(text)} chars)")
             logger.info(f"[ReceptionistFlow]    Text preview: {text[:80]}...")
             
             # ========== STEP 1: PAUSE LISTENING (gate audio input) ==========
-            # Import here to avoid circular imports
             from ..voice.audio_session import get_audio_session
             
             audio_session = await get_audio_session(self.call_id)
             if audio_session and not audio_session.audio_input_gated:
                 audio_session.gate_audio_input()
-                logger.info(f"[ReceptionistFlow] 🔇 Listening PAUSED - gating audio input during TTS")
+                logger.info(f"[ReceptionistFlow] 🔇 Listening PAUSED - gating audio input during TTS synthesis")
             
             # ========== STEP 2: SYNTHESIZE TTS ==========
-            # Use pre-cached DTMF prompts if available
-            # Otherwise, synthesize on-demand
             logger.info(f"[ReceptionistFlow] 🎤 Calling TTS service to synthesize audio...")
             result = await self.tts_service.convert_response_to_speech(
                 call_id=self.call_id,
                 text=text,
                 language=self.language,
                 voice=self.voice_config['voice'],
-                timeout_seconds=15  # 15-second max (pre-cached preferred but allow time for API)
+                timeout_seconds=15
             )
             
             logger.info(f"[ReceptionistFlow] 📊 TTS result: {result.get('success', False)}")
             if not result.get('success'):
                 logger.error(f"[ReceptionistFlow] ❌ TTS failed: {result.get('error', 'unknown error')}")
-                # Resume listening even if TTS failed
                 if audio_session:
                     audio_session.unlock_audio_input()
                     logger.info(f"[ReceptionistFlow] 🔊 Listening RESUMED after TTS failure")
                 return
             
-            if result.get('success'):
-                audio_data = result.get('audio_data')
-                audio_duration_ms = result.get('duration_ms', len(text) * 15)
-                logger.info(f"[ReceptionistFlow] ✅ Audio created: {result.get('audio_size_bytes', 0)} bytes, duration: {audio_duration_ms}ms")
-                
-                # 🔥 CRITICAL FIX: Send audio to caller via RTP BEFORE waiting
-                # This ensures audio is queued for transmission immediately
-                if audio_data:
-                    try:
-                        from ..services.media_service import get_media_service
-                        
-                        logger.info(f"[ReceptionistFlow] 📡 Preparing RTP transmission...")
-                        media_service = get_media_service()
-                        if media_service:
-                            logger.info(f"[ReceptionistFlow] ✅ Media service obtained")
-                            media_session = await media_service.get_session(self.call_id)
-                            
-                            if media_session:
-                                logger.info(f"[ReceptionistFlow] 📡 Media session found, sending {len(audio_data)} bytes via RTP...")
-                                transmitted = await media_session.send_audio_response(audio_data)
-                                
-                                if transmitted:
-                                    logger.info(f"[ReceptionistFlow] ✅ Audio successfully transmitted to caller via RTP")
-                                else:
-                                    logger.error(f"[ReceptionistFlow] ❌ Failed to transmit audio to caller (send_audio_response returned False)")
-                            else:
-                                logger.error(f"[ReceptionistFlow] ❌ No media session found for {self.call_id}")
-                                logger.warning(f"[ReceptionistFlow] ⚠️  Audio will NOT be played to caller without media session")
-                        else:
-                            logger.error(f"[ReceptionistFlow] ❌ Media service not available")
-                            logger.warning(f"[ReceptionistFlow] ⚠️  Audio will NOT be played to caller without media service")
-                    
-                    except Exception as rtp_error:
-                        logger.error(f"[ReceptionistFlow] ❌ Error sending audio via RTP: {rtp_error}", exc_info=True)
-                else:
-                    logger.warning(f"[ReceptionistFlow] ⚠️ No audio data returned from TTS (empty audio_data)")
-                
-                # ========== STEP 3: WAIT FOR TTS COMPLETION ==========
-                # Wait for audio duration + 200ms buffer
-                tts_wait_time = (audio_duration_ms / 1000.0) + 0.2
-                logger.info(f"[ReceptionistFlow] ⏳ Waiting {tts_wait_time:.2f}s for TTS to complete...")
-                await asyncio.sleep(tts_wait_time)
-                
-                # ========== STEP 4: ADD NATURAL PAUSE (listening window) ==========
-                # Add timing delay based on response type (let caller acknowledge)
-                pause_duration = 0.0
-                
-                if purpose == "greeting":
-                    # After greeting, wait for customer acknowledgment
-                    pause_duration = self.timings['greeting_to_opening']
-                    logger.info(f"[ReceptionistFlow] ⏸️  Listening pause (greeting): {pause_duration}s for customer acknowledgment")
-                
-                elif purpose == "opening_prompt":
-                    # After opening, wait for response
-                    pause_duration = self.timings['between_prompts']
-                    logger.info(f"[ReceptionistFlow] ⏸️  Listening pause (opening): {pause_duration}s")
-                
-                elif purpose == "contextual":
-                    # After contextual response, quick pause before listening
-                    pause_duration = self.timings['thinking_pause']
-                    logger.info(f"[ReceptionistFlow] ⏸️  Listening pause (response): {pause_duration}s before resuming")
-                
-                else:
-                    # Default pause
-                    pause_duration = 0.3
-                    logger.info(f"[ReceptionistFlow] ⏸️  Listening pause (default): {pause_duration}s")
-                
-                await asyncio.sleep(pause_duration)
-                
-                # ========== STEP 5: RESUME LISTENING (unlock audio input) ==========
-                if audio_session:
-                    audio_session.unlock_audio_input()
-                    logger.info(f"[ReceptionistFlow] 🔊 Listening RESUMED - audio input unblocked")
-                    logger.info(f"[ReceptionistFlow] ✅ Ready for customer response (listening window: {self.timings['listening_window_ms']}ms)")
+            audio_data = result.get('audio_data')
+            audio_duration_ms = result.get('duration_ms', len(text) * 15)
+            logger.info(f"[ReceptionistFlow] ✅ Audio created: {result.get('audio_size_bytes', 0)} bytes, duration: {audio_duration_ms}ms")
             
+            # ========== STEP 3: SEND AUDIO VIA RTP ==========
+            if audio_data:
+                try:
+                    from ..services.media_service import get_media_service
+                    
+                    logger.info(f"[ReceptionistFlow] 📡 Preparing RTP transmission...")
+                    media_service = get_media_service()
+                    if media_service:
+                        logger.info(f"[ReceptionistFlow] ✅ Media service obtained")
+                        media_session = await media_service.get_session(self.call_id)
+                        
+                        if media_session:
+                            logger.info(f"[ReceptionistFlow] 📡 Sending {len(audio_data)} bytes via RTP (non-blocking)...")
+                            transmitted = await media_session.send_audio_response(audio_data)
+                            
+                            if transmitted:
+                                logger.info(f"[ReceptionistFlow] ✅ Audio transmitted to caller via RTP")
+                            else:
+                                logger.error(f"[ReceptionistFlow] ❌ Failed to transmit audio to caller")
+                        else:
+                            logger.error(f"[ReceptionistFlow] ❌ No media session found for {self.call_id}")
+                    else:
+                        logger.error(f"[ReceptionistFlow] ❌ Media service not available")
+                
+                except Exception as rtp_error:
+                    logger.error(f"[ReceptionistFlow] ❌ Error sending audio via RTP: {rtp_error}", exc_info=True)
             else:
-                logger.warning(f"[ReceptionistFlow] ⚠️ TTS failed: {result.get('error')}")
-                # Resume listening even if TTS failed
-                if audio_session:
-                    audio_session.unlock_audio_input()
-                    logger.info(f"[ReceptionistFlow] 🔊 Listening RESUMED after TTS failure")
+                logger.warning(f"[ReceptionistFlow] ⚠️ No audio data from TTS")
+            
+            # 🔥 CRITICAL FIX: Resume listening IMMEDIATELY after transmission
+            # Don't wait for TTS duration - allow caller to interrupt!
+            # Audio continues playing in background while caller can speak
+            await asyncio.sleep(0.5)  # Minimal pause only
+            
+            if audio_session:
+                audio_session.unlock_audio_input()
+                logger.info(f"[ReceptionistFlow] 🔊 Listening RESUMED IMMEDIATELY - caller can interrupt now!")
+                logger.info(f"[ReceptionistFlow]    ⚠️ Note: Audio still playing in background (duration: {audio_duration_ms}ms)")
+                logger.info(f"[ReceptionistFlow]    ✅ Caller can speak to interrupt or respond")
         
         except Exception as e:
             logger.error(f"[ReceptionistFlow] Error in TTS: {e}", exc_info=True)
-            # Resume listening on error
             if audio_session:
                 audio_session.unlock_audio_input()
                 logger.info(f"[ReceptionistFlow] 🔊 Listening RESUMED after error")
