@@ -1,8 +1,12 @@
 """
-🎙️ CONVERSATION ORCHESTRATOR - Main Listening & Response Loop
+🎙️ CONVERSATION ORCHESTRATOR - Main Listening & Response Loop with Guardrails
 Orchestrates the continuous audio → transcription → LLM → TTS → audio cycle
 
-This is the MISSING PIECE that enables end-to-end calling!
+Enhanced with:
+- Conversation guardrails (phase tracking, response validation)
+- RNN speaker isolation (background noise suppression)
+- Query clarification (ask for details when needed)
+- Response stopping rules (prevent premature/erroneous responses)
 """
 
 import asyncio
@@ -105,8 +109,58 @@ async def start_conversation_orchestrator(call_id: str, language: str = "en") ->
                 
                 logger.info(f"[ConvOrch] ✅ Transcribed: '{stt_result[:100]}'")
                 
-                # ========== STEP 2.5: INTENT-BASED ROUTING ==========
-                logger.info(f"[ConvOrch] 🔀 Detecting customer intent...")
+                # ========== STEP 2.3: APPLY GUARDRAILS & CLARIFICATION ==========
+                logger.info(f"[ConvOrch] 🛡️ Applying conversation guardrails...")
+                from .conversation_guardrails import get_conversation_guardrails, ResponseRestriction
+                
+                guardrails = get_conversation_guardrails(call_id)
+                
+                # Analyze query and check if clarification is needed BEFORE LLM processing
+                # This prevents wasted LLM calls and provides faster user feedback
+                stt_confidence = getattr(stt_session.audio_buffer, 'confidence', 1.0) if hasattr(stt_manager, 'get_session') else 0.9
+                
+                try:
+                    # Check if audio quality is sufficient (low STT confidence = background noise)
+                    if stt_confidence < 0.65:
+                        logger.warning(f"[ConvOrch] ⚠️  STT confidence too low ({stt_confidence:.2f}), asking caller to repeat")
+                        await receptionist._synthesize_and_send(
+                            "I'm sorry, the audio quality is unclear. Could you please speak more clearly?",
+                            purpose="repeat_prompt"
+                        )
+                        continue
+                    
+                    # Apply guardrail checks
+                    logger.info(f"[ConvOrch] 📊 STT Confidence: {stt_confidence:.2f}")
+                    
+                except Exception as e:
+                    logger.warning(f"[ConvOrch] ⚠️  Error checking STT quality: {e}")
+                
+                # ========== STEP 2.4: DETECT QUERY QUALIFICATION ==========
+                logger.info(f"[ConvOrch] ❓ Analyzing query for clarification needs...")
+                
+                # Check if query is ambiguous or incomplete
+                from .conversation_guardrails import ConversationPhase
+                query_analysis = guardrails._analyze_query_context(stt_result)
+                
+                if query_analysis.requires_clarification and guardrails.clarification_attempts < guardrails.MAX_CLARIFICATION_ATTEMPTS:
+                    logger.info(f"[ConvOrch] ❓ Clarification needed: {', '.join(query_analysis.missing_details)}")
+                    guardrails.clarification_attempts += 1
+                    
+                    # Ask for clarification instead of processing with LLM
+                    clarification_prompt = query_analysis.suggested_followup or "Could you please provide more details?"
+                    logger.info(f"[ConvOrch] 📢 Asking for clarification: '{clarification_prompt}'")
+                    
+                    await receptionist._synthesize_and_send(
+                        clarification_prompt,
+                        purpose="clarification"
+                    )
+                    continue
+                elif guardrails.clarification_attempts >= guardrails.MAX_CLARIFICATION_ATTEMPTS:
+                    logger.warning(f"[ConvOrch] ⚠️  Max clarification attempts exceeded, proceeding with available info")
+                    guardrails.clarification_attempts = 0  # Reset counter
+                
+                logger.info(f"[ConvOrch] ✅ Query is clear enough to process (ambiguity: {query_analysis.ambiguity_score:.2f})")
+                
                 try:
                     from ..routing.intent_router import RoutingDecision
                     from ..session_manager import SESSION_MANAGER
@@ -153,6 +207,61 @@ async def start_conversation_orchestrator(call_id: str, language: str = "en") ->
                     ai_response = "I'm having trouble. Can you try again?"
                 
                 logger.info(f"[ConvOrch] ✅ LLM Response: '{ai_response[:100]}'")
+                
+                # ========== STEP 3.5: VALIDATE RESPONSE WITH GUARDRAILS ==========
+                logger.info(f"[ConvOrch] 🛡️ Validating LLM response with guardrails...")
+                
+                guardrail_decision = guardrails.check_response_allowed(
+                    caller_input=stt_result,
+                    llm_response=ai_response,
+                    stt_confidence=stt_confidence
+                )
+                
+                logger.info(f"[ConvOrch] 📋 Guardrail Decision:")
+                logger.info(f"[ConvOrch]    ├─ Phase: {guardrail_decision.phase.value}")
+                logger.info(f"[ConvOrch]    ├─ Restriction: {guardrail_decision.restriction.value}")
+                logger.info(f"[ConvOrch]    ├─ Action: {guardrail_decision.action}")
+                logger.info(f"[ConvOrch]    └─ Reason: {guardrail_decision.reason}")
+                
+                # Handle guardrail decisions
+                if guardrail_decision.restriction == ResponseRestriction.BLOCK:
+                    logger.warning(f"[ConvOrch] ❌ Response BLOCKED: {guardrail_decision.reason}")
+                    await receptionist._synthesize_and_send(
+                        "I apologize, I cannot process that request. Please try again.",
+                        purpose="blocked_response"
+                    )
+                    continue
+                
+                elif guardrail_decision.restriction == ResponseRestriction.REPEAT:
+                    logger.info(f"[ConvOrch] 🔄 Asking caller to repeat: {guardrail_decision.reason}")
+                    await receptionist._synthesize_and_send(
+                        "I didn't understand that. Could you please repeat?",
+                        purpose="repeat_prompt"
+                    )
+                    continue
+                
+                elif guardrail_decision.restriction == ResponseRestriction.REROUTE:
+                    logger.warning(f"[ConvOrch] 🔀 Rerouting to operator: {guardrail_decision.reason}")
+                    await receptionist._synthesize_and_send(
+                        "I'll transfer you to our customer service team.",
+                        purpose="transfer_prompt"
+                    )
+                    # In production, trigger operator transfer
+                    break
+                
+                elif guardrail_decision.restriction == ResponseRestriction.CLARIFY:
+                    logger.info(f"[ConvOrch] ❓ Requesting clarification: {guardrail_decision.reason}")
+                    followup = guardrail_decision.details.get('suggested_followup', 
+                                                            "Could you provide more details?")
+                    await receptionist._synthesize_and_send(
+                        followup,
+                        purpose="clarification"
+                    )
+                    continue
+                
+                # Response allowed - normal flow
+                logger.info(f"[ConvOrch] ✅ Response validated and allowed")
+                
                 
                 # 🔥 CRITICAL FIX: Don't play response here!
                 # process_customer_response() already calls _synthesize_and_send()

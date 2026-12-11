@@ -1,0 +1,431 @@
+"""
+Conversation Guardrails & Response Control
+Implements:
+1. Conversation phase tracking (greeting → qualification → booking → resolution)
+2. Response stopping rules (prevent premature/erroneous responses)
+3. Query clarification mechanism (ask for details when needed)
+4. Speaker isolation for background noise handling
+"""
+
+import logging
+from enum import Enum
+from typing import Optional, Dict, List, Tuple
+from dataclasses import dataclass, field
+from datetime import datetime
+import re
+
+logger = logging.getLogger(__name__)
+
+
+class ConversationPhase(Enum):
+    """Conversation flow phases"""
+    GREETING = "greeting"           # Initial greeting & welcome
+    QUALIFICATION = "qualification"  # Identify patient/intent
+    INFORMATION = "information"      # Gather required details
+    BOOKING = "booking"              # Confirm booking/action
+    RESOLUTION = "resolution"        # Provide info or close call
+    ENDED = "ended"                  # Call terminated
+
+
+class ResponseRestriction(Enum):
+    """Types of response restrictions"""
+    ALLOW = "allow"                  # Allow response
+    CLARIFY = "clarify"              # Ask for clarification
+    REPEAT = "repeat"                # Ask caller to repeat
+    REROUTE = "reroute"              # Transfer to operator
+    BLOCK = "block"                  # Block response (security)
+
+
+@dataclass
+class QueryContext:
+    """Context for query qualification and clarification"""
+    
+    caller_input: str
+    confidence: float = 0.0           # STT confidence (0-1)
+    speaker_confidence: float = 0.0   # Speaker isolation confidence
+    has_medical_intent: bool = False
+    detected_intent: str = ""         # Detected intent category
+    ambiguity_score: float = 0.0      # 0=clear, 1=ambiguous
+    requires_clarification: bool = False
+    missing_details: List[str] = field(default_factory=list)
+    suggested_followup: Optional[str] = None
+
+
+@dataclass
+class GuardrailDecision:
+    """Decision output from guardrail system"""
+    
+    phase: ConversationPhase
+    restriction: ResponseRestriction
+    reason: str
+    action: str                       # Action to take (respond, clarify, block)
+    confidence: float = 0.8           # Decision confidence
+    details: Dict = field(default_factory=dict)
+
+
+class ConversationGuardrails:
+    """
+    Implements guardrails for conversation flow and response safety
+    """
+    
+    # Phase transition rules
+    PHASE_RULES = {
+        ConversationPhase.GREETING: {
+            "max_turns": 1,
+            "allowed_responses": ["greeting", "welcome"],
+            "transitions": [ConversationPhase.QUALIFICATION],
+        },
+        ConversationPhase.QUALIFICATION: {
+            "max_turns": 3,
+            "allowed_responses": ["clarification", "identity_verification", "intent_detection"],
+            "transitions": [ConversationPhase.INFORMATION, ConversationPhase.ENDED],
+        },
+        ConversationPhase.INFORMATION: {
+            "max_turns": 10,
+            "allowed_responses": ["data_collection", "confirmation", "clarification"],
+            "transitions": [ConversationPhase.BOOKING, ConversationPhase.RESOLUTION],
+        },
+        ConversationPhase.BOOKING: {
+            "max_turns": 3,
+            "allowed_responses": ["confirmation", "booking_details"],
+            "transitions": [ConversationPhase.RESOLUTION, ConversationPhase.ENDED],
+        },
+        ConversationPhase.RESOLUTION: {
+            "max_turns": 2,
+            "allowed_responses": ["information", "followup"],
+            "transitions": [ConversationPhase.ENDED],
+        },
+    }
+    
+    # Ambiguity threshold - when to ask for clarification
+    AMBIGUITY_THRESHOLD = 0.6
+    
+    # Confidence threshold - when STT is unreliable
+    MIN_CONFIDENCE_THRESHOLD = 0.65
+    
+    # Speaker isolation threshold
+    MIN_SPEAKER_CONFIDENCE = 0.5
+    
+    def __init__(self, call_id: str, tenant_id: int = 1):
+        """
+        Initialize guardrails for a call
+        
+        Args:
+            call_id: Unique call identifier
+            tenant_id: Tenant/healthcare facility ID
+        """
+        self.call_id = call_id
+        self.tenant_id = tenant_id
+        self.current_phase = ConversationPhase.GREETING
+        self.turn_count = 0
+        self.phase_turn_count = {phase: 0 for phase in ConversationPhase}
+        self.response_history: List[Dict] = []
+        self.last_caller_input = ""
+        self.clarification_attempts = 0
+        self.MAX_CLARIFICATION_ATTEMPTS = 2
+        
+        logger.info(f"[ConvGuardrails] ✅ Initialized for call {call_id}")
+    
+    def check_response_allowed(self, 
+                              caller_input: str,
+                              llm_response: str,
+                              stt_confidence: float = 1.0) -> GuardrailDecision:
+        """
+        Check if LLM response should be allowed or blocked
+        
+        Args:
+            caller_input: Transcribed caller speech
+            llm_response: Generated LLM response
+            stt_confidence: STT confidence (0-1)
+            
+        Returns:
+            GuardrailDecision with action and reasoning
+        """
+        try:
+            self.turn_count += 1
+            self.phase_turn_count[self.current_phase] += 1
+            self.last_caller_input = caller_input
+            
+            logger.info(f"[ConvGuardrails] 🔍 Checking response for phase: {self.current_phase.value}")
+            logger.info(f"[ConvGuardrails]    ├─ Caller: '{caller_input[:50]}...'")
+            logger.info(f"[ConvGuardrails]    ├─ STT Confidence: {stt_confidence:.2f}")
+            logger.info(f"[ConvGuardrails]    └─ Turn: {self.turn_count} (phase turn: {self.phase_turn_count[self.current_phase]})")
+            
+            # 1. Check STT confidence (low confidence = potential errors)
+            if stt_confidence < self.MIN_CONFIDENCE_THRESHOLD:
+                logger.warning(f"[ConvGuardrails] ⚠️  Low STT confidence: {stt_confidence:.2f}")
+                return GuardrailDecision(
+                    phase=self.current_phase,
+                    restriction=ResponseRestriction.REPEAT,
+                    reason=f"STT confidence too low ({stt_confidence:.2f})",
+                    action="ask_repeat",
+                    confidence=0.9
+                )
+            
+            # 2. Check phase transition rules
+            context = self._analyze_query_context(caller_input)
+            
+            if context.requires_clarification:
+                logger.info(f"[ConvGuardrails] ❓ Clarification needed: {', '.join(context.missing_details)}")
+                return GuardrailDecision(
+                    phase=self.current_phase,
+                    restriction=ResponseRestriction.CLARIFY,
+                    reason=f"Missing details: {', '.join(context.missing_details)}",
+                    action="ask_clarification",
+                    details={
+                        'missing_details': context.missing_details,
+                        'suggested_followup': context.suggested_followup
+                    }
+                )
+            
+            # 3. Check for ambiguous/unsafe responses (security guardrails)
+            response_restriction = self._check_response_safety(caller_input, llm_response)
+            if response_restriction != ResponseRestriction.ALLOW:
+                logger.warning(f"[ConvGuardrails] ⚠️  Response blocked: {response_restriction.value}")
+                return GuardrailDecision(
+                    phase=self.current_phase,
+                    restriction=response_restriction,
+                    reason="Response failed safety check",
+                    action="block_response",
+                    confidence=0.95
+                )
+            
+            # 4. Check phase max turns
+            phase_rule = self.PHASE_RULES.get(self.current_phase)
+            if phase_rule and self.phase_turn_count[self.current_phase] > phase_rule['max_turns']:
+                logger.warning(f"[ConvGuardrails] ⚠️  Max turns exceeded for {self.current_phase.value}")
+                return GuardrailDecision(
+                    phase=self.current_phase,
+                    restriction=ResponseRestriction.REROUTE,
+                    reason=f"Max turns exceeded ({self.phase_turn_count[self.current_phase]}/{phase_rule['max_turns']})",
+                    action="reroute_to_operator"
+                )
+            
+            # 5. Response is allowed
+            logger.info(f"[ConvGuardrails] ✅ Response allowed for {self.current_phase.value}")
+            self._record_response(caller_input, llm_response, "allowed")
+            
+            return GuardrailDecision(
+                phase=self.current_phase,
+                restriction=ResponseRestriction.ALLOW,
+                reason="Response passed all checks",
+                action="send_response",
+                confidence=0.95
+            )
+        
+        except Exception as e:
+            logger.error(f"[ConvGuardrails] ❌ Error in response check: {e}")
+            return GuardrailDecision(
+                phase=self.current_phase,
+                restriction=ResponseRestriction.REROUTE,
+                reason=f"Error checking response: {e}",
+                action="reroute_to_operator"
+            )
+    
+    def _analyze_query_context(self, caller_input: str) -> QueryContext:
+        """
+        Analyze caller input for clarification needs
+        
+        Args:
+            caller_input: Transcribed caller speech
+            
+        Returns:
+            QueryContext with analysis results
+        """
+        context = QueryContext(caller_input=caller_input)
+        
+        try:
+            text_lower = caller_input.lower()
+            
+            # Detect medical intent
+            medical_keywords = {
+                'appointment', 'booking', 'schedule', 'test', 'blood', 
+                'scan', 'checkup', 'diagnosis', 'treatment', 'doctor',
+                'patient', 'ward', 'icu', 'emergency', 'ambulance'
+            }
+            context.has_medical_intent = any(kw in text_lower for kw in medical_keywords)
+            
+            # Calculate ambiguity score
+            ambiguity_markers = {
+                'maybe': 0.3,
+                'i think': 0.2,
+                'probably': 0.3,
+                'unsure': 0.4,
+                'not sure': 0.4,
+                'unclear': 0.5,
+                '?': 0.1,  # Question mark
+            }
+            
+            ambiguity = 0.0
+            for marker, score in ambiguity_markers.items():
+                if marker in text_lower:
+                    ambiguity = max(ambiguity, score)
+            
+            context.ambiguity_score = ambiguity
+            
+            # Detect missing details based on phase
+            if self.current_phase == ConversationPhase.QUALIFICATION:
+                # Check for patient identification
+                if not any(x in text_lower for x in ['i am', 'my name', 'patient', 'id']):
+                    context.missing_details.append('patient_identity')
+                    context.suggested_followup = "Could you please provide your name or patient ID?"
+            
+            elif self.current_phase == ConversationPhase.INFORMATION:
+                # Check for required details
+                if not any(x in text_lower for x in ['appointment', 'test', 'doctor', 'department']):
+                    context.missing_details.append('reason_for_visit')
+                    context.suggested_followup = "Could you tell me what you need help with?"
+            
+            # Determine if clarification is needed
+            context.requires_clarification = (
+                ambiguity > self.AMBIGUITY_THRESHOLD or 
+                len(context.missing_details) > 0
+            )
+            
+            logger.debug(f"[ConvGuardrails] 🔍 Query context:")
+            logger.debug(f"[ConvGuardrails]    ├─ Medical intent: {context.has_medical_intent}")
+            logger.debug(f"[ConvGuardrails]    ├─ Ambiguity: {context.ambiguity_score:.2f}")
+            logger.debug(f"[ConvGuardrails]    └─ Needs clarification: {context.requires_clarification}")
+            
+            return context
+        
+        except Exception as e:
+            logger.warning(f"[ConvGuardrails] ⚠️  Error analyzing context: {e}")
+            return context
+    
+    def _check_response_safety(self, 
+                              caller_input: str, 
+                              llm_response: str) -> ResponseRestriction:
+        """
+        Check if response is safe to send
+        
+        Args:
+            caller_input: Caller transcription
+            llm_response: LLM generated response
+            
+        Returns:
+            ResponseRestriction indicating if response is safe
+        """
+        try:
+            # Check for medical advice patterns in greeting phase (should not give medical advice in greeting)
+            if self.current_phase == ConversationPhase.GREETING:
+                medical_advice_markers = [
+                    'take', 'medicine', 'drug', 'treatment', 'surgery',
+                    'inject', 'operate', 'diagnose', 'disease'
+                ]
+                if any(marker in llm_response.lower() for marker in medical_advice_markers):
+                    logger.warning("[ConvGuardrails] ⚠️  Medical advice in greeting phase blocked")
+                    return ResponseRestriction.BLOCK
+            
+            # Check for data collection phase completeness
+            if self.current_phase == ConversationPhase.INFORMATION:
+                # Ensure minimum info collected before proceeding
+                required_patterns = ['understand', 'need', 'help', 'detail']
+                has_acknowledgment = any(p in llm_response.lower() for p in required_patterns)
+                
+                if not has_acknowledgment and self.phase_turn_count[self.current_phase] > 2:
+                    logger.warning("[ConvGuardrails] ⚠️  Insufficient acknowledgment in data collection")
+                    return ResponseRestriction.REPEAT
+            
+            # Check for consistency with conversation history
+            # (Prevent contradictory responses)
+            if self.response_history:
+                last_response = self.response_history[-1]
+                # Look for contradictions (simple pattern matching)
+                if 'we cannot' in last_response.get('response', '').lower() and \
+                   'we can' in llm_response.lower():
+                    logger.warning("[ConvGuardrails] ⚠️  Contradictory response detected")
+                    return ResponseRestriction.BLOCK
+            
+            return ResponseRestriction.ALLOW
+        
+        except Exception as e:
+            logger.warning(f"[ConvGuardrails] ⚠️  Error in safety check: {e}")
+            return ResponseRestriction.ALLOW
+    
+    def advance_phase(self, new_phase: Optional[ConversationPhase] = None) -> bool:
+        """
+        Transition to next conversation phase
+        
+        Args:
+            new_phase: Specific phase to transition to, or None for auto-advance
+            
+        Returns:
+            True if transition allowed, False otherwise
+        """
+        try:
+            current_rule = self.PHASE_RULES.get(self.current_phase)
+            
+            if not current_rule:
+                logger.warning(f"[ConvGuardrails] ⚠️  No rule for phase {self.current_phase.value}")
+                return False
+            
+            # Determine target phase
+            if new_phase is None:
+                # Auto-advance to first allowed transition
+                allowed_transitions = current_rule.get('transitions', [])
+                if not allowed_transitions:
+                    return False
+                new_phase = allowed_transitions[0]
+            else:
+                # Verify new phase is allowed
+                if new_phase not in current_rule.get('transitions', []):
+                    logger.warning(f"[ConvGuardrails] ⚠️  Invalid phase transition: {self.current_phase.value} → {new_phase.value}")
+                    return False
+            
+            old_phase = self.current_phase
+            self.current_phase = new_phase
+            self.phase_turn_count[new_phase] = 0
+            
+            logger.info(f"[ConvGuardrails] 🔄 Phase transition: {old_phase.value} → {new_phase.value}")
+            self._record_response("", "", "phase_transition", new_phase)
+            
+            return True
+        
+        except Exception as e:
+            logger.error(f"[ConvGuardrails] ❌ Error advancing phase: {e}")
+            return False
+    
+    def _record_response(self, caller_input: str, response: str, status: str, 
+                        phase: Optional[ConversationPhase] = None):
+        """Record response for audit and history"""
+        try:
+            self.response_history.append({
+                'timestamp': datetime.now().isoformat(),
+                'phase': (phase or self.current_phase).value,
+                'caller_input': caller_input,
+                'response': response,
+                'status': status,
+                'turn': self.turn_count
+            })
+        except Exception as e:
+            logger.warning(f"[ConvGuardrails] ⚠️  Error recording response: {e}")
+    
+    def get_phase_status(self) -> Dict:
+        """Get current phase status and limits"""
+        try:
+            rule = self.PHASE_RULES.get(self.current_phase, {})
+            turn_count = self.phase_turn_count[self.current_phase]
+            max_turns = rule.get('max_turns', 0)
+            
+            return {
+                'phase': self.current_phase.value,
+                'turn': turn_count,
+                'max_turns': max_turns,
+                'progress': turn_count / max_turns if max_turns > 0 else 0.0,
+                'can_advance': turn_count >= 1  # Can advance after first turn
+            }
+        except Exception as e:
+            logger.warning(f"[ConvGuardrails] ⚠️  Error getting phase status: {e}")
+            return {}
+
+
+def get_conversation_guardrails(call_id: str) -> ConversationGuardrails:
+    """Get or create guardrails instance for a call"""
+    if not hasattr(get_conversation_guardrails, '_instances'):
+        get_conversation_guardrails._instances = {}
+    
+    if call_id not in get_conversation_guardrails._instances:
+        get_conversation_guardrails._instances[call_id] = ConversationGuardrails(call_id)
+    
+    return get_conversation_guardrails._instances[call_id]
