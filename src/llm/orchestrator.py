@@ -743,18 +743,56 @@ Remember: You are the voice of Apollo Healthcare. Every response should feel lik
             # Process response
             agent_message = response.choices[0].message
             
-            # Handle tool calls
+            # 🔥 FIX: If LLM calls tools, send tool results back to get final response
+            response_text = agent_message.content if agent_message.content else None
+            
+            # Handle tool calls - execute and get results
+            tool_results_summary = ""
             if agent_message.tool_calls:
                 logger.info(f"[ConversationManager] 🔧 Tool calls detected: {len(agent_message.tool_calls)}")
+                tool_results = []
+                
                 for tool_call in agent_message.tool_calls:
                     success, result = LLMTools.execute_tool(
                         tool_call.function.name,
                         json.loads(tool_call.function.arguments)
                     )
                     logger.info(f"[ConversationManager] 🔧 Tool {tool_call.function.name}: {result}")
+                    tool_results.append({
+                        "tool": tool_call.function.name,
+                        "success": success,
+                        "result": result
+                    })
+                    tool_results_summary += f"\n- {tool_call.function.name}: {result}"
+                
+                # 🔥 FIX: If no content response from first call, make a SECOND call with tool results
+                if not response_text:
+                    logger.info(f"[ConversationManager] 🔄 LLM called tools but no content - making follow-up call with tool results")
+                    
+                    # Add tool results to messages for follow-up LLM call
+                    messages_with_results = messages.copy()
+                    messages_with_results.append({"role": "assistant", "content": f"Tool results: {tool_results_summary}"})
+                    messages_with_results.append({
+                        "role": "user",
+                        "content": f"Based on the tool results above, provide a helpful response to: '{caller_text}'"
+                    })
+                    
+                    # Call LLM again with tool results to get actual response
+                    logger.info(f"[ConversationManager] 🤖 Follow-up LLM call with tool results")
+                    followup_response = groq_client.chat.completions.create(
+                        model=GROQ_MODEL,
+                        messages=messages_with_results,
+                        temperature=0.3,
+                        max_tokens=500,
+                    )
+                    
+                    response_text = followup_response.choices[0].message.content
+                    logger.info(f"[ConversationManager] 📝 Follow-up response: '{response_text[:60]}...'")
             
-            # Get the text response
-            response_text = agent_message.content if agent_message.content else "Let me help you with that."
+            # Fallback if still no response
+            if not response_text:
+                response_text = "Let me help you with that."
+                logger.warning(f"[ConversationManager] ⚠️ No response from LLM, using fallback")
             
             # Sanitize output
             response_text = OutputGuard.sanitize_output(response_text, language)
