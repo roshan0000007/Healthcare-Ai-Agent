@@ -888,7 +888,13 @@ Remember: You are the voice of Apollo Healthcare. Every response should feel lik
             # Sanitize output
             response_text = OutputGuard.sanitize_output(response_text, language)
             
-            # 🔥 NEW: Prepend acknowledgment based on workflow type
+            # 🔥 NEW: Convert to natural female conversational style
+            from ..llm.natural_speech_patterns import NaturalSpeechPatterns
+            
+            response_text = NaturalSpeechPatterns.make_female_conversational(response_text, language)
+            logger.info(f"[ConversationManager] 🎤 Applied natural female conversational style")
+            
+            # 🔥 EXISTING: Prepend acknowledgment based on workflow type
             from ..llm.acknowledgments import AcknowledgmentGenerator, WORKFLOW_TO_ACKNOWLEDGMENT, AcknowledgmentType
             
             # Get workflow type from routing context if available

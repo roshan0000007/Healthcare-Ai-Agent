@@ -1,0 +1,355 @@
+"""
+Natural Speech Patterns for Female Conversational AI
+Adds natural Hindi/Bengali conversational phrases to make responses sound human-like
+Female-specific expressions: "sakti hu", "karti hu", "bata sakti hu", "kar sakti hu", etc.
+"""
+
+import logging
+import random
+from typing import Dict, List, Optional
+
+logger = logging.getLogger(__name__)
+
+
+class NaturalSpeechPatterns:
+    """Natural conversational patterns for different languages"""
+    
+    # English natural phrases (female conversational)
+    ENGLISH_PHRASES = {
+        "can_help": [
+            "I can help you with that",
+            "I'm able to help you",
+            "I can definitely help",
+            "I can assist you with that",
+            "I'm able to assist",
+        ],
+        "let_me": [
+            "Let me help you",
+            "Let me find that for you",
+            "Let me check that",
+            "Let me look into that",
+            "Let me get that information",
+        ],
+        "would_be": [
+            "That would be great",
+            "That would be perfect",
+            "That would work well",
+            "That would be helpful",
+        ],
+        "perfect": [
+            "Perfect! I can help you",
+            "Great! Let me assist you",
+            "Wonderful! I'm here to help",
+            "Excellent! I can do that",
+        ],
+    }
+    
+    # Hindi natural phrases (female conversational) 🔥 MAIN
+    HINDI_PHRASES = {
+        "can_help": [
+            "मैं आपकी मदद कर सकती हूँ",           # Main aapki madad kar sakti hoon
+            "मैं आपको सहायता दे सकती हूँ",         # Main aapko sahayata de sakti hoon
+            "मैं यह कर सकती हूँ",                 # Main yah kar sakti hoon
+            "मैं आपके लिए कर सकती हूँ",           # Main aapke liye kar sakti hoon
+            "मैं आपकी सेवा कर सकती हूँ",           # Main aapki seva kar sakti hoon
+        ],
+        "let_me": [
+            "मैं आपको ढूंढ करती हूँ",             # Main aapko dhundh karti hoon
+            "मैं यह जानकारी दे दूँ",              # Main yah jaankari de doon
+            "मैं चेक कर लूँ",                     # Main check kar loon
+            "मैं देख लूँ",                       # Main dekh loon
+            "मैं यह पता कर दूँ",                  # Main yah pata kar doon
+            "मैं आपको बता दूँ",                   # Main aapko bata doon
+        ],
+        "would_be": [
+            "यह बहुत अच्छा होगा",                # Yah bahut achcha hoga
+            "यह परफेक्ट होगा",                   # Yah perfect hoga
+            "यह काम करेगा",                      # Yah kaam karega
+            "यह ठीक है",                         # Yah theek hai
+        ],
+        "perfect": [
+            "बिल्कुल! मैं आपकी मदद कर सकती हूँ",  # Bilkul! Main aapki madad kar sakti hoon
+            "शानदार! मैं आपके लिए यह कर सकती हूँ", # Shandar! Main aapke liye yah kar sakti hoon
+            "बहुत अच्छा! मैं यह कर दूँ",           # Bahut achcha! Main yah kar doon
+            "निश्चित है! मैं आपकी सेवा करूँ",       # Nischit hai! Main aapki seva karun
+        ],
+        "telling_you": [
+            "बता दूँ",                           # Bata doon
+            "बता करती हूँ",                       # Bata karti hoon
+            "बताती हूँ",                         # Baati hoon
+            "कह दूँ",                            # Kah doon
+        ],
+        "finding_you": [
+            "ढूंढ दूँ",                           # Dhundh doon
+            "खोज करती हूँ",                       # Khoj karti hoon
+            "चेक करती हूँ",                       # Check karti hoon
+            "देख लूँ",                           # Dekh loon
+        ],
+        "giving_you": [
+            "दे दूँ",                            # De doon
+            "दे करती हूँ",                        # De karti hoon
+            "देती हूँ",                          # Deti hoon
+            "प्रदान करूँ",                        # Pradan karun
+        ],
+        "booking_response": [
+            "मैं आपके लिए बुकिंग कर दूँ",          # Main aapke liye booking kar doon
+            "मैं यह अपॉइंटमेंट बुक कर सकती हूँ",   # Main yah appointment book kar sakti hoon
+            "मैं आपकी स्लॉट सुरक्षित कर दूँ",       # Main aapki slot surakshit kar doon
+        ],
+        "test_info": [
+            "मैं आपको इस टेस्ट के बारे में बता दूँ", # Main aapko is test ke baare mein bata doon
+            "मैं यह जानकारी आपको दे दूँ",           # Main yah jaankari aapko de doon
+            "यह टेस्ट क्या है, मैं बता करती हूँ",    # Yah test kya hai, main bata karti hoon
+        ],
+        "package_info": [
+            "हमारे पास यह पैकेज है, मैं बता दूँ",    # Hamare paas yah package hai, main bata doon
+            "मैं आपको सही पैकेज दिखा दूँ",          # Main aapko sahi package dikha doon
+            "कौन सा पैकेज चाहिए, मैं सुझा दूँ",      # Kaun sa package chahiye, main sujha doon
+        ],
+    }
+    
+    # Bengali natural phrases (female conversational)
+    BENGALI_PHRASES = {
+        "can_help": [
+            "আমি আপনাকে সাহায্য করতে পারি",         # Ami aapnake sahajyo karte pari
+            "আমি এটি করতে পারি",                  # Ami eti korte pari
+            "আমি সেবা দিতে পারি",                 # Ami seva dite pari
+        ],
+        "let_me": [
+            "আমি খুঁজে বের করি",                  # Ami khuje ber kori
+            "আমি বলি",                           # Ami boli
+            "আমি দেখি",                          # Ami dekhi
+            "আমি চেক করি",                       # Ami check kori
+        ],
+        "would_be": [
+            "এটি ভালো হবে",                     # Eti valo hobe
+            "এটি নিখুঁত হবে",                    # Eti nikhut hobe
+            "এটি কাজ করবে",                     # Eti kaj korbe
+        ],
+        "perfect": [
+            "নিখুঁত! আমি সাহায্য করতে পারি",      # Nikhut! Ami sahajyo korte pari
+            "দুর্দান্ত! আমি এটি করি",              # Durdant! Ami eti kori
+            "চমৎকার! আমি করতে পারি",             # Chomtkar! Ami korte pari
+        ],
+    }
+    
+    @staticmethod
+    def get_conversational_intro(language: str, response_type: str = "general") -> str:
+        """
+        Get natural female conversational intro phrase
+        
+        Args:
+            language: Language code (en, hi, bn)
+            response_type: Type of response (can_help, let_me, booking_response, etc.)
+            
+        Returns:
+            Natural conversational phrase
+        """
+        try:
+            if language.lower() == "hi":
+                phrase_dict = NaturalSpeechPatterns.HINDI_PHRASES
+            elif language.lower() == "bn":
+                phrase_dict = NaturalSpeechPatterns.BENGALI_PHRASES
+            else:  # Default English
+                phrase_dict = NaturalSpeechPatterns.ENGLISH_PHRASES
+            
+            # Get phrases for this response type
+            phrases = phrase_dict.get(response_type, phrase_dict.get("can_help"))
+            
+            # Select random phrase for variety
+            selected_phrase = random.choice(phrases)
+            
+            logger.debug(f"[NaturalSpeech] 🎤 Selected phrase ({language}/{response_type}): {selected_phrase}")
+            return selected_phrase
+            
+        except Exception as e:
+            logger.error(f"[NaturalSpeech] Error selecting phrase: {e}")
+            return "Let me help you" if language != "hi" else "मैं आपकी मदद कर सकती हूँ"
+    
+    @staticmethod
+    def enhance_response_with_natural_flow(
+        response: str,
+        language: str,
+        response_type: str = "general"
+    ) -> str:
+        """
+        🔥 NEW: Enhance response with natural female conversational flow
+        
+        Takes clinical response and adds natural speech patterns
+        
+        Args:
+            response: Original response text
+            language: Language code
+            response_type: Type of response (booking, test_info, etc.)
+            
+        Returns:
+            Enhanced response with natural flow
+        """
+        try:
+            # Get natural intro phrase
+            intro = NaturalSpeechPatterns.get_conversational_intro(language, response_type)
+            
+            # Combine intro with response for natural flow
+            enhanced = f"{intro}. {response}"
+            
+            logger.info(f"[NaturalSpeech] ✅ Response enhanced with natural flow")
+            logger.debug(f"[NaturalSpeech]    Original: {response[:60]}...")
+            logger.debug(f"[NaturalSpeech]    Enhanced: {enhanced[:60]}...")
+            
+            return enhanced
+            
+        except Exception as e:
+            logger.error(f"[NaturalSpeech] Error enhancing response: {e}")
+            return response
+    
+    @staticmethod
+    def add_natural_connectors(text: str, language: str) -> str:
+        """
+        Add natural connecting words to make response flow better
+        
+        Hindi examples:
+        - "तो" (so) → "तो आप..." (So you...)
+        - "देखिए" (see) → "देखिए, हमारे पास..." (See, we have...)
+        - "अब" (now) → "अब आप..." (Now you...)
+        - "बस" (just) → "बस आप..." (Just you...)
+        
+        Args:
+            text: Response text
+            language: Language code
+            
+        Returns:
+            Text with natural connectors
+        """
+        try:
+            if language.lower() == "hi":
+                # Hindi connectors
+                connectors = {
+                    # Starting phrases
+                    "हमारे पास": "देखिए, हमारे पास",           # देखिए = see
+                    "आप": "तो आप",                           # तो = so
+                    "यह": "अब यह",                           # अब = now
+                    "आपको": "बस आपको",                      # बस = just
+                    "मैं": "मैं तो",                          # Double emphasis
+                    "हम": "हम तो",
+                }
+                
+                for original, enhanced in connectors.items():
+                    if text.startswith(original):
+                        text = text.replace(original, enhanced, 1)
+                        logger.debug(f"[NaturalSpeech] Added connector: '{original}' → '{enhanced}'")
+                        break
+            
+            elif language.lower() == "bn":
+                # Bengali connectors
+                connectors = {
+                    "আমাদের": "দেখুন, আমাদের",
+                    "আপনি": "তাহলে আপনি",
+                    "এটি": "এখন এটি",
+                }
+                
+                for original, enhanced in connectors.items():
+                    if text.startswith(original):
+                        text = text.replace(original, enhanced, 1)
+                        break
+            
+            return text
+            
+        except Exception as e:
+            logger.error(f"[NaturalSpeech] Error adding connectors: {e}")
+            return text
+    
+    @staticmethod
+    def make_female_conversational(response: str, language: str) -> str:
+        """
+        🔥 MAIN: Convert clinical response to natural female conversational style
+        
+        Process:
+        1. Identify response type (booking, test_info, etc.)
+        2. Add natural intro phrase
+        3. Add natural connectors
+        4. Adjust tone for female conversational
+        
+        Args:
+            response: Original response
+            language: Language code
+            
+        Returns:
+            Natural conversational response
+        """
+        try:
+            # Detect response type from content
+            response_type = "general"
+            
+            if any(word in response.lower() for word in ["book", "appointment", "slot", "confirm"]):
+                response_type = "booking_response"
+            elif any(word in response.lower() for word in ["test", "scan", "xray", "blood"]):
+                response_type = "test_info"
+            elif any(word in response.lower() for word in ["package", "checkup", "wellness"]):
+                response_type = "package_info"
+            elif any(word in response.lower() for word in ["find", "check", "search"]):
+                response_type = "finding_you"
+            elif any(word in response.lower() for word in ["tell", "explain", "describe"]):
+                response_type = "telling_you"
+            
+            # Enhance with natural flow
+            enhanced = NaturalSpeechPatterns.enhance_response_with_natural_flow(
+                response, 
+                language, 
+                response_type
+            )
+            
+            # Add natural connectors
+            enhanced = NaturalSpeechPatterns.add_natural_connectors(enhanced, language)
+            
+            logger.info(f"[NaturalSpeech] ✅ Response converted to natural female conversational style")
+            logger.info(f"[NaturalSpeech]    Type: {response_type}, Language: {language}")
+            
+            return enhanced
+            
+        except Exception as e:
+            logger.error(f"[NaturalSpeech] Error making response conversational: {e}")
+            return response
+
+
+# Examples of transformations
+
+"""
+ENGLISH EXAMPLE:
+================
+Before (Clinical): 
+"We have CT scan available for 2500 rupees. The booking is confirmed."
+
+After (Natural Female):
+"I can help you with that. We have CT scan available for 2500 rupees. 
+ The booking is confirmed for you."
+
+HINDI EXAMPLE:
+==============
+Before (Clinical):
+"हमारे पास सीटी स्कैन है। ₹2500 में उपलब्ध है। बुकिंग की जा सकती है।"
+
+After (Natural Female):
+"मैं आपके लिए बुकिंग कर दूँ। हमारे पास सीटी स्कैन है। ₹2500 में उपलब्ध है। 
+ तो आपकी बुकिंग कन्फर्म हो गई।"
+
+Translation:
+"I can do the booking for you. We have CT scan. Available for ₹2500.
+ So your booking is confirmed."
+
+BENGALI EXAMPLE:
+================
+Before (Clinical):
+"আমাদের কাছে CT স্কেন আছে। ৳২৫০০ এ পাওয়া যাবে।"
+
+After (Natural Female):
+"আমি আপনাকে সাহায্য করতে পারি। আমাদের কাছে CT স্কেন আছে। 
+ ৳২৫০০ এ পাওয়া যাবে।"
+
+Translation:
+"I can help you. We have CT scan. Available for ৳2500."
+"""
+
+
+def get_natural_speech_patterns() -> NaturalSpeechPatterns:
+    """Get singleton instance"""
+    return NaturalSpeechPatterns()
