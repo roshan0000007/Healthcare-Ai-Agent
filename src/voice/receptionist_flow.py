@@ -7,6 +7,7 @@ No awkward pauses, natural transitions, progressive information gathering
 import logging
 import asyncio
 import os
+import json
 from typing import Dict, Optional, List, Any
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -20,6 +21,9 @@ from ..config import (
     REDIS_PORT,
 )
 from ..tts import get_tts_service
+from ..services.booking_workflow_orchestrator import BookingWorkflowOrchestrator
+from ..services.booking_state_manager import BookingPhase
+import redis
 
 logger = logging.getLogger(__name__)
 
@@ -95,7 +99,49 @@ class ReceptionistFlow:
         self.voice_config = RECEPTIONIST_VOICE.get(language, RECEPTIONIST_VOICE['en'])
         self.timings = CONVERSATION_TIMINGS
         
+        # 🔥 NEW: Booking workflow
+        self.booking_manager = None
+        self.caller_number = None  # Set from call handler
+        try:
+            self.redis_client = redis.Redis(
+                host=REDIS_HOST,
+                port=REDIS_PORT,
+                decode_responses=True,
+                password=os.getenv('REDIS_PASSWORD', None)
+            )
+            # Test connection
+            self.redis_client.ping()
+            logger.info(f"[ReceptionistFlow] ✅ Redis connected")
+        except Exception as redis_error:
+            logger.warning(f"[ReceptionistFlow] ⚠️ Redis connection failed: {redis_error}")
+            self.redis_client = None
+        
         logger.info(f"[ReceptionistFlow] Initialized for call {call_id} in {language}")
+    
+    async def _detect_booking_intent(self, caller_text: str) -> bool:
+        """
+        Detect if caller wants to book appointment/test
+        
+        Args:
+            caller_text: Caller's speech transcribed
+        
+        Returns:
+            True if booking intent detected
+        """
+        text_lower = caller_text.lower()
+        
+        booking_keywords = [
+            'book', 'appointment', 'schedule', 'test', 'blood test',
+            'booking', 'अपॉइंटमेंट', 'बुक', 'परीक्षा',  # Hindi
+            'অ্যাপয়েন্টমেন্ট', 'বুক', 'পরীক্ষা',  # Bengali
+        ]
+        
+        for keyword in booking_keywords:
+            if keyword in text_lower:
+                logger.info(f"[ReceptionistFlow] 📝 Booking intent detected: {keyword}")
+                return True
+        
+        return False
     
     async def start_conversation(self) -> Optional[str]:
         """Start conversation with opening greeting (non-blocking)
@@ -173,6 +219,9 @@ class ReceptionistFlow:
     async def process_customer_response(self, response_text: str) -> Optional[str]:
         """Process customer input and generate contextual response (non-blocking)
         
+        Enhanced with booking workflow support. Checks for booking intent and processes
+        through the booking state machine if applicable.
+        
         🔇 LISTENING PAUSE DURING TTS:
         - Customer response is processed
         - AI generates response
@@ -199,7 +248,135 @@ class ReceptionistFlow:
             })
             self.context.full_conversation_text += f"Customer: {response_text}\n"
             
-            # Determine context and generate response
+            # ========== 🔥 NEW: BOOKING WORKFLOW INTEGRATION ==========
+            
+            # Check if booking workflow should be initiated
+            if not self.booking_manager and await self._detect_booking_intent(response_text):
+                logger.info(f"[ReceptionistFlow] 🎯 Starting booking workflow")
+                
+                # Get caller number from call context (must be set by CallHandler)
+                if not self.caller_number:
+                    logger.warning(f"[ReceptionistFlow] ⚠️ No caller_number available, using placeholder")
+                    self.caller_number = "+919999999999"
+                
+                # Initialize booking session
+                try:
+                    self.booking_manager = BookingWorkflowOrchestrator.initialize_booking_session(
+                        call_id=self.call_id,
+                        tenant_id=1,  # TODO: Get from call context
+                        caller_number=self.caller_number,
+                        language=self.language
+                    )
+                    logger.info(f"[ReceptionistFlow] ✅ Booking session initialized")
+                except Exception as booking_init_error:
+                    logger.error(f"[ReceptionistFlow] ❌ Could not initialize booking session: {booking_init_error}")
+                    self.booking_manager = None
+            
+            # Process booking workflow if active
+            if self.booking_manager:
+                logger.info(f"[ReceptionistFlow] 📋 In booking workflow, phase: {self.booking_manager.state.phase.value}")
+                
+                # Process caller response
+                try:
+                    success, field_name, field_data = BookingWorkflowOrchestrator.process_caller_response(
+                        manager=self.booking_manager,
+                        caller_response=response_text
+                    )
+                    
+                    if not success and field_name:
+                        # Field extraction failed - ask again
+                        logger.warning(f"[ReceptionistFlow] ⚠️ Could not extract {field_name}, asking again")
+                        next_q = BookingWorkflowOrchestrator.get_next_question(self.booking_manager)
+                        
+                        if next_q:
+                            response = f"I'm sorry, could you repeat that? {next_q}"
+                            self.context.conversation_history.append({
+                                "turn": self.context.turn_count,
+                                "speaker": "assistant",
+                                "text": response
+                            })
+                            self.context.full_conversation_text += f"Assistant: {response}\n"
+                            
+                            # Save state to Redis
+                            if self.redis_client:
+                                BookingWorkflowOrchestrator.save_session_state(
+                                    self.booking_manager, self.redis_client
+                                )
+                            
+                            return response
+                    
+                    # Check if ready for confirmation
+                    if self.booking_manager.state.phase == BookingPhase.CONFIRMATION:
+                        logger.info(f"[ReceptionistFlow] ✅ All details collected, confirming booking")
+                        
+                        # Persist booking to database
+                        success, booking_ref, details = BookingWorkflowOrchestrator.confirm_and_persist_booking(
+                            self.booking_manager
+                        )
+                        
+                        if success:
+                            # Generate confirmation message
+                            confirmation = BookingWorkflowOrchestrator.generate_confirmation_message(
+                                self.booking_manager, details
+                            )
+                            
+                            logger.info(f"[ReceptionistFlow] ✅ Booking confirmed: {booking_ref}")
+                            
+                            self.context.conversation_history.append({
+                                "turn": self.context.turn_count,
+                                "speaker": "assistant",
+                                "text": confirmation
+                            })
+                            self.context.full_conversation_text += f"Assistant: {confirmation}\n"
+                            
+                            # Clear booking manager (booking complete)
+                            self.booking_manager = None
+                            
+                            return confirmation
+                        else:
+                            # Persistence failed
+                            error_msg = "I'm sorry, I'm having trouble completing your booking. Please try again."
+                            logger.error(f"[ReceptionistFlow] ❌ Booking persistence failed")
+                            
+                            self.context.conversation_history.append({
+                                "turn": self.context.turn_count,
+                                "speaker": "assistant",
+                                "text": error_msg
+                            })
+                            self.context.full_conversation_text += f"Assistant: {error_msg}\n"
+                            
+                            return error_msg
+                    
+                    # Still collecting details - get next question
+                    next_question = BookingWorkflowOrchestrator.get_next_question(self.booking_manager)
+                    
+                    if next_question:
+                        logger.info(f"[ReceptionistFlow] ❓ Next question: {next_question[:50]}...")
+                        
+                        self.context.conversation_history.append({
+                            "turn": self.context.turn_count,
+                            "speaker": "assistant",
+                            "text": next_question
+                        })
+                        self.context.full_conversation_text += f"Assistant: {next_question}\n"
+                        
+                        # Save state to Redis for next turn
+                        if self.redis_client:
+                            BookingWorkflowOrchestrator.save_session_state(
+                                self.booking_manager, self.redis_client
+                            )
+                        
+                        return next_question
+                        
+                except Exception as booking_process_error:
+                    logger.error(f"[ReceptionistFlow] ❌ Error in booking workflow: {booking_process_error}", exc_info=True)
+                    # Clear booking manager on error
+                    self.booking_manager = None
+            
+            # ========== END BOOKING WORKFLOW ==========
+            
+            # If not in booking workflow, use normal LLM response
+            logger.info(f"[ReceptionistFlow] 🤖 Using normal LLM response")
             response = await self._generate_contextual_response(response_text)
             
             logger.info(f"[ReceptionistFlow] 🤖 AI response: {response[:60]}..." if response else "No response")
