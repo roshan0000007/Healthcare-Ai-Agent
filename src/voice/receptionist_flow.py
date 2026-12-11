@@ -512,14 +512,15 @@ class ReceptionistFlow:
     async def _synthesize_and_send(self, text: str, purpose: str = "response"):
         """Synthesize text to speech and send to caller (non-blocking with early listening resumption)
         
-        🔥 STREAMING FIX: Don't wait for entire TTS duration
-        - Pause: Gate audio input before TTS starts
-        - Synthesize: Get TTS audio (may take 4-5 seconds for long text)
+        🔥 CRITICAL FIX: Don't gate audio DURING synthesis
+        - Synthesize: Generate TTS audio (3-4 seconds) - KEEP AUDIO UNGATED
+        - Pause: Gate audio input JUST BEFORE RTP transmission starts
         - Transmit: Send audio to RTP immediately
-        - Resume: Unlock audio input IMMEDIATELY for caller interruption
-        - Play: Audio continues playing in background while caller can speak
+        - Resume: Unlock audio input immediately after transmission starts
+        - Play: Audio continues playing while caller can speak/interrupt
         
-        ✅ BENEFIT: Caller can interrupt bot response instead of waiting 18+ seconds
+        ✅ BENEFIT: Caller audio is NOT blocked during 3-4s TTS synthesis
+        ✅ BENEFIT: Caller can interrupt bot response instantly
         """
         audio_session = None
         try:
@@ -530,16 +531,11 @@ class ReceptionistFlow:
             logger.info(f"[ReceptionistFlow] 🎵 TTS task starting: {purpose} ({len(text)} chars)")
             logger.info(f"[ReceptionistFlow]    Text preview: {text[:80]}...")
             
-            # ========== STEP 1: PAUSE LISTENING (gate audio input) ==========
-            from ..voice.audio_session import get_audio_session
-            
-            audio_session = await get_audio_session(self.call_id)
-            if audio_session and not audio_session.audio_input_gated:
-                audio_session.gate_audio_input()
-                logger.info(f"[ReceptionistFlow] 🔇 Listening PAUSED - gating audio input during TTS synthesis")
-            
-            # ========== STEP 2: SYNTHESIZE TTS ==========
+            # ========== STEP 1: SYNTHESIZE TTS (DON'T GATE YET) ==========
+            # Keep audio ungated so caller can speak during synthesis
             logger.info(f"[ReceptionistFlow] 🎤 Calling TTS service to synthesize audio...")
+            logger.info(f"[ReceptionistFlow]    ℹ️ Audio input OPEN - caller can respond during synthesis")
+            
             result = await self.tts_service.convert_response_to_speech(
                 call_id=self.call_id,
                 text=text,
@@ -551,14 +547,19 @@ class ReceptionistFlow:
             logger.info(f"[ReceptionistFlow] 📊 TTS result: {result.get('success', False)}")
             if not result.get('success'):
                 logger.error(f"[ReceptionistFlow] ❌ TTS failed: {result.get('error', 'unknown error')}")
-                if audio_session:
-                    audio_session.unlock_audio_input()
-                    logger.info(f"[ReceptionistFlow] 🔊 Listening RESUMED after TTS failure")
                 return
             
             audio_data = result.get('audio_data')
             audio_duration_ms = result.get('duration_ms', len(text) * 15)
             logger.info(f"[ReceptionistFlow] ✅ Audio created: {result.get('audio_size_bytes', 0)} bytes, duration: {audio_duration_ms}ms")
+            
+            # ========== STEP 2: PAUSE LISTENING JUST BEFORE TRANSMISSION ==========
+            from ..voice.audio_session import get_audio_session
+            
+            audio_session = await get_audio_session(self.call_id)
+            if audio_session and not audio_session.audio_input_gated:
+                audio_session.gate_audio_input()
+                logger.info(f"[ReceptionistFlow] 🔇 Audio input GATED JUST BEFORE transmission")
             
             # ========== STEP 3: SEND AUDIO VIA RTP ==========
             if audio_data:
@@ -589,22 +590,23 @@ class ReceptionistFlow:
             else:
                 logger.warning(f"[ReceptionistFlow] ⚠️ No audio data from TTS")
             
-            # 🔥 CRITICAL FIX: Resume listening IMMEDIATELY after transmission
-            # Don't wait for TTS duration - allow caller to interrupt!
+            # ========== STEP 4: RESUME LISTENING IMMEDIATELY ==========
+            # Resume listening IMMEDIATELY after transmission starts
             # Audio continues playing in background while caller can speak
-            await asyncio.sleep(0.5)  # Minimal pause only
+            await asyncio.sleep(0.1)  # Minimal delay
             
             if audio_session:
                 audio_session.unlock_audio_input()
-                logger.info(f"[ReceptionistFlow] 🔊 Listening RESUMED IMMEDIATELY - caller can interrupt now!")
-                logger.info(f"[ReceptionistFlow]    ⚠️ Note: Audio still playing in background (duration: {audio_duration_ms}ms)")
-                logger.info(f"[ReceptionistFlow]    ✅ Caller can speak to interrupt or respond")
+                logger.info(f"[ReceptionistFlow] 🔊 Audio input UNBLOCKED - listening RESUMED!")
+                logger.info(f"[ReceptionistFlow]    ✅ Caller can interrupt or respond NOW")
+                logger.info(f"[ReceptionistFlow]    ℹ️ Audio continues playing (duration: {audio_duration_ms}ms)")
         
         except Exception as e:
             logger.error(f"[ReceptionistFlow] Error in TTS: {e}", exc_info=True)
             if audio_session:
                 audio_session.unlock_audio_input()
-                logger.info(f"[ReceptionistFlow] 🔊 Listening RESUMED after error")
+                logger.info(f"[ReceptionistFlow] 🔊 Audio input UNBLOCKED after error")
+
     
     def get_context_snapshot(self) -> Dict[str, Any]:
         """Get current conversation context for logging/debugging"""

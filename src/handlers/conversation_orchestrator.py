@@ -139,15 +139,19 @@ async def start_conversation_orchestrator(call_id: str, language: str = "en") ->
 
 
 async def _wait_for_complete_utterance(call_id: str, stt_manager, min_speech_ms: int = 300, 
-                                      silence_timeout_ms: int = 800, max_utterance_ms: int = 15000) -> bytes:
+                                      silence_timeout_ms: int = 1200, max_utterance_ms: int = 15000) -> bytes:
     """
-    Wait for complete caller utterance using silence detection
+    Wait for complete caller utterance using robust silence detection
     
-    🔥 KEY CHANGES:
-    1. REMOVES hard max-utterance cutoff (15s) - only use for safety fallback
-    2. Only returns on 500-800ms silence detection (indicates end of thought)
-    3. Allows natural long utterances for healthcare context (symptoms, medical history)
-    4. Max 15s fallback for safety (prevents infinite waiting)
+    🔥 KEY LOGIC:
+    1. Accumulate audio frames as they arrive
+    2. Track "last frame time" - when was the most recent frame received
+    3. Only return when BOTH conditions met:
+       - We have enough speech (min 300ms)
+       - We've had 1200ms of SILENCE (no new frames) since last audio
+    4. Max 15s fallback for safety
+    
+    This prevents cutting off on brief network pauses within a sentence.
     """
     try:
         stt_session = stt_manager.get_session(call_id)
@@ -160,76 +164,72 @@ async def _wait_for_complete_utterance(call_id: str, stt_manager, min_speech_ms:
             return None
         
         utterance_start = time.time()
-        first_audio_time = None
-        last_frame_time = None
-        poll_count = 0
-        last_frame_count = 0
+        last_frame_time = None  # When did we last receive a frame
+        last_frame_count = 0  # What was the last frame count
         
-        logger.info(f"[ConvOrch] 🎤 Waiting for utterance (min={min_speech_ms}ms, silence={silence_timeout_ms}ms, max={max_utterance_ms}ms)")
-        logger.info(f"[ConvOrch]    ⚠️ CONTINUOUS SPEECH MODE: Caller can speak as long as needed. Returns on {silence_timeout_ms}ms silence.")
+        logger.info(f"[ConvOrch] 🎤 Waiting for utterance:")
+        logger.info(f"[ConvOrch]    ├─ Min speech: {min_speech_ms}ms")
+        logger.info(f"[ConvOrch]    ├─ Silence timeout: {silence_timeout_ms}ms (between words/sentences)")
+        logger.info(f"[ConvOrch]    ├─ Max duration: {max_utterance_ms}ms (safety fallback)")
+        logger.info(f"[ConvOrch]    └─ Strategy: Accumulate audio until {silence_timeout_ms}ms of silence detected")
         
         while True:
-            await asyncio.sleep(0.1)  # Check every 100ms (responsive)
-            poll_count += 1
+            await asyncio.sleep(0.1)  # Poll every 100ms
             
             frame_count = stt_session.audio_buffer.get_frame_count()
             duration_ms = stt_session.audio_buffer.get_total_duration_ms(sample_rate=8000)
             elapsed_since_start = (time.time() - utterance_start) * 1000
             
-            # Debug log on frame change or every 10 polls
-            if frame_count != last_frame_count or poll_count % 10 == 0:
-                logger.debug(f"[ConvOrch] Poll {poll_count} ({elapsed_since_start:.0f}ms): frames={frame_count}, duration={duration_ms:.0f}ms")
+            # 🔥 CRITICAL: Track when NEW frames arrive
+            if frame_count > last_frame_count:
+                # New frames received - this is active speech
+                last_frame_time = time.time()
                 last_frame_count = frame_count
+                logger.debug(f"[ConvOrch] 📈 Frames received: {last_frame_count} ({duration_ms:.0f}ms)")
             
-            if frame_count > 0:
-                # Audio detected
-                if first_audio_time is None:
-                    logger.info(f"[ConvOrch] ✅ Audio detected! ({frame_count} frames, {duration_ms:.0f}ms)")
-                    first_audio_time = time.time()
-                
-                # Update last_frame_time when we see new frames
-                if frame_count > last_frame_count:
-                    last_frame_time = time.time()
-                    logger.debug(f"[ConvOrch]    📈 New frames: {last_frame_count} → {frame_count}")
-                
-                # Once we have minimum speech, start listening for silence
-                if duration_ms >= min_speech_ms and last_frame_time:
-                    silence_duration = (time.time() - last_frame_time) * 1000
-                    
-                    # 🔥 CRITICAL: Caller interrupting bot response
-                    if frame_count > 100 and silence_duration < 100:
-                        audio = stt_session.audio_buffer.get_buffer_data()
-                        stt_session.audio_buffer.clear()
-                        logger.info(f"[ConvOrch] 🛑 Caller INTERRUPTING bot! ({frame_count} frames, {silence_duration:.0f}ms silence)")
-                        return audio
-                    
-                    # 🔥 KEY LOGIC: Return on silence timeout (normal end of utterance)
-                    if silence_duration >= silence_timeout_ms:
-                        audio = stt_session.audio_buffer.get_buffer_data()
-                        stt_session.audio_buffer.clear()
-                        logger.info(f"[ConvOrch] ✅ Utterance complete: {duration_ms:.0f}ms speech + {silence_duration:.0f}ms silence")
-                        logger.info(f"[ConvOrch]    📦 Captured {len(audio)} bytes")
-                        return audio
+            # Check if we have minimum speech accumulated
+            if duration_ms < min_speech_ms:
+                # Not enough speech yet - keep listening
+                logger.debug(f"[ConvOrch] 🎤 Accumulating speech: {duration_ms:.0f}ms/{min_speech_ms}ms")
+                continue
             
-            else:
-                # No frames available right now - check for silence timeout
-                if last_frame_time and duration_ms > 0:
-                    silence_duration = (time.time() - last_frame_time) * 1000
-                    
-                    # 🔥 NO FRAMES = SILENCE: If we have min speech + silence timeout, return
-                    if duration_ms >= min_speech_ms and silence_duration >= silence_timeout_ms:
-                        audio = stt_session.audio_buffer.get_buffer_data()
-                        stt_session.audio_buffer.clear()
-                        logger.info(f"[ConvOrch] ✅ Utterance complete (no frames): {duration_ms:.0f}ms speech + {silence_duration:.0f}ms silence")
-                        return audio
+            # We have minimum speech. Now check for silence timeout.
+            if last_frame_time is None:
+                # No frames ever received yet
+                if elapsed_since_start >= max_utterance_ms:
+                    logger.warning(f"[ConvOrch] ⚠️ No audio received during {max_utterance_ms}ms")
+                    return None
+                continue
             
-            # 🔥 HARD TIMEOUT: Fallback safety (prevents infinite waiting)
-            if elapsed_since_start >= max_utterance_ms:
-                logger.warning(f"[ConvOrch] ⚠️ Max utterance duration reached ({max_utterance_ms}ms) - hard timeout")
+            # 🔥 ROBUST SILENCE DETECTION: How long since last frame?
+            silence_duration_ms = (time.time() - last_frame_time) * 1000
+            
+            # Log status every 500ms of silence
+            if silence_duration_ms > 0 and int(silence_duration_ms / 500) > 0:
+                logger.debug(f"[ConvOrch] ⏱️ Silence: {silence_duration_ms:.0f}ms (need {silence_timeout_ms}ms)")
+            
+            if silence_duration_ms >= silence_timeout_ms:
+                # 🔥 END OF UTTERANCE DETECTED
+                # We have speech + prolonged silence = caller finished speaking
                 audio = stt_session.audio_buffer.get_buffer_data()
                 stt_session.audio_buffer.clear()
+                
+                logger.info(f"[ConvOrch] ✅ UTTERANCE CAPTURED:")
+                logger.info(f"[ConvOrch]    ├─ Total duration: {duration_ms:.0f}ms")
+                logger.info(f"[ConvOrch]    ├─ Silence detected: {silence_duration_ms:.0f}ms (threshold: {silence_timeout_ms}ms)")
+                logger.info(f"[ConvOrch]    ├─ Audio size: {len(audio)} bytes")
+                logger.info(f"[ConvOrch]    └─ Frame count: {last_frame_count}")
+                
+                return audio
+            
+            # Hard timeout safety fallback
+            if elapsed_since_start >= max_utterance_ms:
+                logger.warning(f"[ConvOrch] ⚠️ Max utterance duration reached ({max_utterance_ms}ms)")
+                audio = stt_session.audio_buffer.get_buffer_data()
+                stt_session.audio_buffer.clear()
+                
                 if audio:
-                    logger.info(f"[ConvOrch]    📦 Returned {len(audio)} bytes from hard timeout")
+                    logger.info(f"[ConvOrch] 📦 Returned {len(audio)} bytes from hard timeout")
                     return audio
                 else:
                     logger.warning(f"[ConvOrch] ⚠️ No audio received during {max_utterance_ms}ms window")
