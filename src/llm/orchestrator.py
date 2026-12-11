@@ -888,7 +888,39 @@ Remember: You are the voice of Apollo Healthcare. Every response should feel lik
             # Sanitize output
             response_text = OutputGuard.sanitize_output(response_text, language)
             
-            # 🔥 NEW: Convert to natural female conversational style
+            # 🔥 NEW: Apply aggressive response processing (fast, natural, real agent)
+            from ..tts.aggressive_response_processor import AggressiveResponseProcessor
+            
+            response_type = "general"
+            if routing_context and routing_context.get("workflow_type"):
+                # Map workflow type to response type for aggressive processing
+                workflow_map = {
+                    "booking_workflow": "booking_response",
+                    "test_inquiry": "test_info",
+                    "health_checkup": "package_info",
+                    "preparation": "telling_you",
+                    "home_collection": "telling_you",
+                    "availability": "finding_you",
+                    "pricing": "package_info",
+                    "general": "general",
+                    "error": "general",
+                }
+                response_type = workflow_map.get(routing_context["workflow_type"], "general")
+            
+            response_text, tts_params = AggressiveResponseProcessor.make_response_aggressive(
+                response_text,
+                language=language,
+                response_type=response_type,
+                enable_ssml=True,
+                speaking_rate=1.3  # 30% faster
+            )
+            
+            logger.info(f"[ConversationManager] 💪 Applied aggressive response processing")
+            logger.info(f"[ConversationManager]    Speaking rate: {tts_params['speaking_rate']}x")
+            logger.info(f"[ConversationManager]    Pitch: +{int(tts_params['pitch']*100)}%")
+            logger.info(f"[ConversationManager]    Volume: {tts_params['volume']}x")
+            
+            # 🔥 EXISTING: Convert to natural female conversational style
             from ..llm.natural_speech_patterns import NaturalSpeechPatterns
             
             response_text = NaturalSpeechPatterns.make_female_conversational(response_text, language)

@@ -36,12 +36,12 @@ class TTSConfig:
     provider: TTSProvider = TTSProvider.SARVAM
     api_key: Optional[str] = None
     
-    # Voice settings - Healthcare Receptionist Optimized
+    # Voice settings - Aggressive Natural Agent (Fast, Confident, Real)
     voice: str = "priya"              # Female receptionist voice (friendly, professional)
     language: str = "en"              # Language code
-    speaking_rate: float = 0.95       # Slightly slower for clarity (0.5 to 2.0)
-    pitch: float = 0.0                # Natural pitch (range: -0.5 to 0.5)
-    volume: float = 0.95              # Slightly lower for natural tone (0.1 to 2.5)
+    speaking_rate: float = 1.3        # 🔥 30% faster for natural agent (1.3x speed) (0.5 to 2.0)
+    pitch: float = 0.15               # 🔥 Higher pitch for energetic, confident tone (+15%) (range: -0.5 to 0.5)
+    volume: float = 1.2               # 🔥 20% louder for confident, prominent delivery (0.1 to 2.5)
     
     # Audio output settings
     sample_rate: int = 16000          # Hz (16000 for telephony)
@@ -176,9 +176,9 @@ def get_default_tts_config(provider: TTSProvider = None, language: str = 'en', v
         voice=voice,
         api_key=os.getenv('SARVAM_API_KEY') or os.getenv('TTS_API_KEY'),
         sample_rate=int(os.getenv('TTS_SAMPLE_RATE', '16000')),
-        speaking_rate=float(os.getenv('TTS_SPEAKING_RATE', '0.95')),  # Changed default to 0.95 (from README was wrong)
-        pitch=pitch_val,  # Already validated and clamped
-        volume=float(os.getenv('TTS_VOLUME', '0.95')),
+        speaking_rate=float(os.getenv('TTS_SPEAKING_RATE', '1.3')),   # 🔥 1.3x speed (30% faster)
+        pitch=pitch_val if pitch_val != 0.0 else 0.15,                # 🔥 +15% by default
+        volume=float(os.getenv('TTS_VOLUME', '1.2')),                 # 🔥 1.2 (20% louder)
     )
     
     return config
