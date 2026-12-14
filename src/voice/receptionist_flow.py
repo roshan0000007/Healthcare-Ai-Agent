@@ -271,8 +271,10 @@ class ReceptionistFlow:
     async def process_customer_response(self, response_text: str) -> Optional[str]:
         """Process customer input and generate contextual response (non-blocking)
         
-        Enhanced with booking workflow support. Checks for booking intent and processes
-        through the booking state machine if applicable.
+        🔥 FIXED: Properly routes queries:
+        - Greeting queries → greeting response
+        - Information queries (packages, tests, timing) → natural conversation with data
+        - Booking queries → booking workflow
         
         🔇 LISTENING PAUSE DURING TTS:
         - Customer response is processed
@@ -325,11 +327,83 @@ class ReceptionistFlow:
                     
                     return greeting_response
             
-            # ========== 🔥 NEW: BOOKING WORKFLOW INTEGRATION ==========
+            # 🔥 FIXED: Check if this is an INFORMATION query first (not booking)
+            is_information_query = not await self._detect_booking_intent(response_text)
+            
+            # ========== 🔥 FIXED: INFORMATION QUERY HANDLING (NATURAL CONVERSATION) ==========
+            if is_information_query:
+                logger.info(f"[ReceptionistFlow] 💬 INFORMATION QUERY - treating as natural conversation (NOT booking)")
+                logger.info(f"[ReceptionistFlow]    Query: '{response_text}'")
+                
+                # 🔥 DETECT QUERY TYPE to fetch correct data
+                query_type_map = {
+                    "package": any(word in response_text.lower() for word in ['package', 'checkup', 'wellness', 'health checkup']),
+                    "test": any(word in response_text.lower() for word in ['test', 'blood', 'scan', 'lab', 'pathology', 'check', 'screening']),
+                }
+                
+                query_type = "package" if query_type_map["package"] else \
+                             "test" if query_type_map["test"] else \
+                             "general"
+                
+                logger.info(f"[ReceptionistFlow] 🔍 Detected query type: {query_type}")
+                
+                # Build enhanced context from appropriate data sources
+                context_data = await self._build_llm_context_for_query(
+                    response_text,
+                    self.language,
+                    query_type
+                )
+                
+                # 🔥 BUILD ENHANCED PROMPT WITH REAL DATA
+                enhanced_prompt = None
+                if context_data["enhanced_context"]:
+                    enhanced_prompt = f"""[DATABASE CONTEXT - Real Data from Apollo Healthcare]
+{context_data['enhanced_context']}
+
+---
+Customer Query ({self.language}): {response_text}
+Query Type: {query_type}
+
+Instructions:
+- Use ONLY the real data provided above
+- Provide specific test names, prices, and package details
+- Never hallucinate or make up information
+- Keep responses SHORT and CONCISE (2-3 sentences max)
+- For female receptionist, use friendly professional tone
+- Include pricing in local currency if mentioned in data
+"""
+                    logger.info(f"[ReceptionistFlow] 📊 Enhanced prompt built with {len(context_data['relevant_data'])} data items")
+                
+                # Generate natural LLM response with enhanced context
+                # 🔥 FIX: Pass skip_acknowledgment flag to skip prefix for natural queries
+                routing_ctx = {"skip_acknowledgment": True}  # Don't add acknowledgement prefix for data-grounded responses
+                response = await self._generate_contextual_response(response_text, enhanced_prompt, routing_ctx)
+                
+                if response:
+                    logger.info(f"[ReceptionistFlow] 🤖 LLM Response (data-grounded): {response[:80]}...")
+                    
+                    # Track in conversation history
+                    self.context.conversation_history.append({
+                        "turn": self.context.turn_count,
+                        "speaker": "assistant",
+                        "text": response
+                    })
+                    self.context.full_conversation_text += f"Assistant: {response}\n"
+                    
+                    # Play response via TTS
+                    try:
+                        await self._synthesize_and_send(response, "natural_conversation")
+                        logger.info(f"[ReceptionistFlow] ✅ Natural conversation TTS complete")
+                    except Exception as tts_error:
+                        logger.error(f"[ReceptionistFlow] ❌ Natural conversation TTS failed: {tts_error}")
+                    
+                    return response
+            
+            # ========== 🔥 BOOKING WORKFLOW INTEGRATION ==========
             
             # Check if booking workflow should be initiated
-            if not self.booking_manager and await self._detect_booking_intent(response_text):
-                logger.info(f"[ReceptionistFlow] 🎯 Starting booking workflow")
+            if not self.booking_manager and not is_information_query:
+                logger.info(f"[ReceptionistFlow] 🎯 BOOKING QUERY - Starting booking workflow")
                 
                 # Get caller number from call context (must be set by CallHandler)
                 if not self.caller_number:
@@ -371,9 +445,9 @@ class ReceptionistFlow:
                         # 🔥 NEW: Send personalized greeting for existing patient
                         patient_name = self.booking_manager.state.patient_name
                         welcome_msgs = {
-                            'en': f"Welcome back, {patient_name}! What service would you like to book today?",
-                            'hi': f"स्वागत है {patient_name}! आज आप कौन सी सेवा बुक करना चाहते हैं?",
-                            'bn': f"স্বাগতম, {patient_name}! আজ আপনি কোন সেবা বুক করতে চান?"
+                            'en': f"Welcome back! What would you like to book today?",
+                            'hi': f"आपका स्वागत है! आज आप क्या बुक करना चाहते हैं?",
+                            'bn': f"স্বাগতম! আজ আপনি কী বুক করতে চান?"
                         }
                         personalized_greeting = welcome_msgs.get(self.language, welcome_msgs['en'])
                         
@@ -395,34 +469,6 @@ class ReceptionistFlow:
                 except Exception as booking_init_error:
                     logger.error(f"[ReceptionistFlow] ❌ Could not initialize booking session: {booking_init_error}")
                     self.booking_manager = None
-            
-            # 🔥 NEW: Handle natural conversation for information queries (NOT booking)
-            if not self.booking_manager:
-                logger.info(f"[ReceptionistFlow] 💬 NOT in booking workflow - treating as natural information query")
-                logger.info(f"[ReceptionistFlow]    Query: '{response_text}'")
-                
-                # Generate natural LLM response for information inquiry
-                response = await self._generate_contextual_response(response_text)
-                
-                if response:
-                    logger.info(f"[ReceptionistFlow] 🤖 LLM Response: {response[:80]}...")
-                    
-                    # Track in conversation history
-                    self.context.conversation_history.append({
-                        "turn": self.context.turn_count,
-                        "speaker": "assistant",
-                        "text": response
-                    })
-                    self.context.full_conversation_text += f"Assistant: {response}\n"
-                    
-                    # Play response via TTS
-                    try:
-                        await self._synthesize_and_send(response, "natural_conversation")
-                        logger.info(f"[ReceptionistFlow] ✅ Natural conversation TTS complete")
-                    except Exception as tts_error:
-                        logger.error(f"[ReceptionistFlow] ❌ Natural conversation TTS failed: {tts_error}")
-                    
-                    return response
             
             # Process booking workflow if active
             if self.booking_manager:
@@ -617,14 +663,201 @@ class ReceptionistFlow:
             self.context.full_conversation_text += f"Assistant: {fallback}\n"
             return fallback
     
-    async def _generate_contextual_response(self, customer_input: str) -> Optional[str]:
-        """Generate natural response based on conversation state
+    async def _build_llm_context_for_query(self, customer_input: str, language: str, query_type: str) -> Dict[str, Any]:
+        """
+        🔥 ENHANCED: Build complete LLM context based on query type
         
-        🔥 CRITICAL FIX: Now calls LLM ConversationManager instead of hardcoded responses
-        🔥 FLASK CONTEXT FIX: Wraps database access in app context for async calls
-        🔥 CONVERSATION HISTORY FIX: Retrieves conversation history from Redis for multi-turn awareness
+        Routes to appropriate data sources:
+        - PACKAGE_QUERY: Package table + PackageItem + Vector DB
+        - TEST_QUERY: Test table + TestAlias + Vector DB
+        - BOOKING_QUERY: All above + Slot + Vector DB for FAQ
         
-        Returns the most appropriate response without delays.
+        Args:
+            customer_input: Customer's question
+            language: Language code (en/hi/bn)
+            query_type: "package", "test", "booking", "general"
+        
+        Returns:
+            Dict with enhanced_context, relevant_data, tools_to_use
+        """
+        from ..vector_db import VectorDatabase
+        from src.models import Test, Package, PackageItem, Slot
+        from src.app import app
+        from datetime import datetime, timedelta
+        
+        context_data = {
+            "enhanced_context": "",
+            "relevant_data": {},
+            "recommended_tools": []
+        }
+        
+        with app.app_context():
+            try:
+                tenant_id = self.tenant_id or 1
+                
+                # 🔥 ROUTE 1: PACKAGE INQUIRY
+                if query_type == "package":
+                    logger.info(f"[ReceptionistFlow] 📦 Building context for PACKAGE query")
+                    
+                    # 1. Vector DB search for similar packages
+                    vector_results = VectorDatabase.search_packages(customer_input, language, n_results=3)
+                    logger.info(f"[ReceptionistFlow]    ├─ Vector DB found {len(vector_results)} similar packages")
+                    
+                    # 2. Fetch full package details from MySQL
+                    packages_context = []
+                    for result in vector_results:
+                        package_code = result.get('package_code') or result.get('code')
+                        package = Package.query.filter_by(
+                            tenant_id=tenant_id,
+                            code=package_code
+                        ).first()
+                        
+                        if package:
+                            # Get items in this package (JOIN with tests)
+                            package_items = db.session.query(Test).join(
+                                PackageItem, PackageItem.test_id == Test.id
+                            ).filter(
+                                PackageItem.package_id == package.id
+                            ).all()
+                            
+                            lang_key = 'name_' + language if language in ['en', 'hi', 'bn'] else 'name_en'
+                            desc_key = 'description_' + language if language in ['en', 'hi', 'bn'] else 'description_en'
+                            
+                            packages_context.append({
+                                "name": getattr(package, lang_key) or package.name_en,
+                                "description": getattr(package, desc_key) or package.description_en,
+                                "price": float(package.price),
+                                "tests_included": [getattr(t, lang_key, t.name_en) for t in package_items],
+                                "test_count": len(package_items),
+                            })
+                    
+                    # Build package context string
+                    package_text = "📦 AVAILABLE PACKAGES:\n"
+                    for pkg in packages_context:
+                        package_text += f"- {pkg['name']} (₹{pkg['price']}): {pkg['test_count']} tests\n"
+                        package_text += f"  Includes: {', '.join(pkg['tests_included'][:3])}{'...' if len(pkg['tests_included']) > 3 else ''}\n"
+                    
+                    context_data["enhanced_context"] = package_text
+                    context_data["relevant_data"]["packages"] = packages_context
+                    context_data["recommended_tools"] = ["search_similar_packages", "get_package_info", "get_package_items"]
+                
+                # 🔥 ROUTE 2: TEST INQUIRY
+                elif query_type == "test":
+                    logger.info(f"[ReceptionistFlow] 🧪 Building context for TEST query")
+                    
+                    # 1. Vector DB search for similar tests
+                    vector_results = VectorDatabase.search_tests(customer_input, language, n_results=5)
+                    logger.info(f"[ReceptionistFlow]    ├─ Vector DB found {len(vector_results)} similar tests")
+                    
+                    # 2. Fetch full test details from MySQL
+                    tests_context = []
+                    for result in vector_results:
+                        test_code = result.get('test_code') or result.get('code')
+                        test = Test.query.filter_by(
+                            tenant_id=tenant_id,
+                            code=test_code
+                        ).first()
+                        
+                        if test:
+                            lang_key = 'name_' + language if language in ['en', 'hi', 'bn'] else 'name_en'
+                            prep_key = 'prep_' + language if language in ['en', 'hi', 'bn'] else 'prep_en'
+                            
+                            prep_text = getattr(test, prep_key) or getattr(test, 'prep_en', '')
+                            
+                            tests_context.append({
+                                "code": test.code,
+                                "name": getattr(test, lang_key) or test.name_en,
+                                "price": float(test.price),
+                                "fasting_required": test.fasting_required,
+                                "fasting_hours": test.fasting_hours if test.fasting_required else 0,
+                                "preparation": prep_text,
+                                "home_collection": test.home_ok,
+                            })
+                    
+                    # Build test context string
+                    test_text = "🧪 AVAILABLE TESTS:\n"
+                    for t in tests_context:
+                        fasting_note = f" (Fasting: {t['fasting_hours']}h)" if t['fasting_required'] else " (No fasting)"
+                        test_text += f"- {t['name']}{fasting_note}: ₹{t['price']}\n"
+                    
+                    # Add FAQ context for preparation
+                    faq_results = VectorDatabase.search_faq(customer_input, language, n_results=2)
+                    if faq_results:
+                        test_text += "\n❓ PREPARATION INFO:\n"
+                        for faq in faq_results:
+                            test_text += f"- {faq.get('answer', '')[:100]}...\n"
+                    
+                    context_data["enhanced_context"] = test_text
+                    context_data["relevant_data"]["tests"] = tests_context
+                    context_data["recommended_tools"] = ["search_similar_tests", "get_test_price", "search_faq", "get_related_tests"]
+                
+                # 🔥 ROUTE 3: BOOKING QUERY
+                elif query_type == "booking":
+                    logger.info(f"[ReceptionistFlow] 📅 Building context for BOOKING query")
+                    
+                    # Combine test + package + slot information
+                    # Get tests
+                    test_results = VectorDatabase.search_tests(customer_input, language, n_results=3)
+                    # Get packages
+                    package_results = VectorDatabase.search_packages(customer_input, language, n_results=3)
+                    
+                    # Get available slots for next 7 days
+                    today = datetime.now().date()
+                    slots_context = "📅 AVAILABLE SLOTS:\n"
+                    
+                    for day_offset in range(7):
+                        slot_date = today + timedelta(days=day_offset)
+                        available_slots = Slot.query.filter(
+                            Slot.tenant_id == tenant_id,
+                            Slot.slot_date == slot_date,
+                            Slot.active == True
+                        ).all()
+                        
+                        if available_slots:
+                            day_name = slot_date.strftime('%A')
+                            slots_context += f"- {day_name} ({slot_date}): "
+                            times = [s.slot_time.strftime('%H:%M') for s in available_slots if s.available_count > s.booked_count]
+                            slots_context += f"{', '.join(times[:3])}\n"
+                    
+                    context_data["enhanced_context"] = slots_context
+                    context_data["relevant_data"]["available_slots"] = slots_context
+                    context_data["recommended_tools"] = ["search_similar_tests", "search_similar_packages", "check_availability", "book_test"]
+                
+                # 🔥 ROUTE 4: GENERAL INQUIRY
+                else:
+                    logger.info(f"[ReceptionistFlow] ℹ️ Building context for GENERAL query")
+                    
+                    # Search FAQ for general information
+                    faq_results = VectorDatabase.search_faq(customer_input, language, n_results=3)
+                    
+                    if faq_results:
+                        faq_text = "ℹ️ INFORMATION:\n"
+                        for faq in faq_results:
+                            faq_text += f"- {faq.get('answer', '')}\n\n"
+                        context_data["enhanced_context"] = faq_text
+                    
+                    context_data["recommended_tools"] = ["search_faq", "search_similar_tests", "search_similar_packages"]
+                
+                logger.info(f"[ReceptionistFlow]    └─ Context built successfully: {len(context_data['relevant_data'])} data items")
+                
+            except Exception as e:
+                logger.error(f"[ReceptionistFlow] Error building context: {e}", exc_info=True)
+        
+        return context_data
+    
+    async def _generate_contextual_response(self, customer_input: str, enhanced_prompt: Optional[str] = None, routing_ctx: Optional[Dict] = None) -> Optional[str]:
+        """
+        🔥 ENHANCED: Generate natural response with database context
+        
+        🔥 FIXED: Use enhanced_prompt if provided (from query-specific data)
+        Otherwise fall back to vector DB search for context
+        
+        Args:
+            customer_input: Customer's question
+            enhanced_prompt: Optional pre-built prompt with database context
+            routing_ctx: Optional routing context with flags like skip_acknowledgment
+        
+        Returns natural LLM response based on real healthcare data.
         """
         try:
             import json
@@ -673,150 +906,134 @@ class ReceptionistFlow:
                     
                     logger.info(f"[ReceptionistFlow] 📋 Retrieved conversation history from Redis: {len(conversation_history)} previous messages")
                     
-                    # Log conversation context for debugging
-                    if conversation_history:
-                        logger.info(f"[ReceptionistFlow]    📊 Conversation context (last 4 messages):")
-                        for i, msg in enumerate(conversation_history[-4:]):  # Show last 2 exchanges (4 messages)
-                            role = msg.get('role', 'unknown')
-                            content = msg.get('content', '')[:60]
-                            logger.info(f"[ReceptionistFlow]       [{i}] {role}: {content}...")
-                    else:
-                        logger.info(f"[ReceptionistFlow]    📊 This is the first message (no previous history)")
                 except Exception as redis_error:
                     logger.warning(f"[ReceptionistFlow] ⚠️ Could not retrieve conversation history from Redis: {redis_error}")
-                    logger.warning(f"[ReceptionistFlow]    Redis host: {REDIS_HOST}:{REDIS_PORT}")
-                    logger.warning(f"[ReceptionistFlow]    Call ID: {self.call_id}")
                     conversation_history = []
                 
-                # 🔥 CALL LLM TO GENERATE RESPONSE
-                # This replaces the old keyword-matching logic
-                # Now includes full conversation history for context-aware responses
+                # 🔥 FIXED: Use enhanced_prompt if provided (priority), otherwise search vector DB
+                system_prompt = enhanced_prompt if enhanced_prompt else None
                 
-                # 🔥 ENHANCED: Search Vector DB first to provide healthcare context to LLM
-                logger.info(f"[ReceptionistFlow] 🔍 Searching Vector DB for healthcare context...")
-                
-                try:
-                    from src.vector_db import VectorDatabase
+                if not system_prompt:
+                    logger.info(f"[ReceptionistFlow] 🔍 No enhanced prompt provided, searching Vector DB for context...")
                     
-                    # Perform semantic search for context
-                    search_results = {
-                        'tests': [],
-                        'packages': [],
-                        'faq': [],
-                    }
-                    
-                    # Search for relevant tests
                     try:
-                        similar_tests = VectorDatabase.search_tests(customer_input, language=self.language, n_results=3)
-                        if similar_tests:
-                            search_results['tests'] = similar_tests
-                            logger.info(f"[ReceptionistFlow]    ✅ Found {len(similar_tests)} relevant tests")
-                            for test in similar_tests[:2]:  # Log top 2
-                                test_name = test.get('name')  # Result already has correct language version
-                                logger.info(f"[ReceptionistFlow]       - {test_name}")
-                    except Exception as test_search_error:
-                        logger.debug(f"[ReceptionistFlow]    ⚠️ Test search failed: {test_search_error}")
+                        from src.vector_db import VectorDatabase
+                        
+                        # Perform semantic search for context
+                        search_results = {
+                            'tests': [],
+                            'packages': [],
+                            'faq': [],
+                        }
+                        
+                        # Search for relevant tests
+                        try:
+                            similar_tests = VectorDatabase.search_tests(customer_input, language=self.language, n_results=3)
+                            if similar_tests:
+                                search_results['tests'] = similar_tests
+                                logger.info(f"[ReceptionistFlow]    ✅ Found {len(similar_tests)} relevant tests")
+                        except Exception as test_search_error:
+                            logger.debug(f"[ReceptionistFlow]    ⚠️ Test search failed: {test_search_error}")
+                        
+                        # Search for relevant packages
+                        try:
+                            similar_packages = VectorDatabase.search_services(customer_input, language=self.language, n_results=3)
+                            if similar_packages:
+                                search_results['packages'] = similar_packages
+                                logger.info(f"[ReceptionistFlow]    ✅ Found {len(similar_packages)} relevant packages")
+                        except Exception as pkg_search_error:
+                            logger.debug(f"[ReceptionistFlow]    ⚠️ Package search failed: {pkg_search_error}")
+                        
+                        # Search for FAQ answers
+                        try:
+                            faq_results = VectorDatabase.search_faq(customer_input, language=self.language, n_results=2)
+                            if faq_results:
+                                search_results['faq'] = faq_results
+                                logger.info(f"[ReceptionistFlow]    ✅ Found {len(faq_results)} FAQ matches")
+                        except Exception as faq_search_error:
+                            logger.debug(f"[ReceptionistFlow]    ⚠️ FAQ search failed: {faq_search_error}")
                     
-                    # Search for relevant packages
-                    try:
-                        similar_packages = VectorDatabase.search_services(customer_input, language=self.language, n_results=3)
-                        if similar_packages:
-                            search_results['packages'] = similar_packages
-                            logger.info(f"[ReceptionistFlow]    ✅ Found {len(similar_packages)} relevant packages")
-                            for pkg in similar_packages[:2]:  # Log top 2
-                                pkg_name = pkg.get('name')  # Result already has correct language version
-                                logger.info(f"[ReceptionistFlow]       - {pkg_name}")
-                    except Exception as pkg_search_error:
-                        logger.debug(f"[ReceptionistFlow]    ⚠️ Package search failed: {pkg_search_error}")
+                    except Exception as vector_db_error:
+                        logger.warning(f"[ReceptionistFlow]    ⚠️ Vector DB search failed: {vector_db_error}")
+                        search_results = {'tests': [], 'packages': [], 'faq': []}
                     
-                    # Search for FAQ answers
-                    try:
-                        faq_results = VectorDatabase.search_faq(customer_input, language=self.language, n_results=2)
-                        if faq_results:
-                            search_results['faq'] = faq_results
-                            logger.info(f"[ReceptionistFlow]    ✅ Found {len(faq_results)} FAQ matches")
-                    except Exception as faq_search_error:
-                        logger.debug(f"[ReceptionistFlow]    ⚠️ FAQ search failed: {faq_search_error}")
+                    # 🔥 BUILD SYSTEM PROMPT WITH VECTOR DB CONTEXT
+                    vector_db_context = ""
+                    if search_results['tests']:
+                        vector_db_context += "\n📋 AVAILABLE TESTS:\n"
+                        for test in search_results['tests'][:3]:
+                            test_name = test.get('name', '')
+                            test_desc = test.get('description', '')
+                            vector_db_context += f"- {test_name}: {test_desc}\n"
+                    
+                    if search_results['packages']:
+                        vector_db_context += "\n📦 AVAILABLE SERVICES:\n"
+                        for pkg in search_results['packages'][:3]:
+                            pkg_name = pkg.get('name', '')
+                            pkg_desc = pkg.get('description', '')
+                            vector_db_context += f"- {pkg_name}: {pkg_desc}\n"
+                    
+                    if search_results['faq']:
+                        vector_db_context += "\n❓ RELEVANT INFORMATION:\n"
+                        for faq in search_results['faq'][:2]:
+                            faq_text = faq.get('answer', '')
+                            vector_db_context += f"- {faq_text[:150]}...\n"
+                    
+                    system_prompt = f"""[HEALTHCARE CONTEXT]
+{vector_db_context}
+
+Respond naturally to: {customer_input}
+Keep responses SHORT (2-3 sentences max).
+Use real data provided above. Never make up information."""
                 
-                except Exception as vector_db_error:
-                    logger.warning(f"[ReceptionistFlow]    ⚠️ Vector DB search failed: {vector_db_error}")
-                    search_results = {'tests': [], 'packages': [], 'faq': []}
-                
-                # 🔥 BUILD ENHANCED SYSTEM PROMPT WITH VECTOR DB CONTEXT
-                vector_db_context = ""
-                if search_results['tests']:
-                    vector_db_context += "\n\n📋 AVAILABLE TESTS (from our database):\n"
-                    for test in search_results['tests'][:3]:
-                        test_name = test.get('name')  # Result already has correct language version
-                        test_desc = test.get('description')  # Result already has correct language version
-                        vector_db_context += f"- {test_name}: {test_desc}\n"
-                
-                if search_results['packages']:
-                    vector_db_context += "\n📦 AVAILABLE SERVICES:\n"
-                    for pkg in search_results['packages'][:3]:
-                        pkg_name = pkg.get('name')  # Result already has correct language version
-                        pkg_desc = pkg.get('description')  # Result already has correct language version
-                        vector_db_context += f"- {pkg_name}: {pkg_desc}\n"
-                
-                if search_results['faq']:
-                    vector_db_context += "\n❓ RELEVANT INFORMATION:\n"
-                    for faq in search_results['faq'][:2]:
-                        faq_text = faq.get('answer', '')  # FAQ results have 'answer' field from search_faq()
-                        vector_db_context += f"- {faq_text[:150]}...\n"
-                
-                logger.info(f"[ReceptionistFlow] 🔍 Vector DB context prepared ({sum(len(v) for v in search_results.values())} items)")
-                
-                logger.info(f"[ReceptionistFlow] 🤖 Calling LLM with context:")
+                logger.info(f"[ReceptionistFlow] 🤖 Calling LLM with:")
                 logger.info(f"[ReceptionistFlow]    ├─ Tenant ID: {tenant_id}")
                 logger.info(f"[ReceptionistFlow]    ├─ Language: {self.language}")
-                logger.info(f"[ReceptionistFlow]    ├─ Customer input: '{customer_input}'")
-                logger.info(f"[ReceptionistFlow]    ├─ Vector DB context: {len(vector_db_context)} chars")
-                logger.info(f"[ReceptionistFlow]    ├─ Conversation history: {len(conversation_history)} messages")
-                logger.info(f"[ReceptionistFlow]    └─ Call ID: {self.call_id}")
+                logger.info(f"[ReceptionistFlow]    ├─ Customer input: '{customer_input[:60]}'...")
+                logger.info(f"[ReceptionistFlow]    ├─ System prompt length: {len(system_prompt) if system_prompt else 0} chars")
+                logger.info(f"[ReceptionistFlow]    └─ Conversation history: {len(conversation_history)} messages")
                 
-                # Add Vector DB context to conversation history for LLM context window
-                # This ensures LLM sees the healthcare data when generating response
+                # 🔥 Build LLM conversation history
                 enhanced_history = []
-                if vector_db_context:
+                if system_prompt and not enhanced_prompt:
+                    # Add system context as a user message if using Vector DB fallback
                     enhanced_history.append({
-                        "role": "user",
-                        "content": f"[SYSTEM CONTEXT - Healthcare data from database]\n{vector_db_context}\n\nCustomer question: {customer_input}"
+                        "role": "system",
+                        "content": system_prompt
                     })
-                    # Include original conversation history
                     enhanced_history.extend(conversation_history)
                 else:
+                    # If enhanced_prompt provided, it replaces system context entirely
                     enhanced_history = conversation_history
                 
+                # 🔥 CALL LLM WITH SYSTEM PROMPT INTEGRATION
+                # Pass routing context to skip acknowledgments for natural queries
                 ai_response = ConversationManager.process_message(
                     call_id=self.call_id,
                     tenant_id=tenant_id,
                     language=self.language,
                     caller_text=customer_input,
                     conversation_history=enhanced_history,
-                    routing_context=getattr(self, 'routing_context', None),  # 🔥 Pass routing context if available
+                    system_prompt=system_prompt if system_prompt else None,
+                    routing_context=routing_ctx if routing_ctx else None,
                 )
                 
-                # 🔥 PHASE 13 FIX: Handle structured response with original + processed text
+                # 🔥 Handle structured response with original + processed text
                 if isinstance(ai_response, dict):
                     tts_text = ai_response.get('tts_text', ai_response.get('display_text', ''))
-                    display_text = ai_response.get('display_text', tts_text)
-                    tts_params = ai_response.get('tts_params', {})
                     updated_history = ai_response.get('conversation_history', enhanced_history)
                     
-                    logger.info(f"[ReceptionistFlow] ✅ LLM Response Generated (structured)")
+                    logger.info(f"[ReceptionistFlow] ✅ LLM Response Generated")
                     logger.info(f"[ReceptionistFlow]    Language: {self.language}")
                     logger.info(f"[ReceptionistFlow]    TTS text: '{tts_text[:60]}...'")
-                    logger.info(f"[ReceptionistFlow]    Display text: '{display_text[:60]}...'")
                 else:
                     # Fallback for old-style string responses
                     tts_text = ai_response
-                    display_text = ai_response
-                    tts_params = {}
                     updated_history = enhanced_history
                 
-                logger.info(f"[ReceptionistFlow]    Updated history: {len(updated_history)} messages (was {len(conversation_history)})")
+                logger.info(f"[ReceptionistFlow]    Updated history: {len(updated_history)} messages")
                 
-                # 🔥 FIX: Save updated conversation history back to Redis
+                # 🔥 Save updated conversation history back to Redis
                 try:
                     redis_client = redis.Redis(
                         host=REDIS_HOST, 
@@ -831,11 +1048,11 @@ class ReceptionistFlow:
                             'last_update': str(datetime.now()),
                         }
                     )
-                    logger.info(f"[ReceptionistFlow] ✅ Saved updated conversation history to Redis ({len(updated_history)} messages)")
+                    logger.info(f"[ReceptionistFlow] ✅ Saved conversation history to Redis")
                 except Exception as redis_save_error:
-                    logger.error(f"[ReceptionistFlow] ❌ Could not save conversation history to Redis: {redis_save_error}")
+                    logger.error(f"[ReceptionistFlow] ❌ Could not save to Redis: {redis_save_error}")
                 
-                # 🔥 PHASE 13 FIX: Return TTS text (original, not processed)
+                # 🔥 Return TTS text for synthesis
                 return tts_text
         
         except Exception as e:

@@ -827,6 +827,7 @@ Remember: You are the voice of Apollo Healthcare. Every response should feel lik
         caller_text: str,
         conversation_history: List[Dict],
         routing_context: Optional[Dict] = None,  # 🔥 NEW: Allow routing context override
+        system_prompt: Optional[str] = None,  # 🔥 NEW: Allow external system prompt override
     ) -> Tuple[str, List[Dict]]:
         """Process caller message and generate response with multi-turn context awareness"""
         
@@ -848,8 +849,11 @@ Remember: You are the voice of Apollo Healthcare. Every response should feel lik
             return safe_response, conversation_history
         
         # Build system prompt
+        # 🔥 FIX: Use external system_prompt if provided (from receptionist_flow enhanced context)
+        if system_prompt:
+            logger.info(f"[ConversationManager] 🔀 Using external system prompt (from enhanced context)")
         # 🔥 FIX: Use routing context override if provided (from intent router)
-        if routing_context and routing_context.get('system_prompt_override'):
+        elif routing_context and routing_context.get('system_prompt_override'):
             system_prompt = routing_context['system_prompt_override']
             logger.info(f"[ConversationManager] 🔀 Using routing-based system prompt for workflow: {routing_context.get('workflow_type')}")
         else:
@@ -1057,7 +1061,7 @@ Please provide a natural, helpful response based on these results. Do NOT call a
             logger.info(f"[ConversationManager] 🎤 Applied natural female conversational style")
             
             # 🔥 EXISTING: Prepend acknowledgment based on workflow type
-            # 🔥 FIX: DO NOT add acknowledgments for GREETINGS (use response as-is)
+            # 🔥 FIX: DO NOT add acknowledgments for GREETINGS or NATURAL CONVERSATION (use response as-is)
             from ..llm.acknowledgments import AcknowledgmentGenerator, WORKFLOW_TO_ACKNOWLEDGMENT, AcknowledgmentType
             
             # Get workflow type from routing context if available
@@ -1065,12 +1069,18 @@ Please provide a natural, helpful response based on these results. Do NOT call a
             if routing_context and routing_context.get("workflow_type"):
                 workflow_type = routing_context["workflow_type"]
             
-            # 🔥 CRITICAL FIX: Skip acknowledgment for greetings
-            if workflow_type == "greeting_response":
-                logger.info(f"[ConversationManager] 🎉 Greeting detected - skipping acknowledgment prefix")
-                # Use response as-is for greetings
+            # 🔥 CRITICAL FIX: Skip acknowledgment for greetings and natural conversation
+            # Natural conversations should respond with just the data, no extra prefix
+            skip_acknowledgment = (
+                workflow_type == "greeting_response" or 
+                routing_context and routing_context.get("skip_acknowledgment", False)
+            )
+            
+            if skip_acknowledgment:
+                logger.info(f"[ConversationManager] 🎉 Greeting/Natural query detected - skipping acknowledgment prefix")
+                # Use response as-is for greetings and natural queries
             else:
-                # Add acknowledgment for non-greeting workflows
+                # Add acknowledgment for booking and structured workflows
                 ack_type = WORKFLOW_TO_ACKNOWLEDGMENT.get(workflow_type, AcknowledgmentType.GENERAL)
                 acknowledgment = AcknowledgmentGenerator.get_acknowledgment(language, ack_type)
                 
