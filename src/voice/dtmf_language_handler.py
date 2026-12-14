@@ -171,7 +171,7 @@ class DTMFLanguageHandler:
         try:
             from .audio_session import get_audio_session, AudioState
             from .dtmf_prompts import get_greeting_audio
-            from ..services.media_service import get_media_session
+            from ..services.media_service import get_media_service
             
             # Transition to GREETING state
             audio_session = await get_audio_session(self.call_id)
@@ -195,7 +195,12 @@ class DTMFLanguageHandler:
             )
             
             # Send greeting via RTP
-            media_session = await get_media_session(self.call_id)
+            media_service = get_media_service()
+            if not media_service:
+                logger.error(f"[DTMF-GREETING] Media service not available: {self.call_id}")
+                return False
+            
+            media_session = await media_service.get_session(self.call_id)
             if not media_session:
                 logger.error(f"[DTMF-GREETING] Media session not found: {self.call_id}")
                 return False
@@ -289,7 +294,7 @@ class DTMFLanguageHandler:
         try:
             from .audio_session import get_audio_session, AudioState
             from .dtmf_prompts import get_language_selection_audio
-            from ..services.media_service import get_media_session
+            from ..services.media_service import get_media_service
             
             # Transition to DTMF_SELECTION state
             audio_session = await get_audio_session(self.call_id)
@@ -313,7 +318,12 @@ class DTMFLanguageHandler:
             )
             
             # Send prompt via RTP
-            media_session = await get_media_session(self.call_id)
+            media_service = get_media_service()
+            if not media_service:
+                logger.error(f"[DTMF-PROMPT] Media service not available: {self.call_id}")
+                return False
+            
+            media_session = await media_service.get_session(self.call_id)
             if not media_session:
                 logger.error(f"[DTMF-PROMPT] Media session not found: {self.call_id}")
                 return False
