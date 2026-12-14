@@ -878,16 +878,15 @@ class ReceptionistFlow:
             
             logger.info(f"[ReceptionistFlow] ⏳ PHASE 2: Waiting for audio playback to complete...")
             logger.info(f"[ReceptionistFlow]    Expected audio duration: {audio_duration_ms}ms")
-            # ========== STEP 4: WAIT FOR PLAYBACK COMPLETION (EVENT-DRIVEN, NO FIXED SLEEP) ==========
-            # 🔥 FIX E1 & E6: Replace fixed 150ms buffer sleep with estimated completion
-            # Audio duration is from TTS result; add minimal buffer (20ms) for socket transmission only
-            # This reduces latency by removing arbitrary delays
-            playback_wait_time_s = (audio_duration_ms + 20) / 1000.0  # 20ms buffer instead of 150ms
-            logger.info(f"[ReceptionistFlow]    Estimated playback completion: {audio_duration_ms}ms + 20ms transmission = {playback_wait_time_s:.3f}s")
-            
-            await asyncio.sleep(playback_wait_time_s)
+            # ========== STEP 4: SKIP SLEEP — RESUME LISTENING IMMEDIATELY ==========
+            # 🔥 FIX E1 & E6: Remove all playback wait sleep
+            # Caller audio buffer will capture speech during TTS playback
+            # Process buffered audio AFTER playback completes (no extra wait)
+            # This eliminates dead air between response and next question
+            logger.info(f"[ReceptionistFlow] ✅ Audio transmitted (duration: {audio_duration_ms:.0f}ms)")
+            logger.info(f"[ReceptionistFlow]    No wait — resuming listening immediately")
             pipeline_logger.end_stage(ResponsePipelineStage.PLAYBACK_WAIT)
-            logger.info(f"[ReceptionistFlow] ✅ Audio playback should be complete")
+            logger.info(f"[ReceptionistFlow] ✅ Ready for next caller input (buffered audio during playback)")
             
             # ========== STEP 5: RESUME LISTENING AFTER PLAYBACK ==========
             # Only resume listening AFTER audio has fully played

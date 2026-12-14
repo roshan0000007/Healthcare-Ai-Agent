@@ -68,7 +68,7 @@ async def start_conversation_orchestrator(call_id: str, language: str = "en") ->
         
         # 🔥 CRITICAL FIX: Ensure audio input is unblocked after greeting
         # (ReceptionistFlow._synthesize_and_send should do this, but verify)
-        await asyncio.sleep(0.5)  # Small delay to ensure greeting TTS completed
+        # NO SLEEP — Resume listening immediately after TTS playback
         audio_session = await get_audio_session(call_id)
         if audio_session:
             if audio_session.audio_input_gated:
