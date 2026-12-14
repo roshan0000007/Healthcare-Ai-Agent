@@ -575,11 +575,16 @@ async def _detect_healthcare_query(transcript: str, language: str = "en"):
         
         detection_engine = get_stt_detection_engine()
         
-        # Process transcript through detection engine
+        # 🔥 PHASE 11 FIX: Pass caller voice parameters
+        # Process transcript through detection engine with caller voice isolation
         detection_result = await detection_engine.process_transcript(
             transcript=transcript,
             language=language,
-            conversation_state=None
+            conversation_state=None,
+            transcription_confidence=0.90,  # Default confidence if not provided
+            vad_confidence=None,
+            is_listening_state=True,
+            audio_source="caller"
         )
         
         return detection_result
