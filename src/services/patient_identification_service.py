@@ -102,37 +102,58 @@ class PatientIdentificationService:
                 f"mobile={normalized_mobile} tenant_id={tenant_id}"
             )
             
-            # Query database for patient
-            patient = Patient.query.filter(
-                and_(
-                    Patient.mobile_e164 == normalized_mobile,
-                    Patient.tenant_id == tenant_id
-                )
-            ).first()
+            # Ensure we have an app context for database query
+            try:
+                # Try to get existing app context
+                from flask import current_app
+                current_app
+                has_context = True
+            except RuntimeError:
+                # No app context, create one
+                has_context = False
+                from ..app import app
+                app_context = app.app_context()
+                app_context.push()
             
-            if patient:
-                logger.info(
-                    f"[PATIENT-LOOKUP] ✅ Found existing patient: "
-                    f"patient_id={patient.id} name={patient.name} uhid={patient.uhid}"
-                )
+            try:
+                # Query database for patient
+                patient = Patient.query.filter(
+                    and_(
+                        Patient.mobile_e164 == normalized_mobile,
+                        Patient.tenant_id == tenant_id
+                    )
+                ).first()
                 
-                return PatientIdentificationResult(
-                    found=True,
-                    patient_id=patient.id,
-                    name=patient.name,
-                    mobile=patient.mobile_e164,
-                    is_new=False,
-                    message=f"Welcome back, {patient.name}!"
-                )
-            else:
-                logger.info(
-                    f"[PATIENT-LOOKUP] ℹ️ No existing patient found for mobile: {normalized_mobile}"
-                )
-                
-                return PatientIdentificationResult(
-                    found=False,
-                    message="New patient - registration required"
-                )
+                if patient:
+                    logger.info(
+                        f"[PATIENT-LOOKUP] ✅ Found existing patient: "
+                        f"patient_id={patient.id} name={patient.name} uhid={patient.uhid}"
+                    )
+                    
+                    return PatientIdentificationResult(
+                        found=True,
+                        patient_id=patient.id,
+                        name=patient.name,
+                        mobile=patient.mobile_e164,
+                        is_new=False,
+                        message=f"Welcome back, {patient.name}!"
+                    )
+                else:
+                    logger.info(
+                        f"[PATIENT-LOOKUP] ℹ️ No existing patient found for mobile: {normalized_mobile}"
+                    )
+                    
+                    return PatientIdentificationResult(
+                        found=False,
+                        message="New patient - registration required"
+                    )
+            finally:
+                # Pop context if we created it
+                if not has_context:
+                    from flask import _app_ctx_stack
+                    ctx = _app_ctx_stack.top
+                    if ctx is not None:
+                        ctx.pop()
         
         except Exception as e:
             logger.error(f"[PATIENT-LOOKUP] ❌ Error looking up patient: {e}", exc_info=True)
