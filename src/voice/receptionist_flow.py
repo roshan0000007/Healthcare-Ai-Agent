@@ -306,6 +306,39 @@ class ReceptionistFlow:
                         caller_number=actual_caller_number,
                         language=self.language
                     )
+                    
+                    # 🔥 NEW: Log whether patient is existing or new for better diagnostics
+                    if self.booking_manager.state.is_new_patient:
+                        logger.info(f"[ReceptionistFlow] 🆕 NEW PATIENT detected")
+                        logger.info(f"[ReceptionistFlow]    Will collect: name, age, gender, service, date, time")
+                    else:
+                        logger.info(f"[ReceptionistFlow] ✅ EXISTING PATIENT: {self.booking_manager.state.patient_name}")
+                        logger.info(f"[ReceptionistFlow]    Age: {self.booking_manager.state.patient_age}, Gender: {self.booking_manager.state.patient_gender}")
+                        logger.info(f"[ReceptionistFlow]    Skipping name/age/gender - proceed to service selection")
+                        
+                        # 🔥 NEW: Send personalized greeting for existing patient
+                        patient_name = self.booking_manager.state.patient_name
+                        welcome_msgs = {
+                            'en': f"Welcome back, {patient_name}! What service would you like to book today?",
+                            'hi': f"स्वागत है {patient_name}! आज आप कौन सी सेवा बुक करना चाहते हैं?",
+                            'bn': f"স্বাগতম, {patient_name}! আজ আপনি কোন সেবা বুক করতে চান?"
+                        }
+                        personalized_greeting = welcome_msgs.get(self.language, welcome_msgs['en'])
+                        
+                        # Save and send personalized greeting
+                        self.context.conversation_history.append({
+                            "turn": self.context.turn_count,
+                            "speaker": "assistant",
+                            "text": personalized_greeting
+                        })
+                        self.context.full_conversation_text += f"Assistant: {personalized_greeting}\n"
+                        
+                        # Send TTS in background
+                        try:
+                            await self._synthesize_and_send(personalized_greeting, "personalized_greeting")
+                        except Exception as tts_error:
+                            logger.error(f"[ReceptionistFlow] ⚠️ Error sending personalized greeting: {tts_error}")
+                    
                     logger.info(f"[ReceptionistFlow] ✅ Booking session initialized")
                 except Exception as booking_init_error:
                     logger.error(f"[ReceptionistFlow] ❌ Could not initialize booking session: {booking_init_error}")

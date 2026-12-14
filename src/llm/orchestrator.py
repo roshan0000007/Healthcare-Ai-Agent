@@ -479,21 +479,16 @@ class LLMTools:
         try:
             query = args.get('query', '')
             language = args.get('language', 'en')
-            tenant_id = args.get('tenant_id')  # 🔥 TENANT ISOLATION - Get tenant_id
             n_results = args.get('n_results', 3)
             
             if not query:
                 return False, "Query required"
             
-            if not tenant_id:
-                return False, "tenant_id required"
-            
-            # 🔥 TENANT ISOLATION - Pass tenant_id to search
+            # 🔥 FIX: Use search_tests() without tenant_id
             from src.vector_db import VectorDatabase
             results = VectorDatabase.search_tests(
                 query=query,
                 language=language,
-                tenant_id=tenant_id,
                 n_results=n_results
             )
             
@@ -502,22 +497,26 @@ class LLMTools:
                 formatted = []
                 for r in results:
                     formatted.append({
-                        'test_code': r.get('code'),
+                        'test_code': r.get('test_code'),
                         'name': r.get('name'),
                         'description': r.get('description'),
-                        'price': r.get('price'),
-                        'relevance': r.get('distance', 0)
+                        'fasting_required': r.get('fasting_required', False),
+                        'relevance_score': round(1.0 - r.get('distance', 0), 2)
                     })
-                return True, json.dumps(formatted)
+                
+                result_text = f"Found {len(formatted)} relevant tests: " + json.dumps(formatted)
+                logger.info(f"[LLMTools] 🧪 Test search results: {result_text}")
+                return True, result_text
             else:
-                return False, "No similar tests found"
+                logger.warning(f"[LLMTools] ⚠️ No test results from Vector DB for query: {query}")
+                return False, "No matching tests found in our database"
         except Exception as e:
-            logger.error(f"Error searching similar tests: {e}")
-            return False, str(e)
+            logger.error(f"[LLMTools] ❌ Error searching similar tests: {e}")
+            return False, f"Error searching tests: {str(e)}"
     
     @staticmethod
     def _search_similar_packages(args: Dict) -> Tuple[bool, str]:
-        """Search for similar packages using semantic similarity"""
+        """Search for similar packages using semantic similarity from Vector DB"""
         try:
             query = args.get('query', '')
             language = args.get('language', 'en')
@@ -530,12 +529,11 @@ class LLMTools:
             if not tenant_id:
                 return False, "tenant_id required"
             
-            # 🔥 TENANT ISOLATION - Pass tenant_id to search
+            # 🔥 FIX: Use search_services() which covers packages in Vector DB
             from src.vector_db import VectorDatabase
-            results = VectorDatabase.search_packages(
+            results = VectorDatabase.search_services(
                 query=query,
                 language=language,
-                tenant_id=tenant_id,
                 n_results=n_results
             )
             
@@ -544,18 +542,22 @@ class LLMTools:
                 formatted = []
                 for r in results:
                     formatted.append({
-                        'package_code': r.get('code'),
-                        'name': r.get('name'),
-                        'description': r.get('description'),
-                        'price': r.get('price'),
-                        'relevance': r.get('distance', 0)
+                        'package_code': r.get('service_id', ''),
+                        'name': r.get('name', ''),
+                        'description': r.get('description', ''),
+                        'relevance_score': round(1.0 - r.get('distance', 0), 2)
                     })
-                return True, json.dumps(formatted)
+                
+                result_text = f"Found {len(formatted)} relevant packages: " + json.dumps(formatted)
+                logger.info(f"[LLMTools] 📦 Package search results: {result_text}")
+                return True, result_text
             else:
-                return False, "No similar packages found"
+                # Fallback: try to find packages in database directly
+                logger.warning(f"[LLMTools] ⚠️ No package results from Vector DB for query: {query}")
+                return False, "No matching packages found in our database"
         except Exception as e:
-            logger.error(f"Error searching similar packages: {e}")
-            return False, str(e)
+            logger.error(f"[LLMTools] ❌ Error searching similar packages: {e}")
+            return False, f"Error searching packages: {str(e)}"
     
     @staticmethod
     def _search_faq(args: Dict) -> Tuple[bool, str]:
@@ -827,54 +829,25 @@ Remember: You are the voice of Apollo Healthcare. Every response should feel lik
                         "content": f"Based on the tool results above, provide a helpful response to: '{caller_text}'"
                     })
                     
-                    # Call LLM again with tool results to get actual response
-                    logger.info(f"[ConversationManager] 🤖 Follow-up LLM call with tool results")
+                    # Call LLM again WITHOUT tools to get actual response
+                    logger.info(f"[ConversationManager] 🤖 Follow-up LLM call with tool results (NO TOOLS)")
                     followup_response = groq_client.chat.completions.create(
                         model=GROQ_MODEL,
                         messages=messages_with_results,
-                        tools=LLMTools.get_tools_definition(),  # 🔥 FIX: Include tools
-                        tool_choice="auto",  # 🔥 FIX: Allow tools if needed
+                        # 🔥 CRITICAL: NO tools parameter - force text response only
+                        tool_choice="none",  # 🔥 Prevent any tool calls on follow-up
                         temperature=0.3,
                         max_tokens=500,
                     )
                     
-                    # 🔥 FIX: Handle case where follow-up call also wants to use tools
+                    # 🔥 Get the follow-up response
                     followup_message = followup_response.choices[0].message
                     if followup_message.content:
                         response_text = followup_message.content
-                    elif followup_message.tool_calls:
-                        # Follow-up also wants to call tools - execute and get results
-                        logger.info(f"[ConversationManager] 🔧 Follow-up call also made tool calls")
-                        followup_tools_summary = ""
-                        for tool_call in followup_message.tool_calls:
-                            success, result = LLMTools.execute_tool(
-                                tool_call.function.name,
-                                json.loads(tool_call.function.arguments)
-                            )
-                            followup_tools_summary += f"\n- {tool_call.function.name}: {result}"
-                        
-                        # Make THIRD LLM call with follow-up tool results
-                        logger.warning(f"[ConversationManager] ⚠️ Making third LLM call after follow-up tool execution")
-                        messages_with_followup_results = messages_with_results.copy()
-                        messages_with_followup_results.append({
-                            "role": "assistant",
-                            "content": f"Tool results: {followup_tools_summary}"
-                        })
-                        messages_with_followup_results.append({
-                            "role": "user",
-                            "content": "Now provide the final response incorporating all tool results"
-                        })
-                        
-                        third_response = groq_client.chat.completions.create(
-                            model=GROQ_MODEL,
-                            messages=messages_with_followup_results,
-                            tool_choice="none",  # 🔥 FIX: Explicitly disable tools for final response
-                            temperature=0.3,
-                            max_tokens=500,
-                        )
-                        response_text = third_response.choices[0].message.content
+                        logger.info(f"[ConversationManager] ✅ Follow-up response generated: '{response_text[:60]}...'")
                     else:
                         response_text = None
+                        logger.warning(f"[ConversationManager] ⚠️ Follow-up call returned no content")
                     
                     logger.info(f"[ConversationManager] 📝 Follow-up response: '{response_text[:60] if response_text else 'None'}...'")
             
