@@ -39,6 +39,9 @@ class CallSTTSession:
     # Language management
     preferred_language: Optional[str] = None
     language_locked: bool = False
+    language_detected: Optional[str] = None  # Auto-detected language
+    language_detection_confidence: float = 0.0  # Confidence of detection (0-1)
+    language_detection_turns: int = 0  # Number of consistent detections
     
     # Statistics
     total_frames: int = 0
