@@ -129,7 +129,8 @@ class ConversationGuardrails:
     def check_response_allowed(self, 
                               caller_input: str,
                               llm_response: str,
-                              stt_confidence: float = 1.0) -> GuardrailDecision:
+                              stt_confidence: float = 1.0,
+                              skip_qualification_check: bool = False) -> GuardrailDecision:
         """
         Check if LLM response should be allowed or blocked
         
@@ -137,19 +138,24 @@ class ConversationGuardrails:
             caller_input: Transcribed caller speech
             llm_response: Generated LLM response
             stt_confidence: STT confidence (0-1)
+            skip_qualification_check: Skip qualification phase guardrails for natural queries
             
         Returns:
             GuardrailDecision with action and reasoning
         """
         try:
             self.turn_count += 1
-            self.phase_turn_count[self.current_phase] += 1
+            
+            # 🔥 FIX: Don't count turns for natural conversation queries in qualification
+            if not skip_qualification_check:
+                self.phase_turn_count[self.current_phase] += 1
+            
             self.last_caller_input = caller_input
             
             # 🔥 FIX #14: Auto-transition from GREETING to QUALIFICATION on first caller input
             # Greeting phase should only be for system-generated greetings (no caller input counted)
             # Once caller speaks, we're now in qualification phase
-            if self.current_phase == ConversationPhase.GREETING:
+            if self.current_phase == ConversationPhase.GREETING and not skip_qualification_check:
                 logger.info(f"[ConvGuardrails] 🔄 Auto-transitioning GREETING → QUALIFICATION (caller speaking)")
                 self.current_phase = ConversationPhase.QUALIFICATION
                 self.phase_turn_count[ConversationPhase.GREETING] = 0  # Reset greeting phase count
@@ -158,6 +164,7 @@ class ConversationGuardrails:
             logger.info(f"[ConvGuardrails] 🔍 Checking response for phase: {self.current_phase.value}")
             logger.info(f"[ConvGuardrails]    ├─ Caller: '{caller_input[:50]}...'")
             logger.info(f"[ConvGuardrails]    ├─ STT Confidence: {stt_confidence:.2f}")
+            logger.info(f"[ConvGuardrails]    ├─ Skip qualification: {skip_qualification_check}")
             logger.info(f"[ConvGuardrails]    └─ Turn: {self.turn_count} (phase turn: {self.phase_turn_count[self.current_phase]})")
             
             # 1. Check STT confidence (low confidence = potential errors)
@@ -199,16 +206,19 @@ class ConversationGuardrails:
                     confidence=0.95
                 )
             
-            # 4. Check phase max turns
-            phase_rule = self.PHASE_RULES.get(self.current_phase)
-            if phase_rule and self.phase_turn_count[self.current_phase] > phase_rule['max_turns']:
-                logger.warning(f"[ConvGuardrails] ⚠️  Max turns exceeded for {self.current_phase.value}")
-                return GuardrailDecision(
-                    phase=self.current_phase,
-                    restriction=ResponseRestriction.REROUTE,
-                    reason=f"Max turns exceeded ({self.phase_turn_count[self.current_phase]}/{phase_rule['max_turns']})",
-                    action="reroute_to_operator"
-                )
+            # 4. Check phase max turns (🔥 SKIP for natural conversation queries)
+            if not skip_qualification_check:
+                phase_rule = self.PHASE_RULES.get(self.current_phase)
+                if phase_rule and self.phase_turn_count[self.current_phase] > phase_rule['max_turns']:
+                    logger.warning(f"[ConvGuardrails] ⚠️  Max turns exceeded for {self.current_phase.value}")
+                    return GuardrailDecision(
+                        phase=self.current_phase,
+                        restriction=ResponseRestriction.REROUTE,
+                        reason=f"Max turns exceeded ({self.phase_turn_count[self.current_phase]}/{phase_rule['max_turns']})",
+                        action="reroute_to_operator"
+                    )
+            else:
+                logger.info(f"[ConvGuardrails] ⏭️  Skipping qualification phase checks (natural conversation)")
             
             # 5. Response is allowed
             logger.info(f"[ConvGuardrails] ✅ Response allowed for {self.current_phase.value}")

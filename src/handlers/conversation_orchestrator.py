@@ -227,10 +227,20 @@ async def start_conversation_orchestrator(call_id: str, language: str = "en") ->
                 # ========== STEP 3.5: VALIDATE RESPONSE WITH GUARDRAILS ==========
                 logger.info(f"[ConvOrch] 🛡️ Validating LLM response with guardrails...")
                 
+                # 🔥 FIX: Skip qualification guardrails for natural conversation queries (non-booking)
+                # Determine if this is a booking query or natural conversation
+                is_booking_query = "booking_manager" in str(type(receptionist).__dict__) or \
+                                  hasattr(receptionist, 'booking_manager') and receptionist.booking_manager is not None
+                
+                skip_qual_check = not is_booking_query
+                logger.info(f"[ConvOrch]    ├─ Is booking query: {is_booking_query}")
+                logger.info(f"[ConvOrch]    └─ Skip qualification checks: {skip_qual_check}")
+                
                 guardrail_decision = guardrails.check_response_allowed(
                     caller_input=stt_result,
                     llm_response=ai_response,
-                    stt_confidence=stt_confidence
+                    stt_confidence=stt_confidence if 'stt_confidence' in locals() else 1.0,
+                    skip_qualification_check=skip_qual_check
                 )
                 
                 logger.info(f"[ConvOrch] 📋 Guardrail Decision:")

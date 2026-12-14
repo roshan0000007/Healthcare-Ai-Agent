@@ -84,15 +84,17 @@ class ConversationContext:
 class ReceptionistFlow:
     """Manages smooth receptionist conversation flow with zero delays"""
     
-    def __init__(self, call_id: str, language: str = "en"):
+    def __init__(self, call_id: str, language: str = "en", tenant_id: int = 1):
         """Initialize receptionist for a call
         
         Args:
             call_id: Unique call identifier
             language: Conversation language ('en', 'hi', 'bn')
+            tenant_id: Tenant ID for multi-tenancy (default: 1)
         """
         self.call_id = call_id
         self.language = language
+        self.tenant_id = tenant_id  # 🔥 NEW: Store tenant_id
         self.context = ConversationContext(call_id=call_id, language=language)
         self.tts_service = get_tts_service()
         self.flow_config = RECEPTIONIST_FLOW.get(language, RECEPTIONIST_FLOW['en'])
@@ -116,13 +118,13 @@ class ReceptionistFlow:
             logger.warning(f"[ReceptionistFlow] ⚠️ Redis connection failed: {redis_error}")
             self.redis_client = None
         
-        logger.info(f"[ReceptionistFlow] Initialized for call {call_id} in {language}")
+        logger.info(f"[ReceptionistFlow] Initialized for call {call_id} in {language} (tenant: {tenant_id})")
     
     async def _detect_booking_intent(self, caller_text: str) -> bool:
         """
         🔥 UPDATED: Distinguish between booking action vs information inquiry
         
-        Booking Intent: "I want to book", "Schedule me", "Book a test"
+        Booking Intent: "I want to book", "Schedule me", "Book a test", "I want packet one"
         Information Intent: "Tell me about", "What tests", "Show me packages"
         
         Args:
@@ -137,6 +139,7 @@ class ReceptionistFlow:
         booking_action_verbs = [
             'book', 'booking', 'schedule', 'appointment', 'want to',
             'book me', 'book a', 'schedule a', 'schedule me',
+            'want packet', 'packet', 'want plan', 'plan',
             'बुक', 'अपॉइंटमेंट लगवान', 'शेड्यूल',  # Hindi
             'বুক', 'অ্যাপয়েন্টমেন্ট', 'সিডিউল',  # Bengali
         ]
@@ -191,6 +194,11 @@ class ReceptionistFlow:
         if has_service_keyword:
             logger.info(f"[ReceptionistFlow] 💬 Service keyword alone = information inquiry")
             return False
+        
+        # 🔥 NEW: Check if "want" appears with any context - more likely booking
+        if has_booking_context and not any(verb in text_lower for verb in information_verbs):
+            logger.info(f"[ReceptionistFlow] 📝 Booking context without info verbs: booking intent")
+            return True
         
         logger.info(f"[ReceptionistFlow] ❓ No clear booking or info intent detected")
         return False
@@ -1428,18 +1436,19 @@ Use real data provided above. Never make up information."""
 _active_conversations: Dict[str, ReceptionistFlow] = {}
 
 
-def get_receptionist_flow(call_id: str, language: str = "en") -> ReceptionistFlow:
+def get_receptionist_flow(call_id: str, language: str = "en", tenant_id: int = 1) -> ReceptionistFlow:
     """Get or create receptionist flow for a call
     
     Args:
         call_id: Unique call identifier
         language: Conversation language
+        tenant_id: Tenant ID for multi-tenancy
     
     Returns:
         ReceptionistFlow instance
     """
     if call_id not in _active_conversations:
-        _active_conversations[call_id] = ReceptionistFlow(call_id, language)
+        _active_conversations[call_id] = ReceptionistFlow(call_id, language, tenant_id)
     
     return _active_conversations[call_id]
 
