@@ -321,13 +321,20 @@ TONE: Professional, warm. E.g., "Let me confirm your booking details..."
                 )
                 
                 if service_match:
-                    logger.info(f"[BookingExtract] Extracted service: {service_match.service_type} {service_match.service_id}")
+                    logger.info(f"[BookingExtract] ✅ Extracted service: {service_match.service_type} {service_match.service_id}")
                     return {
                         'type': service_match.service_type,
                         'id': service_match.service_id,
                         'name': service_match.name,
                         'price': service_match.price,
                     }
+                else:
+                    # 🔥 PHASE 12 FIX: Service not matched - check if caller is describing intent
+                    # E.g., "I want to book a" = incomplete utterance
+                    # Provide helpful suggestion instead of just rejecting
+                    logger.warning(f"[BookingExtract] ⚠️  Service not matched: '{caller_response}'")
+                    logger.warning(f"[BookingExtract]    This might be incomplete - caller may need service suggestions")
+                    return None
             
             elif next_field == 'preferred_date':
                 # Parse date expression
@@ -480,6 +487,73 @@ TONE: Professional, warm. E.g., "Let me confirm your booking details..."
         except Exception as e:
             logger.error(f"[BookingValidate] Error validating field: {e}")
             return False, f"Validation error: {str(e)}"
+    
+    @staticmethod
+    def get_service_suggestion_response(
+        booking_manager: BookingStateManager,
+        language: str = 'en'
+    ) -> str:
+        """
+        Generate response with service suggestions when extraction fails
+        
+        🔥 PHASE 12 FIX: When caller says incomplete like "I want to book a",
+        suggest available services to help them complete their request
+        
+        Args:
+            booking_manager: BookingStateManager instance
+            language: Language (en/hi/bn)
+        
+        Returns:
+            Response text with service suggestions
+        """
+        try:
+            from ..models import db, Test, Package
+            
+            # Get top services
+            popular_tests = db.session.query(Test).filter_by(
+                tenant_id=booking_manager.state.tenant_id,
+                is_active=True
+            ).limit(3).all()
+            
+            popular_packages = db.session.query(Package).filter_by(
+                tenant_id=booking_manager.state.tenant_id,
+                is_active=True
+            ).limit(2).all()
+            
+            # Build service list
+            services = []
+            for test in popular_tests:
+                services.append(test.name)
+            for pkg in popular_packages:
+                services.append(pkg.name)
+            
+            # Format response based on language
+            if language == 'en':
+                if services:
+                    service_list = ', '.join(services)
+                    return f"We offer several tests and packages including {service_list}, and more. Which one would you like to book?"
+                else:
+                    return "Which test or health package would you like to book? Please tell me the name."
+            
+            elif language == 'hi':
+                if services:
+                    service_list = ', '.join(services)
+                    return f"हम कई टेस्ट और पैकेज प्रदान करते हैं जिनमें {service_list} और अन्य शामिल हैं। आप कौन सा बुक करना चाहते हैं?"
+                else:
+                    return "कौन सा टेस्ट या स्वास्थ्य पैकेज आप बुक करना चाहते हैं? कृपया नाम बताएं।"
+            
+            elif language == 'bn':
+                if services:
+                    service_list = ', '.join(services)
+                    return f"আমরা বেশ কয়েকটি পরীক্ষা এবং প্যাকেজ অফার করি যার মধ্যে {service_list} এবং আরও অনেক কিছু রয়েছে। আপনি কোনটি বুক করতে চান?"
+                else:
+                    return "আপনি কোন পরীক্ষা বা স্বাস্থ্য প্যাকেজ বুক করতে চান? দয়া করে নাম বলুন।"
+            
+            return "Which service would you like to book? Please try again."
+        
+        except Exception as e:
+            logger.error(f"[BookingContextManager] Error generating service suggestions: {e}")
+            return "Which test or health package would you like to book?"
 
 
 from typing import Tuple

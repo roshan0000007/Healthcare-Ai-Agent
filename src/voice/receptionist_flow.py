@@ -369,26 +369,40 @@ class ReceptionistFlow:
                             logger.info(f"[ReceptionistFlow] ✅ Call ended gracefully")
                             return msg
                         
-                        # Field extraction failed - ask again
+                        # Field extraction failed - ask again with better response
                         logger.warning(f"[ReceptionistFlow] ⚠️ Could not extract {field_name}, asking again")
-                        next_q = BookingWorkflowOrchestrator.get_next_question(self.booking_manager)
                         
-                        if next_q:
-                            response = f"I'm sorry, could you repeat that? {next_q}"
-                            self.context.conversation_history.append({
-                                "turn": self.context.turn_count,
-                                "speaker": "assistant",
-                                "text": response
-                            })
-                            self.context.full_conversation_text += f"Assistant: {response}\n"
-                            
-                            # Save state to Redis
-                            if self.redis_client:
-                                BookingWorkflowOrchestrator.save_session_state(
-                                    self.booking_manager, self.redis_client
-                                )
-                            
-                            return response
+                        # 🔥 PHASE 12 FIX: For service selection, provide suggestions
+                        if field_name == 'selected_service':
+                            from ..services.booking_context_manager import BookingContextManager
+                            # Use service suggestion response instead of generic retry
+                            response = BookingContextManager.get_service_suggestion_response(
+                                self.booking_manager, 
+                                self.language
+                            )
+                            logger.info(f"[ReceptionistFlow] 💡 Providing service suggestions: {response[:60]}...")
+                        else:
+                            # Generic retry for other fields
+                            next_q = BookingWorkflowOrchestrator.get_next_question(self.booking_manager)
+                            if next_q:
+                                response = f"I'm sorry, could you repeat that? {next_q}"
+                            else:
+                                response = "I'm sorry, I didn't quite catch that. Could you repeat?"
+                        
+                        self.context.conversation_history.append({
+                            "turn": self.context.turn_count,
+                            "speaker": "assistant",
+                            "text": response
+                        })
+                        self.context.full_conversation_text += f"Assistant: {response}\n"
+                        
+                        # Save state to Redis
+                        if self.redis_client:
+                            BookingWorkflowOrchestrator.save_session_state(
+                                self.booking_manager, self.redis_client
+                            )
+                        
+                        return response
                     
                     # Check if ready for confirmation
                     if self.booking_manager.state.phase == BookingPhase.CONFIRMATION:
