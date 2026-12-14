@@ -82,7 +82,7 @@ class PatientIdentificationService:
         tenant_id: int
     ) -> PatientIdentificationResult:
         """
-        Look up patient by mobile number using raw SQL to avoid Flask app context issues.
+        Look up patient by mobile number.
         
         Args:
             mobile: Mobile number (any format)
@@ -93,6 +93,7 @@ class PatientIdentificationService:
         """
         try:
             from ..models import db
+            from ..app import app
             
             # Normalize mobile number
             normalized_mobile = PatientIdentificationService.normalize_mobile_number(mobile)
@@ -102,42 +103,44 @@ class PatientIdentificationService:
                 f"mobile={normalized_mobile} tenant_id={tenant_id}"
             )
             
-            # Use raw SQL query - this avoids Flask app context requirement
-            with db.engine.connect() as connection:
-                result = connection.execute(
-                    db.text(
-                        "SELECT id, name, mobile_e164, uhid FROM patients "
-                        "WHERE mobile_e164 = :mobile AND tenant_id = :tenant_id LIMIT 1"
-                    ),
-                    {"mobile": normalized_mobile, "tenant_id": tenant_id}
-                )
-                
-                row = result.fetchone()
-                
-                if row:
-                    patient_id, name, mobile_e164, uhid = row
-                    logger.info(
-                        f"[PATIENT-LOOKUP] ✅ Found existing patient: "
-                        f"patient_id={patient_id} name={name} uhid={uhid}"
+            # Ensure we have an app context for database query
+            with app.app_context():
+                # Use raw SQL query to avoid ORM complexities
+                with db.engine.connect() as connection:
+                    result = connection.execute(
+                        db.text(
+                            "SELECT id, name, mobile_e164, uhid FROM patients "
+                            "WHERE mobile_e164 = :mobile AND tenant_id = :tenant_id LIMIT 1"
+                        ),
+                        {"mobile": normalized_mobile, "tenant_id": tenant_id}
                     )
                     
-                    return PatientIdentificationResult(
-                        found=True,
-                        patient_id=patient_id,
-                        name=name,
-                        mobile=mobile_e164,
-                        is_new=False,
-                        message=f"Welcome back, {name}!"
-                    )
-                else:
-                    logger.info(
-                        f"[PATIENT-LOOKUP] ℹ️ No existing patient found for mobile: {normalized_mobile}"
-                    )
+                    row = result.fetchone()
                     
-                    return PatientIdentificationResult(
-                        found=False,
-                        message="New patient - registration required"
-                    )
+                    if row:
+                        patient_id, name, mobile_e164, uhid = row
+                        logger.info(
+                            f"[PATIENT-LOOKUP] ✅ Found existing patient: "
+                            f"patient_id={patient_id} name={name} uhid={uhid}"
+                        )
+                        
+                        return PatientIdentificationResult(
+                            found=True,
+                            patient_id=patient_id,
+                            name=name,
+                            mobile=mobile_e164,
+                            is_new=False,
+                            message=f"Welcome back, {name}!"
+                        )
+                    else:
+                        logger.info(
+                            f"[PATIENT-LOOKUP] ℹ️ No existing patient found for mobile: {normalized_mobile}"
+                        )
+                        
+                        return PatientIdentificationResult(
+                            found=False,
+                            message="New patient - registration required"
+                        )
         
         except Exception as e:
             logger.error(f"[PATIENT-LOOKUP] ❌ Error looking up patient: {e}", exc_info=True)

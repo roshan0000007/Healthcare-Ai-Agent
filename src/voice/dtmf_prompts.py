@@ -467,3 +467,105 @@ def get_cache_stats() -> dict:
         'total_cache_size_bytes': total_size,
         'total_cache_size_mb': round(total_size / (1024 * 1024), 2)
     }
+
+
+async def generate_personalized_greeting_audio(
+    call_id: str,
+    language: str = "en",
+    patient_name: Optional[str] = None,
+    is_existing_patient: bool = False
+) -> Optional[bytes]:
+    """
+    Generate personalized greeting audio on-the-fly using TTS.
+    If patient name is provided, generates greeting with patient's name.
+    Otherwise falls back to generic greeting.
+    
+    Args:
+        call_id: Call ID for session tracking
+        language: Language code ('en', 'hi', 'bn')
+        patient_name: Patient name for personalized greeting (optional)
+        is_existing_patient: Whether patient is existing (found in database)
+    
+    Returns:
+        Audio bytes (µ-law @ 8kHz) or None if generation failed
+    """
+    try:
+        from .personalized_greeting import generate_personalized_greeting
+        from ..services.tts_service import get_tts_service
+        
+        # Generate greeting text using personalized greeting generator
+        greeting_text = generate_personalized_greeting(
+            language=language,
+            patient_name=patient_name,
+            is_existing_patient=is_existing_patient
+        )
+        
+        if not greeting_text:
+            logger.warning(f"[DTMFPrompts] ⚠️ Failed to generate greeting text")
+            return None
+        
+        logger.info(f"[DTMFPrompts] 📝 Generated greeting text ({language}): {greeting_text[:100]}...")
+        
+        # Get TTS service
+        tts_service = get_tts_service()
+        if not tts_service:
+            logger.warning(f"[DTMFPrompts] ⚠️ TTS service not available for personalized greeting")
+            # Fall back to generic cached greeting
+            return get_greeting_audio(language)
+        
+        # Convert greeting text to speech
+        try:
+            result = await tts_service.convert_response_to_speech(
+                call_id=call_id,
+                text=greeting_text,
+                language=language,
+                speaker_rate=1.0
+            )
+            
+            if result.get('success') and result.get('audio_data'):
+                audio_bytes = result['audio_data']
+                logger.info(f"[DTMFPrompts] ✅ Personalized greeting TTS generated: {len(audio_bytes)} bytes")
+                
+                # 🔥 CRITICAL: Convert audio to µ-law 8kHz for RTP transmission
+                try:
+                    from ..audio.converter import wav_to_ulaw_8k, pcm16_to_ulaw_8k
+                    
+                    # Try WAV format first
+                    if audio_bytes.startswith(b'RIFF'):
+                        logger.info(f"[DTMFPrompts]    Format: WAV, converting to µ-law @ 8kHz...")
+                        ulaw_audio = wav_to_ulaw_8k(audio_bytes)
+                    else:
+                        # Assume raw PCM @ 16kHz
+                        logger.info(f"[DTMFPrompts]    Format: Raw PCM @ 16kHz, converting to µ-law @ 8kHz...")
+                        ulaw_audio = pcm16_to_ulaw_8k(audio_bytes, input_sample_rate=16000, input_channels=1)
+                    
+                    # Pad to 160-byte alignment for RTP
+                    remainder = len(ulaw_audio) % 160
+                    if remainder != 0:
+                        padding_needed = 160 - remainder
+                        ulaw_audio = ulaw_audio + (b'\x00' * padding_needed)
+                        logger.info(f"[DTMFPrompts]    Padded: {len(ulaw_audio) - padding_needed} bytes → {len(ulaw_audio)} bytes (added {padding_needed} bytes)")
+                    
+                    logger.info(f"[DTMFPrompts] ✅ Converted to µ-law: {len(audio_bytes)} bytes → {len(ulaw_audio)} bytes @ 8kHz")
+                    logger.info(f"[DTMFPrompts]    160-byte alignment: PASS (frames: {len(ulaw_audio)//160})")
+                    
+                    return ulaw_audio
+                    
+                except Exception as e:
+                    logger.error(f"[DTMFPrompts] ❌ Failed to convert personalized greeting to µ-law: {e}")
+                    logger.error(f"[DTMFPrompts]    Using original audio (may not be compatible with RTP)")
+                    return audio_bytes
+            else:
+                logger.warning(f"[DTMFPrompts] ⚠️ Failed to generate personalized greeting TTS")
+                logger.warning(f"[DTMFPrompts]    Result: {result}")
+                # Fall back to generic cached greeting
+                return get_greeting_audio(language)
+                
+        except Exception as e:
+            logger.error(f"[DTMFPrompts] ❌ Error generating personalized greeting: {e}", exc_info=True)
+            # Fall back to generic cached greeting
+            return get_greeting_audio(language)
+            
+    except Exception as e:
+        logger.error(f"[DTMFPrompts] ❌ Unexpected error in personalized greeting generation: {e}", exc_info=True)
+        return None

@@ -309,17 +309,14 @@ class CallHandler:
                     tenant_id=user_id
                 )
                 
-                patient = lookup_result.patient if lookup_result.found else None
                 lookup_status = "FOUND" if lookup_result.found else "NOT_FOUND"
                 
                 # Store patient info in session for use during booking
-                if patient:
+                if lookup_result.found:
                     log.info(f"[CallHandler] ✅ Existing patient identified")
-                    log.info(f"[CallHandler]    ├─ Patient ID: {patient.id}")
-                    log.info(f"[CallHandler]    ├─ UHID: {patient.uhid}")
-                    log.info(f"[CallHandler]    ├─ Name: {patient.name}")
-                    log.info(f"[CallHandler]    ├─ Age: {patient.age}")
-                    log.info(f"[CallHandler]    ├─ Gender: {patient.gender}")
+                    log.info(f"[CallHandler]    ├─ Patient ID: {lookup_result.patient_id}")
+                    log.info(f"[CallHandler]    ├─ Name: {lookup_result.name}")
+                    log.info(f"[CallHandler]    ├─ Mobile: {lookup_result.mobile}")
                     log.info(f"[CallHandler]    └─ Status: Ready for booking (existing patient)")
                     
                     # Store in session
@@ -327,11 +324,9 @@ class CallHandler:
                         await session_mgr.update_session(
                             call_id,
                             {
-                                "patient_id": patient.id,
-                                "patient_uhid": patient.uhid,
-                                "patient_name": patient.name,
-                                "patient_age": patient.age,
-                                "patient_gender": patient.gender,
+                                "patient_id": lookup_result.patient_id,
+                                "patient_name": lookup_result.name,
+                                "patient_mobile": lookup_result.mobile,
                                 "patient_status": "existing"
                             }
                         )

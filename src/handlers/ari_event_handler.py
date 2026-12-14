@@ -437,21 +437,47 @@ async def handle_channel_dtmf_received(event: Dict[str, Any]) -> bool:
             await audio_session.unlock_audio_input_atomic()  # Use atomic unlock
             log.info(f"[DTMF] ✅ Audio input gate RELEASED after language lock")
         
-        # 🔥 NEW: Play greeting after DTMF selection based on selected language
+        # 🔥 NEW: Play personalized greeting after DTMF selection based on selected language
         try:
-            from ..voice.dtmf_prompts import get_greeting_audio
+            from ..voice.dtmf_prompts import generate_personalized_greeting_audio
             from ..services.media_service import get_media_service
+            from ..redis import get_session as redis_get_session, build_call_session_key
             
-            greeting_audio = get_greeting_audio(selected_language)
+            # Get patient info from session if available
+            session_key = build_call_session_key(call_id)
+            session_data = await redis_get_session(session_key)
+            
+            patient_name = None
+            is_existing_patient = False
+            
+            if session_data:
+                patient_name = session_data.get("patient_name")
+                patient_status = session_data.get("patient_status")
+                is_existing_patient = (patient_status == "existing")
+                
+                if patient_name:
+                    log.info(f"[DTMF] 📋 Patient found in session: {patient_name} (status: {patient_status})")
+            
+            # Generate personalized greeting (with patient name if available)
+            greeting_audio = await generate_personalized_greeting_audio(
+                call_id=call_id,
+                language=selected_language,
+                patient_name=patient_name,
+                is_existing_patient=is_existing_patient
+            )
+            
             if greeting_audio:
                 media_service = get_media_service()
                 if media_service:
                     media_session = await media_service.get_session(call_id)
                     if media_session:
-                        # Transmit greeting audio
+                        # Transmit personalized greeting audio
                         success = await media_session.send_audio_response(greeting_audio)
                         if success:
-                            log.info(f"[DTMF] ✅ Greeting sent in {selected_language}")
+                            if patient_name and is_existing_patient:
+                                log.info(f"[DTMF] ✅ Personalized greeting sent in {selected_language} (patient: {patient_name})")
+                            else:
+                                log.info(f"[DTMF] ✅ Generic greeting sent in {selected_language}")
                         else:
                             log.warning(f"[DTMF] ⚠️ Failed to send greeting")
                     else:
@@ -461,7 +487,7 @@ async def handle_channel_dtmf_received(event: Dict[str, Any]) -> bool:
             else:
                 log.warning(f"[DTMF] ⚠️ Greeting audio not available for {selected_language}")
         except Exception as e:
-            log.warning(f"[DTMF] ⚠️ Error playing greeting: {e}")
+            log.warning(f"[DTMF] ⚠️ Error playing personalized greeting: {e}", exc_info=True)
             # Continue even if greeting fails
         
         # NOTE: Greeting already played during call setup - do NOT send it again here
