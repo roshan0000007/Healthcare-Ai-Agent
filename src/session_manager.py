@@ -55,8 +55,19 @@ class BookingState:
     packages: List[str] = field(default_factory=list)
     appointment_date: Optional[str] = None
     appointment_slot: Optional[str] = None
+    slot_id: Optional[int] = None  # Actual slot ID from database
     collection_type: Optional[str] = None  # 'center' or 'home'
     collection_address: Optional[str] = None
+    
+    # 🔥 NEW: Clinical Readiness Fields
+    fasting_status: Optional[bool] = None  # True if fasting, False if not, None if unknown
+    fasting_hours: int = 0  # Hours of fasting required
+    medical_history: Optional[str] = None  # Relevant medical conditions
+    current_medications: List[str] = field(default_factory=list)  # List of medications being taken
+    allergies: Optional[str] = None  # Known allergies
+    pregnancy_status: Optional[bool] = None  # For female patients
+    test_preparation: Optional[str] = None  # Special preparation instructions acknowledged
+    medical_reports_available: Optional[bool] = None  # Whether patient has medical reports
     
     # Booking reference
     booking_ref: Optional[str] = None
@@ -76,8 +87,17 @@ class BookingState:
             'packages': self.packages,
             'appointment_date': self.appointment_date,
             'appointment_slot': self.appointment_slot,
+            'slot_id': self.slot_id,
             'collection_type': self.collection_type,
             'collection_address': self.collection_address,
+            'fasting_status': self.fasting_status,
+            'fasting_hours': self.fasting_hours,
+            'medical_history': self.medical_history,
+            'current_medications': self.current_medications,
+            'allergies': self.allergies,
+            'pregnancy_status': self.pregnancy_status,
+            'test_preparation': self.test_preparation,
+            'medical_reports_available': self.medical_reports_available,
             'booking_ref': self.booking_ref,
             'booking_id': self.booking_id,
             'created_at': self.created_at.isoformat() if self.created_at else None,
@@ -141,11 +161,23 @@ class CallSession:
     
     # ========== AUDIO & SPEECH DETECTION ==========
     language_locked: Optional[str] = None  # Set by DTMF (en, hi, bn)
+    language_detected: Optional[str] = None  # Auto-detected from first utterance
+    language_detection_confidence: float = 0.0  # Confidence of language detection (0-1)
+    language_detection_turns: int = 0  # Number of consistent language detections
     current_utterance_frames: List[bytes] = field(default_factory=list)  # Current caller speech
     current_utterance_confidence: float = 0.0
     speech_started_at: Optional[datetime] = None
     speech_ended_at: Optional[datetime] = None
     silence_duration_ms: float = 0.0
+    
+    # ========== LANGUAGE PREFERENCES ==========
+    preferred_language: Optional[str] = None  # Final language for this call (locked or detected)
+    
+    # ========== PATIENT INFORMATION ==========
+    patient_id: Optional[int] = None  # Patient ID if known
+    patient_name: Optional[str] = None  # Patient name
+    patient_phone: Optional[str] = None  # Patient phone in E164 format
+    is_existing_patient: Optional[bool] = None  # True if existing, False if new, None if unknown
     
     # ========== CONVERSATION HISTORY ==========
     turns: List[ConversationTurn] = field(default_factory=list)

@@ -58,16 +58,56 @@ class IntentRouter:
         Returns:
             (workflow_type, workflow_config)
         """
+        from ..services.service_mapping_service import ServiceMappingService
+        
         intent = routing_context.intent.lower()
         confidence = routing_context.confidence
         
+        # 🔥 NEW: Detect healthcare service from customer input
+        service_result = ServiceMappingService.detect_service(
+            routing_context.customer_input,
+            language=routing_context.language
+        )
+        
         logger.info(f"[IntentRouter] 🔀 Routing decision for call {routing_context.call_id}:")
         logger.info(f"[IntentRouter]    ├─ Intent: {intent}")
+        logger.info(f"[IntentRouter]    ├─ Service: {service_result.service_type} (confidence: {service_result.confidence:.2f})")
         logger.info(f"[IntentRouter]    ├─ Confidence: {confidence:.2f}")
-        logger.info(f"[IntentRouter]    ├─ Language: {routing_context.language}")
-        logger.info(f"[IntentRouter]    └─ Service: {routing_context.service}")
+        logger.info(f"[IntentRouter]    └─ Language: {routing_context.language}")
         
-        # Route based on intent and confidence
+        # Route based on service type first (highest priority)
+        if service_result.confidence > 0.6:
+            logger.info(f"[IntentRouter] 🏥 High confidence service detection: {service_result.service_type}")
+            
+            if service_result.service_type == 'emergency':
+                logger.info(f"[IntentRouter] 🚨 EMERGENCY ESCALATION")
+                return "emergency_escalation", IntentRouter._get_emergency_config(routing_context)
+            
+            elif service_result.service_type == 'opd':
+                logger.info(f"[IntentRouter] 👨‍⚕️ Routing to OPD workflow")
+                return "doctor_appointment_workflow", IntentRouter._get_opd_config(routing_context)
+            
+            elif service_result.service_type == 'usg':
+                logger.info(f"[IntentRouter] 🔬 Routing to USG workflow")
+                return "usg_booking_workflow", IntentRouter._get_usg_config(routing_context)
+            
+            elif service_result.service_type == 'pathology':
+                logger.info(f"[IntentRouter] 🧪 Routing to PATHOLOGY workflow")
+                return "pathology_booking_workflow", IntentRouter._get_pathology_config(routing_context)
+            
+            elif service_result.service_type == 'radiology':
+                logger.info(f"[IntentRouter] 💉 Routing to RADIOLOGY workflow")
+                return "radiology_booking_workflow", IntentRouter._get_radiology_config(routing_context)
+            
+            elif service_result.service_type == 'ipd':
+                logger.info(f"[IntentRouter] 🏥 Routing to IPD workflow")
+                return "ipd_inquiry_workflow", IntentRouter._get_ipd_config(routing_context)
+            
+            elif service_result.service_type == 'general_info':
+                logger.info(f"[IntentRouter] ℹ️ Routing to GENERAL_INFO workflow")
+                return "general_info_workflow", IntentRouter._get_general_info_config(routing_context)
+        
+        # Route based on intent if service detection low confidence
         if confidence < 0.3:
             # Low confidence - use general LLM conversation
             logger.warning(f"[IntentRouter] ⚠️ Low confidence ({confidence:.2f}) - routing to general flow")
@@ -291,6 +331,113 @@ class IntentRouter:
             return "নিশ্চিত! উপলব্ধ স্লট দেখি। কোন তারিখ আপনার জন্য সুবিধাজনক?"
         else:  # English
             return "Sure! Let me check available slots for you. What date works best for you?"
+    
+    # 🔥 NEW: Service-specific routing configurations
+    
+    @staticmethod
+    def _get_emergency_config(routing_context: RoutingContext) -> Dict:
+        """Get configuration for emergency escalation"""
+        from ..services.service_mapping_service import ServiceMappingService
+        return {
+            "workflow_type": "emergency_escalation",
+            "priority": "critical",
+            "escalate_immediately": True,
+            "language": routing_context.language,
+            "initial_prompt": ServiceMappingService.get_service_specific_prompts('emergency', routing_context.language).get('escalation', 'Emergency detected - connecting you now')
+        }
+    
+    @staticmethod
+    def _get_opd_config(routing_context: RoutingContext) -> Dict:
+        """Get configuration for OPD (Doctor appointment) workflow"""
+        from ..services.service_mapping_service import ServiceMappingService
+        prompts = ServiceMappingService.get_service_specific_prompts('opd', routing_context.language)
+        return {
+            "workflow_type": "opd_appointment",
+            "service_type": "opd",
+            "required_fields": ["patient_name", "phone_number", "doctor_specialty", "appointment_date", "appointment_slot", "medical_history"],
+            "optional_fields": ["symptoms", "medical_reports", "preferred_doctor"],
+            "language": routing_context.language,
+            "initial_prompt": prompts.get('booking_start', 'I will help you book a doctor appointment'),
+            "clinical_readiness": prompts.get('clinical_readiness', 'Do you have any medical reports?'),
+        }
+    
+    @staticmethod
+    def _get_usg_config(routing_context: RoutingContext) -> Dict:
+        """Get configuration for USG (Ultrasound) workflow"""
+        from ..services.service_mapping_service import ServiceMappingService
+        prompts = ServiceMappingService.get_service_specific_prompts('usg', routing_context.language)
+        return {
+            "workflow_type": "usg_booking",
+            "service_type": "usg",
+            "required_fields": ["patient_name", "phone_number", "usg_type", "appointment_date", "appointment_slot"],
+            "optional_fields": ["pregnancy_status", "medical_history", "previous_scans"],
+            "language": routing_context.language,
+            "initial_prompt": prompts.get('booking_start', 'I will help you book an ultrasound'),
+            "clinical_readiness": prompts.get('clinical_readiness', 'Do you have any health conditions I should know about?'),
+        }
+    
+    @staticmethod
+    def _get_pathology_config(routing_context: RoutingContext) -> Dict:
+        """Get configuration for Pathology (Blood tests) workflow"""
+        from ..services.service_mapping_service import ServiceMappingService
+        prompts = ServiceMappingService.get_service_specific_prompts('pathology', routing_context.language)
+        return {
+            "workflow_type": "pathology_booking",
+            "service_type": "pathology",
+            "required_fields": ["patient_name", "phone_number", "tests", "appointment_date", "appointment_slot", "collection_type"],
+            "optional_fields": ["fasting_confirmation", "medical_history", "medications"],
+            "language": routing_context.language,
+            "initial_prompt": prompts.get('booking_start', 'I will help you book your blood tests'),
+            "clinical_readiness": prompts.get('clinical_readiness', 'Will you be fasting for the test?'),
+            "data_capture": {
+                "tests": {"type": "list", "prompt": "Which tests would you like to book?"},
+                "fasting_confirmation": {"type": "boolean", "prompt": "Are you fasting?"},
+                "collection_type": {"type": "choice", "options": ["center", "home"], "prompt": "Center or home collection?"},
+            }
+        }
+    
+    @staticmethod
+    def _get_radiology_config(routing_context: RoutingContext) -> Dict:
+        """Get configuration for Radiology (X-ray, CT, MRI) workflow"""
+        from ..services.service_mapping_service import ServiceMappingService
+        prompts = ServiceMappingService.get_service_specific_prompts('radiology', routing_context.language)
+        return {
+            "workflow_type": "radiology_booking",
+            "service_type": "radiology",
+            "required_fields": ["patient_name", "phone_number", "scan_type", "appointment_date", "appointment_slot", "body_part"],
+            "optional_fields": ["medical_history", "previous_scans", "metallic_implants"],
+            "language": routing_context.language,
+            "initial_prompt": prompts.get('booking_start', 'I will help you book your imaging scan'),
+            "clinical_readiness": prompts.get('clinical_readiness', 'Do you have any metallic implants?'),
+        }
+    
+    @staticmethod
+    def _get_ipd_config(routing_context: RoutingContext) -> Dict:
+        """Get configuration for IPD (Admission/Inpatient) workflow"""
+        return {
+            "workflow_type": "ipd_inquiry",
+            "service_type": "ipd",
+            "escalate_to_human": True,
+            "language": routing_context.language,
+            "initial_prompt": "For admission and inpatient inquiries, let me connect you with our admission team.",
+        }
+    
+    @staticmethod
+    def _get_general_info_config(routing_context: RoutingContext) -> Dict:
+        """Get configuration for General Information workflow"""
+        return {
+            "workflow_type": "general_information",
+            "service_type": "general_info",
+            "language": routing_context.language,
+            "initial_prompt": "I can help you with information about our facilities, timings, fees, preparation rules, and more. What would you like to know?",
+            "info_categories": [
+                "timings_and_hours",
+                "fees_and_pricing",
+                "preparation_and_fasting",
+                "facilities_and_location",
+                "contact_and_directions"
+            ]
+        }
 
 
 class WorkflowHandler:
