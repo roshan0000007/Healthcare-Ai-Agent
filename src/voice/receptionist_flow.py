@@ -395,22 +395,25 @@ class ReceptionistFlow:
                 })
                 self.context.full_conversation_text += f"Assistant: {response}\n"
             
-            # Send response (fire-and-forget, non-blocking)
-            # _synthesize_and_send now handles:
-            # - Pausing listening before TTS
-            # - Playing TTS audio
-            # - Waiting for completion
-            # - Natural pause
-            # - Resuming listening
+            # 🔥 CRITICAL FIX #1: AWAIT TTS completion before returning control
+            # The old code used asyncio.ensure_future() which was fire-and-forget
+            # This caused the orchestrator to loop back to listening BEFORE TTS completed
+            # Result: TTS audio was captured by the next STT window, corrupting transcription
             if response:
-                # 🔥 FIX: Use asyncio.ensure_future to guarantee execution
-                # and store reference to prevent premature garbage collection
-                logger.info(f"[ReceptionistFlow] 📢 Scheduling TTS task for response: {response[:60]}...")
-                task = asyncio.ensure_future(
-                    self._synthesize_and_send(response, "contextual")
-                )
-                logger.info(f"[ReceptionistFlow] ✅ TTS task created: {task}")
-                logger.info(f"[ReceptionistFlow] 📋 Task status will be tracked in background")
+                logger.info(f"[ReceptionistFlow] 📢 Starting TTS synthesis and playback for response...")
+                logger.info(f"[ReceptionistFlow]    Text: {response[:80]}...")
+                
+                # AWAIT completion - do NOT use asyncio.ensure_future()
+                # This ensures TTS, audio conversion, and RTP transmission ALL complete
+                # before returning control to orchestrator
+                try:
+                    await self._synthesize_and_send(response, "contextual")
+                    logger.info(f"[ReceptionistFlow] ✅ TTS synthesis and playback COMPLETE")
+                except Exception as tts_error:
+                    logger.error(f"[ReceptionistFlow] ❌ TTS playback failed: {tts_error}", exc_info=True)
+                    # Even if TTS fails, response was returned to orchestrator for display
+            else:
+                logger.info(f"[ReceptionistFlow] ⚠️ No response text to send")
             
             return response
             

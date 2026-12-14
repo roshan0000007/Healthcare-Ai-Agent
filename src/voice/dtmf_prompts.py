@@ -491,7 +491,7 @@ async def generate_personalized_greeting_audio(
     """
     try:
         from .personalized_greeting import generate_personalized_greeting
-        from ..services.tts_service import get_tts_service
+        from ..tts.tts_service import get_tts_service
         
         # Generate greeting text using personalized greeting generator
         greeting_text = generate_personalized_greeting(
