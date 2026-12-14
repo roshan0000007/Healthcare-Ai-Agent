@@ -120,27 +120,79 @@ class ReceptionistFlow:
     
     async def _detect_booking_intent(self, caller_text: str) -> bool:
         """
-        Detect if caller wants to book appointment/test
+        🔥 UPDATED: Distinguish between booking action vs information inquiry
+        
+        Booking Intent: "I want to book", "Schedule me", "Book a test"
+        Information Intent: "Tell me about", "What tests", "Show me packages"
         
         Args:
             caller_text: Caller's speech transcribed
         
         Returns:
-            True if booking intent detected
+            True if booking intent detected (not just mentioning services)
         """
         text_lower = caller_text.lower()
         
-        booking_keywords = [
-            'book', 'appointment', 'schedule', 'test', 'blood test',
-            'booking', 'अपॉइंटमेंट', 'बुक', 'परीक्षा',  # Hindi
-            'অ্যাপয়েন্টমেন্ট', 'বুক', 'পরীক্ষা',  # Bengali
+        # 🔥 ACTION VERBS = BOOKING INTENT
+        booking_action_verbs = [
+            'book', 'booking', 'schedule', 'appointment', 'want to',
+            'book me', 'book a', 'schedule a', 'schedule me',
+            'बुक', 'अपॉइंटमेंट लगवान', 'शेड्यूल',  # Hindi
+            'বুক', 'অ্যাপয়েন্টমেন্ট', 'সিডিউল',  # Bengali
         ]
         
-        for keyword in booking_keywords:
-            if keyword in text_lower:
-                logger.info(f"[ReceptionistFlow] 📝 Booking intent detected: {keyword}")
+        # 🔥 INFORMATION REQUEST VERBS = NOT BOOKING (even if mentions services)
+        information_verbs = [
+            'tell me', 'show me', 'what', 'which', 'how much', 'cost', 'price',
+            'information', 'details', 'about', 'explain', 'describe', 'list',
+            'available', 'do you offer', 'do you have', 'can you tell',
+            'बताओ', 'दिखाओ', 'क्या है', 'कीमत', 'खर्च', 'विवरण', 'जानकारी',  # Hindi
+            'বলো', 'দেখাও', 'কী', 'দাম', 'খরচ', 'বিস্তারিত', 'তথ্য',  # Bengali
+        ]
+        
+        # Check for information request verbs FIRST (higher priority to avoid booking)
+        for info_verb in information_verbs:
+            if info_verb in text_lower:
+                logger.info(f"[ReceptionistFlow] 💬 Information query detected (not booking): '{info_verb}'")
+                return False  # This is information request, not booking
+        
+        # Check for booking action verbs
+        for booking_verb in booking_action_verbs:
+            if booking_verb in text_lower:
+                logger.info(f"[ReceptionistFlow] 📝 Booking intent detected: '{booking_verb}'")
                 return True
         
+        # If no clear verb, check for "test" / "package" but NOT as a standalone inquiry
+        # e.g., "I need a test" (booking) vs "Tell me about tests" (would already be caught above)
+        service_keywords = [
+            'test', 'blood', 'scan', 'xray', 'x-ray', 'ultrasound',
+            'package', 'checkup', 'health checkup', 'wellness',
+            'टेस्ट', 'खून', 'स्कैन',  # Hindi
+            'পরীক্ষা', 'রক্ত', 'স্ক্যান',  # Bengali
+        ]
+        
+        has_service_keyword = any(keyword in text_lower for keyword in service_keywords)
+        
+        # Booking intent indicators (even without service keyword)
+        booking_context = [
+            'need', 'want', 'require', 'get', 'do', 'take',
+            'चाहता', 'चाहती', 'चाहिए', 'लेना', 'करना',  # Hindi
+            'চাই', 'দরকার', 'নিতে', 'করতে',  # Bengali
+        ]
+        
+        has_booking_context = any(context in text_lower for context in booking_context)
+        
+        # Only if BOTH service keyword AND booking context present
+        if has_service_keyword and has_booking_context:
+            logger.info(f"[ReceptionistFlow] 📝 Booking context + service: booking intent")
+            return True
+        
+        # Service keyword alone without booking context = information inquiry
+        if has_service_keyword:
+            logger.info(f"[ReceptionistFlow] 💬 Service keyword alone = information inquiry")
+            return False
+        
+        logger.info(f"[ReceptionistFlow] ❓ No clear booking or info intent detected")
         return False
     
     async def start_conversation(self) -> Optional[str]:
@@ -343,6 +395,34 @@ class ReceptionistFlow:
                 except Exception as booking_init_error:
                     logger.error(f"[ReceptionistFlow] ❌ Could not initialize booking session: {booking_init_error}")
                     self.booking_manager = None
+            
+            # 🔥 NEW: Handle natural conversation for information queries (NOT booking)
+            if not self.booking_manager:
+                logger.info(f"[ReceptionistFlow] 💬 NOT in booking workflow - treating as natural information query")
+                logger.info(f"[ReceptionistFlow]    Query: '{response_text}'")
+                
+                # Generate natural LLM response for information inquiry
+                response = await self._generate_contextual_response(response_text)
+                
+                if response:
+                    logger.info(f"[ReceptionistFlow] 🤖 LLM Response: {response[:80]}...")
+                    
+                    # Track in conversation history
+                    self.context.conversation_history.append({
+                        "turn": self.context.turn_count,
+                        "speaker": "assistant",
+                        "text": response
+                    })
+                    self.context.full_conversation_text += f"Assistant: {response}\n"
+                    
+                    # Play response via TTS
+                    try:
+                        await self._synthesize_and_send(response, "natural_conversation")
+                        logger.info(f"[ReceptionistFlow] ✅ Natural conversation TTS complete")
+                    except Exception as tts_error:
+                        logger.error(f"[ReceptionistFlow] ❌ Natural conversation TTS failed: {tts_error}")
+                    
+                    return response
             
             # Process booking workflow if active
             if self.booking_manager:
