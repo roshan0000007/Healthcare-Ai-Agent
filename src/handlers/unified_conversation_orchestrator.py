@@ -148,6 +148,19 @@ async def run_unified_orchestrator(call_id: str, language: str = "en") -> None:
             logger.info(f"[STT] COMPLETE call_id={call_id} transcript_id={transcript_id}")
             logger.info(f"[STT]    └─ transcript='{stt_result[:60]}...'")
             
+            # ========== STEP 3.5: HEALTHCARE DETECTION & SERVICE MATCHING (NEW) ==========
+            logger.info(f"[DETECT] START call_id={call_id} turn_id={turn_id}")
+            
+            detection_result = await _detect_healthcare_query(stt_result, language)
+            
+            if detection_result.is_health_related:
+                logger.info(f"[DETECT] HEALTH_DETECTED call_id={call_id}")
+                logger.info(f"[DETECT]    ├─ service={detection_result.detected_service}")
+                logger.info(f"[DETECT]    ├─ category={detection_result.service_category}")
+                logger.info(f"[DETECT]    └─ confidence={detection_result.confidence:.2f}")
+            else:
+                logger.info(f"[DETECT] NON_HEALTH call_id={call_id}")
+            
             # Update turn with actual transcript
             await turn_mgr.update_status(ProcessingStatus.CLASSIFYING, f"transcript='{stt_result[:50]}...'")
             
@@ -313,3 +326,48 @@ async def _play_response_and_wait(call_id: str, response_id: str, text: str,
     except Exception as e:
         logger.error(f"[TTS] ERROR call_id={call_id}: {e}")
         return False
+
+
+async def _detect_healthcare_query(transcript: str, language: str = "en"):
+    """
+    🔥 NEW: Detect if query is healthcare-related and extract service information.
+    
+    This integrates the new STT detection engine to match caller speech to:
+    - Healthcare services (tests, packages, doctors)
+    - Service categories (pathology, radiology, opd)
+    - Specific details (test name, cost, prep info)
+    
+    Returns:
+        STTDetectionResult with comprehensive healthcare query info
+    """
+    try:
+        from ..stt.stt_detection_engine import get_stt_detection_engine
+        
+        detection_engine = get_stt_detection_engine()
+        
+        # Process transcript through detection engine
+        detection_result = await detection_engine.process_transcript(
+            transcript=transcript,
+            language=language,
+            conversation_state=None
+        )
+        
+        return detection_result
+        
+    except Exception as e:
+        logger.error(f"[DETECT] Error in healthcare detection: {e}", exc_info=True)
+        
+        # Return empty detection result on error
+        from ..stt.stt_detection_engine import STTDetectionResult, HealthQueryType
+        return STTDetectionResult(
+            transcript=transcript,
+            is_health_related=False,
+            health_query_type=HealthQueryType.NON_HEALTH,
+            detected_service=None,
+            service_category=None,
+            confidence=0.0,
+            entity_matches={},
+            intent_classification=None,
+            suggested_response=None,
+            language=language
+        )
