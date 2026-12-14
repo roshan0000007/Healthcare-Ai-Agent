@@ -323,6 +323,19 @@ class ReceptionistFlow:
                     )
                     
                     if not success and field_name:
+                        # 🔥 FIX: Check if farewell was detected
+                        if field_name == "FAREWELL":
+                            logger.warning(f"[ReceptionistFlow] 👋 Farewell detected - ending booking")
+                            farewell_msg = {
+                                'en': "Thank you for calling Apollo Healthcare. Have a great day!",
+                                'hi': "Apollo Healthcare को कॉल करने के लिए धन्यवाद। आपका दिन शुभ हो!",
+                                'bn': "Apollo Healthcare-তে কল করার জন্য ধন্যবাদ। আপনার দিন ভালো হোক!"
+                            }
+                            msg = farewell_msg.get(self.language, farewell_msg['en'])
+                            await self._synthesize_and_send(msg, "farewell")
+                            logger.info(f"[ReceptionistFlow] ✅ Call ended gracefully")
+                            return msg
+                        
                         # Field extraction failed - ask again
                         logger.warning(f"[ReceptionistFlow] ⚠️ Could not extract {field_name}, asking again")
                         next_q = BookingWorkflowOrchestrator.get_next_question(self.booking_manager)

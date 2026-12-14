@@ -109,6 +109,10 @@ class BookingWorkflowOrchestrator:
         """
         Process caller's response in current booking phase
         
+        🔥 FIX: Check for farewell intent BEFORE extracting fields
+        - Prevents "Bye" from being misinterpreted as patient name
+        - Gracefully ends booking if caller wants to exit
+        
         Args:
             manager: BookingStateManager instance
             caller_response: Transcribed caller response
@@ -119,6 +123,24 @@ class BookingWorkflowOrchestrator:
         """
         
         try:
+            # 🔥 FIX: Check for farewell/end intents FIRST
+            farewell_keywords = {
+                'en': ['bye', 'goodbye', 'exit', 'quit', 'cancel', 'nevermind', 'forget it', 'later'],
+                'hi': ['bye', 'अलविदा', 'बाय', 'निकलो', 'खत्म करो', 'भूल जाओ'],
+                'bn': ['bye', 'বাই', 'বিদায়', 'বাদ দিন', 'থেকে আসব']
+            }
+            
+            language = manager.state.language or 'en'
+            farewell_words = farewell_keywords.get(language, farewell_keywords['en'])
+            
+            response_lower = caller_response.lower().strip()
+            
+            for farewell_word in farewell_words:
+                if farewell_word.lower() in response_lower:
+                    logger.warning(f"[BookingOrch] 👋 FAREWELL DETECTED: '{caller_response}'")
+                    logger.warning(f"[BookingOrch]    Caller wants to exit booking flow")
+                    return False, "FAREWELL", {"reason": "caller_exit", "original_response": caller_response}
+            
             next_field = manager.get_next_field_to_collect()
             
             if not next_field:
