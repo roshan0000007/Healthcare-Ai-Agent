@@ -707,7 +707,22 @@ class ReceptionistFlow:
                     routing_context=getattr(self, 'routing_context', None),  # 🔥 Pass routing context if available
                 )
                 
-                logger.info(f"[ReceptionistFlow] ✅ LLM Response Generated: '{ai_response[:60]}...'")
+                # 🔥 PHASE 13 FIX: Handle structured response with original + processed text
+                if isinstance(ai_response, dict):
+                    tts_text = ai_response.get('tts_text', ai_response.get('display_text', ''))
+                    display_text = ai_response.get('display_text', tts_text)
+                    tts_params = ai_response.get('tts_params', {})
+                    updated_history = ai_response.get('conversation_history', updated_history)
+                    
+                    logger.info(f"[ReceptionistFlow] ✅ LLM Response Generated (structured)")
+                    logger.info(f"[ReceptionistFlow]    TTS text: '{tts_text[:60]}...'")
+                    logger.info(f"[ReceptionistFlow]    Display text: '{display_text[:60]}...'")
+                else:
+                    # Fallback for old-style string responses
+                    tts_text = ai_response
+                    display_text = ai_response
+                    tts_params = {}
+                
                 logger.info(f"[ReceptionistFlow]    Updated history: {len(updated_history)} messages (was {len(conversation_history)})")
                 
                 # 🔥 FIX: Save updated conversation history back to Redis
@@ -729,7 +744,8 @@ class ReceptionistFlow:
                 except Exception as redis_save_error:
                     logger.error(f"[ReceptionistFlow] ❌ Could not save conversation history to Redis: {redis_save_error}")
                 
-                return ai_response
+                # 🔥 PHASE 13 FIX: Return TTS text (original, not processed)
+                return tts_text
         
         except Exception as e:
             logger.error(f"[ReceptionistFlow] ❌ LLM processing error: {e}", exc_info=True)
