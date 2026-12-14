@@ -285,29 +285,55 @@ class AggressiveResponseProcessor:
         language: str = 'en',
         response_type: str = 'general',
         enable_ssml: bool = True,
-        speaking_rate: float = 1.3
+        speaking_rate: float = 1.3,
+        skip_aggressive_processing: bool = False
     ) -> tuple:
         """
         🔥 MAIN: Make response aggressive, fast, natural like real agent
         
+        🔥 PHASE 4 FIX: Skip aggressive processing for greetings/acknowledgements
+        
         Process:
-        1. Remove filler words
-        2. Compress redundancy
-        3. Add aggressive tone
-        4. Create SSML for fast delivery
+        1. If greeting/acknowledgement, return unchanged with normal TTS params (PHASE 4 FIX)
+        2. Remove filler words
+        3. Compress redundancy
+        4. Add aggressive tone
+        5. Create SSML for fast delivery
         
         Args:
             response: Original response
             language: Language code
-            response_type: Type of response (booking, test, etc.)
+            response_type: Type of response (booking, test, greeting, etc.)
             enable_ssml: Use SSML markup
             speaking_rate: Speech rate multiplier (1.3 = 30% faster)
+            skip_aggressive_processing: If True, skip aggressive processing (PHASE 4 FIX)
             
         Returns:
             (processed_response, tts_parameters)
         """
         try:
             original = response
+            
+            # 🔥 PHASE 4 FIX: Skip aggressive processing for greetings/acknowledgements
+            if skip_aggressive_processing or response_type in ['greeting', 'acknowledgement']:
+                logger.info(f"[AggressiveResponse] 🎉 Skipping aggressive processing for {response_type}")
+                logger.info(f"[AggressiveResponse]    Response preserved: {response[:60]}...")
+                
+                # Use normal, natural TTS params for greetings (NOT aggressive)
+                tts_params = {
+                    'speaking_rate': 1.0,                       # Normal speed for greeting (not 1.3x)
+                    'pitch': 0.0 if language == 'en' else 0.0,  # Normal pitch (no boost)
+                    'volume': 1.0,                              # Normal volume
+                    'enable_ssml': enable_ssml,
+                    'language': language,
+                    'response_type': response_type,
+                    'compression_applied': False,
+                    'aggressive_processing_skipped': True,
+                    'original_length': len(original),
+                    'processed_length': len(response),
+                }
+                
+                return response, tts_params
             
             # Step 1: Remove filler words
             response = AggressiveResponseProcessor.remove_filler_words(response, language)

@@ -170,10 +170,13 @@ class NaturalSpeechPatterns:
     def enhance_response_with_natural_flow(
         response: str,
         language: str,
-        response_type: str = "general"
+        response_type: str = "general",
+        skip_for_greeting: bool = False
     ) -> str:
         """
         🔥 NEW: Enhance response with natural female conversational flow
+        
+        🔥 PHASE 3 FIX: Skip enhancement for greetings to preserve natural greeting tone
         
         Takes clinical response and adds natural speech patterns
         
@@ -181,11 +184,17 @@ class NaturalSpeechPatterns:
             response: Original response text
             language: Language code
             response_type: Type of response (booking, test_info, etc.)
+            skip_for_greeting: If True, skip enhancement for greetings (PHASE 3 FIX)
             
         Returns:
-            Enhanced response with natural flow
+            Enhanced response with natural flow (or unchanged if greeting)
         """
         try:
+            # 🔥 PHASE 3 FIX: If this is a greeting response, skip modification
+            if skip_for_greeting and response_type in ["greeting", "acknowledgement"]:
+                logger.info(f"[NaturalSpeech] 🎉 Skipping enhancement for {response_type} - preserving original")
+                return response
+            
             # Get natural intro phrase
             intro = NaturalSpeechPatterns.get_conversational_intro(language, response_type)
             
@@ -203,9 +212,11 @@ class NaturalSpeechPatterns:
             return response
     
     @staticmethod
-    def add_natural_connectors(text: str, language: str) -> str:
+    def add_natural_connectors(text: str, language: str, skip_for_greeting: bool = False) -> str:
         """
         Add natural connecting words to make response flow better
+        
+        🔥 PHASE 3 FIX: Skip for greetings to preserve natural tone
         
         Hindi examples:
         - "तो" (so) → "तो आप..." (So you...)
@@ -216,11 +227,17 @@ class NaturalSpeechPatterns:
         Args:
             text: Response text
             language: Language code
+            skip_for_greeting: If True, skip connector addition for greetings (PHASE 3 FIX)
             
         Returns:
-            Text with natural connectors
+            Text with natural connectors (or unchanged if greeting)
         """
         try:
+            # 🔥 PHASE 3 FIX: Skip if this is a greeting/acknowledgement
+            if skip_for_greeting:
+                logger.info(f"[NaturalSpeech] 🎉 Skipping connectors for greeting - preserving natural tone")
+                return text
+            
             if language.lower() == "hi":
                 # Hindi connectors
                 connectors = {
@@ -259,24 +276,44 @@ class NaturalSpeechPatterns:
             return text
     
     @staticmethod
-    def make_female_conversational(response: str, language: str) -> str:
+    def make_female_conversational(response: str, language: str, skip_for_greeting: bool = False) -> str:
         """
         🔥 MAIN: Convert clinical response to natural female conversational style
         
+        🔥 PHASE 3 FIX: Skip modification for greetings/acknowledgements to preserve natural tone
+        
         Process:
-        1. Identify response type (booking, test_info, etc.)
-        2. Add natural intro phrase
-        3. Add natural connectors
-        4. Adjust tone for female conversational
+        1. If greeting/acknowledgement, return unchanged (PHASE 3 FIX)
+        2. Identify response type (booking, test_info, etc.)
+        3. Add natural intro phrase
+        4. Add natural connectors
+        5. Adjust tone for female conversational
         
         Args:
             response: Original response
             language: Language code
+            skip_for_greeting: If True, skip processing for greetings (PHASE 3 FIX)
             
         Returns:
-            Natural conversational response
+            Natural conversational response (or unchanged if greeting)
         """
         try:
+            # 🔥 PHASE 3 FIX: Detect if this is a greeting/acknowledgement response
+            greeting_keywords = ["welcome", "hello", "hi", "greeting", "thanks", "thank you", "acknowledged"]
+            hindi_greeting_keywords = ["नमस्ते", "स्वागत", "धन्यवाद", "समझ"]
+            bengali_greeting_keywords = ["স্বাগতম", "ধন্যবাদ", "নমস্কার"]
+            
+            is_greeting_response = (
+                skip_for_greeting and (
+                    any(kw in response.lower() for kw in greeting_keywords) or
+                    any(kw in response for kw in hindi_greeting_keywords + bengali_greeting_keywords)
+                )
+            )
+            
+            if is_greeting_response:
+                logger.info(f"[NaturalSpeech] 🎉 Greeting/acknowledgement detected - skipping processing to preserve natural tone")
+                return response
+            
             # Detect response type from content
             response_type = "general"
             
@@ -295,11 +332,16 @@ class NaturalSpeechPatterns:
             enhanced = NaturalSpeechPatterns.enhance_response_with_natural_flow(
                 response, 
                 language, 
-                response_type
+                response_type,
+                skip_for_greeting=skip_for_greeting
             )
             
             # Add natural connectors
-            enhanced = NaturalSpeechPatterns.add_natural_connectors(enhanced, language)
+            enhanced = NaturalSpeechPatterns.add_natural_connectors(
+                enhanced, 
+                language,
+                skip_for_greeting=skip_for_greeting
+            )
             
             logger.info(f"[NaturalSpeech] ✅ Response converted to natural female conversational style")
             logger.info(f"[NaturalSpeech]    Type: {response_type}, Language: {language}")

@@ -52,6 +52,16 @@ class IntentRouter:
         """
         Route conversation to appropriate workflow handler
         
+        🔥 PHASE 1 FIX: Deterministic greeting detection BEFORE semantic search
+        - Prevents "Hello" from being misclassified as "list_packages"
+        - Returns early for greetings/acknowledgements
+        - Skips expensive LLM tool selection for simple greetings
+        
+        🔥 PHASE 2 FIX: Intent confidence threshold validation
+        - Prevents low-confidence intents (0.30) from triggering backend tools
+        - Only executes tools if confidence >= 0.65 (or 0.80 for high-stakes)
+        - Requests clarification for ambiguous inputs
+        
         Args:
             routing_context: Routing context with intent and metadata
         
@@ -59,9 +69,55 @@ class IntentRouter:
             (workflow_type, workflow_config)
         """
         from ..services.service_mapping_service import ServiceMappingService
+        from .greeting_detector import GreetingDetector, IntentClassification
+        from .intent_confidence_validator import IntentConfidenceValidator
         
         intent = routing_context.intent.lower()
         confidence = routing_context.confidence
+        
+        # 🔥 PHASE 1: DETERMINISTIC GREETING DETECTION (BEFORE semantic search)
+        greeting_result = GreetingDetector.detect(
+            routing_context.customer_input,
+            language=routing_context.language,
+            conversation_history=routing_context.conversation_history
+        )
+        
+        # Return early if greeting/acknowledgement detected
+        if greeting_result.intent == IntentClassification.GREETING:
+            logger.info(f"[IntentRouter] 🎉 GREETING detected via deterministic matching (confidence: {greeting_result.confidence:.2f})")
+            logger.info(f"[IntentRouter]    ├─ Keyword matched: {greeting_result.matched_keyword}")
+            logger.info(f"[IntentRouter]    ├─ Language: {greeting_result.language}")
+            logger.info(f"[IntentRouter]    └─ Bypassing semantic tool selection")
+            return "greeting_response", IntentRouter._get_greeting_config(routing_context)
+        
+        elif greeting_result.intent == IntentClassification.ACKNOWLEDGEMENT:
+            logger.info(f"[IntentRouter] ✅ ACKNOWLEDGEMENT detected via deterministic matching (confidence: {greeting_result.confidence:.2f})")
+            logger.info(f"[IntentRouter]    ├─ Keyword matched: {greeting_result.matched_keyword}")
+            logger.info(f"[IntentRouter]    ├─ Language: {greeting_result.language}")
+            logger.info(f"[IntentRouter]    └─ Maintaining current phase")
+            return "acknowledgement_response", IntentRouter._get_acknowledgement_config(routing_context)
+        
+        # 🔥 PHASE 2: INTENT CONFIDENCE VALIDATION (BEFORE tool execution)
+        confidence_validation = IntentConfidenceValidator.validate(
+            intent=intent,
+            confidence=confidence,
+            language=routing_context.language,
+            conversation_history=routing_context.conversation_history
+        )
+        
+        if not confidence_validation.should_execute_tools:
+            logger.warning(f"[IntentRouter] ⚠️  Intent confidence too low for tool execution")
+            logger.warning(f"[IntentRouter]    ├─ Intent: {intent}")
+            logger.warning(f"[IntentRouter]    ├─ Confidence: {confidence:.2f}")
+            logger.warning(f"[IntentRouter]    ├─ Threshold: {IntentConfidenceValidator.MIN_TOOL_EXECUTION_THRESHOLD:.2f}")
+            logger.warning(f"[IntentRouter]    └─ Action: {confidence_validation.fallback_action}")
+            return "clarification_request", {
+                "workflow_type": "clarification",
+                "language": routing_context.language,
+                "clarification_message": confidence_validation.fallback_action,
+                "original_intent": intent,
+                "original_confidence": confidence
+            }
         
         # 🔥 NEW: Detect healthcare service from customer input
         service_result = ServiceMappingService.detect_service(
@@ -437,6 +493,68 @@ class IntentRouter:
                 "facilities_and_location",
                 "contact_and_directions"
             ]
+        }
+    
+    @staticmethod
+    def _get_greeting_config(routing_context: RoutingContext) -> Dict:
+        """
+        Get configuration for GREETING response
+        
+        🔥 PHASE 1 FIX: Deterministic greeting detected
+        - No semantic tool selection
+        - No RAG retrieval
+        - No patient identification
+        - Simple, natural greeting response
+        """
+        greetings = {
+            "en": "Hello! Welcome to Apollo Healthcare. How can I assist you today?",
+            "hi": "नमस्ते! अपोलो हेल्थकेयर में आपका स्वागत है। मैं आपकी कैसे मदद कर सकती हूँ?",
+            "bn": "নমস্কার! অ্যাপোলো হেলথকেয়ারে আপনাকে স্বাগতম। আমি আপনাকে কীভাবে সাহায্য করতে পারি?"
+        }
+        
+        return {
+            "workflow_type": "greeting_response",
+            "intent_type": "GREETING",
+            "language": routing_context.language,
+            "response_text": greetings.get(routing_context.language, greetings["en"]),
+            "skip_semantic_search": True,
+            "skip_rag_retrieval": True,
+            "skip_patient_identification": True,
+            "disable_aggressive_processing": True,
+            "phase_transition": "INITIAL_INTERACTION",
+            "allow_duplicate_processing": False,
+            "response_duration_ms": 3000,  # ~2-3 seconds
+        }
+    
+    @staticmethod
+    def _get_acknowledgement_config(routing_context: RoutingContext) -> Dict:
+        """
+        Get configuration for ACKNOWLEDGEMENT response
+        
+        🔥 PHASE 1 FIX: Deterministic acknowledgement detected
+        - No semantic tool selection
+        - No phase transition
+        - Maintain current conversation phase
+        - Brief, natural acknowledgement
+        """
+        acknowledgements = {
+            "en": "Sure, I understand. How else can I help?",
+            "hi": "ठीक है, मैं समझ गई। और कैसे मदद कर सकती हूँ?",
+            "bn": "ঠিক আছে, আমি বুঝেছি। আর কোনো উপায়ে সাহায্য করতে পারি?"
+        }
+        
+        return {
+            "workflow_type": "acknowledgement_response",
+            "intent_type": "ACKNOWLEDGEMENT",
+            "language": routing_context.language,
+            "response_text": acknowledgements.get(routing_context.language, acknowledgements["en"]),
+            "skip_semantic_search": True,
+            "skip_rag_retrieval": True,
+            "skip_patient_identification": True,
+            "disable_aggressive_processing": True,
+            "phase_transition": None,  # Maintain current phase
+            "allow_duplicate_processing": False,
+            "response_duration_ms": 2000,  # ~1-2 seconds
         }
 
 
