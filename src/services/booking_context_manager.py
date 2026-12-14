@@ -90,17 +90,32 @@ TONE: Warm, acknowledge them by name, then proceed to service selection.
 """
         
         elif state.phase == BookingPhase.SERVICE_SELECTION:
-            booking_context = """
-🎯 BOOKING WORKFLOW: SERVICE SELECTION
-The patient details are collected. Now ask which test or health package they want to book.
+            # 🔥 PHASE 12 FIX: SERVICE_SELECTION is ALWAYS first
+            # Whether existing patient or new patient
+            if state.is_new_patient:
+                booking_context = """
+🎯 BOOKING WORKFLOW: NEW PATIENT - SERVICE SELECTION
+The patient is new and we need to collect their details.
 
-NEXT STEP: Ask which test/package they're interested in.
-TONE: Helpful, provide brief context about popular services.
+NEXT STEP: First, ask which test or health package they want to book.
+TONE: Warm, helpful, patient.
 
-After they choose, you will:
-1. Confirm the selection
-2. Show pricing
-3. Move to date/time selection
+PROMPT SUGGESTIONS:
+- "Which test or health package would you like to book?"
+- "What service are you looking for today?"
+- "Are you interested in a blood test, imaging scan, or one of our wellness packages?"
+
+After they choose, you will then collect their name, age, and gender.
+"""
+            else:
+                booking_context = f"""
+🎯 BOOKING WORKFLOW: EXISTING PATIENT - SERVICE SELECTION  
+Patient: {state.patient_name} (Age: {state.patient_age}, Gender: {state.patient_gender})
+
+NEXT STEP: Ask which test or health package they want to book.
+TONE: Warm, acknowledge them by name, then ask about the service.
+
+After they choose, proceed directly to date/time selection (skip patient details).
 """
         
         elif state.phase == BookingPhase.DATE_SELECTION:
