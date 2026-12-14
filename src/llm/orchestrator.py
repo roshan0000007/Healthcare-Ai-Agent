@@ -896,6 +896,7 @@ Remember: You are the voice of Apollo Healthcare. Every response should feel lik
             if routing_context and routing_context.get("workflow_type"):
                 # Map workflow type to response type for aggressive processing
                 workflow_map = {
+                    "greeting_response": "greeting",           # 🔥 FIX: Map greeting_response to "greeting" type
                     "booking_workflow": "booking_response",
                     "test_inquiry": "test_info",
                     "health_checkup": "package_info",
@@ -928,6 +929,7 @@ Remember: You are the voice of Apollo Healthcare. Every response should feel lik
             logger.info(f"[ConversationManager] 🎤 Applied natural female conversational style")
             
             # 🔥 EXISTING: Prepend acknowledgment based on workflow type
+            # 🔥 FIX: DO NOT add acknowledgments for GREETINGS (use response as-is)
             from ..llm.acknowledgments import AcknowledgmentGenerator, WORKFLOW_TO_ACKNOWLEDGMENT, AcknowledgmentType
             
             # Get workflow type from routing context if available
@@ -935,12 +937,18 @@ Remember: You are the voice of Apollo Healthcare. Every response should feel lik
             if routing_context and routing_context.get("workflow_type"):
                 workflow_type = routing_context["workflow_type"]
             
-            ack_type = WORKFLOW_TO_ACKNOWLEDGMENT.get(workflow_type, AcknowledgmentType.GENERAL)
-            acknowledgment = AcknowledgmentGenerator.get_acknowledgment(language, ack_type)
-            
-            # Prepend acknowledgment to response
-            response_text = f"{acknowledgment} {response_text}"
-            logger.info(f"[ConversationManager] 🎤 Added acknowledgment: {acknowledgment}")
+            # 🔥 CRITICAL FIX: Skip acknowledgment for greetings
+            if workflow_type == "greeting_response":
+                logger.info(f"[ConversationManager] 🎉 Greeting detected - skipping acknowledgment prefix")
+                # Use response as-is for greetings
+            else:
+                # Add acknowledgment for non-greeting workflows
+                ack_type = WORKFLOW_TO_ACKNOWLEDGMENT.get(workflow_type, AcknowledgmentType.GENERAL)
+                acknowledgment = AcknowledgmentGenerator.get_acknowledgment(language, ack_type)
+                
+                # Prepend acknowledgment to response
+                response_text = f"{acknowledgment} {response_text}"
+                logger.info(f"[ConversationManager] 🎤 Added acknowledgment: {acknowledgment}")
             
             logger.info(f"[ConversationManager] ✅ Generated response: '{response_text[:60]}...'")
             
