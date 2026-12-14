@@ -459,6 +459,9 @@ class VectorDatabase:
             VectorDatabase._populate_intent_examples()
             VectorDatabase._populate_prep_rules()
             
+            # 🔥 NEW: Load Excel knowledge base
+            VectorDatabase.populate_from_excel()
+            
             logger.info("[ChromaDB] ✅ All collections populated with data")
             
         except Exception as e:
@@ -851,3 +854,156 @@ class VectorDatabase:
         except Exception as e:
             logger.error(f"[ChromaDB] Error getting prep rules: {e}")
             return None
+    @staticmethod
+    def populate_from_excel(excel_file_path: str = 'Healthcare_Voice_AI_RAG_Knowledge_Base.xlsx') -> None:
+        """🔥 Populate Vector DB from Excel knowledge base file"""
+        try:
+            from openpyxl import load_workbook
+            import os
+            
+            # Check if file exists
+            if not os.path.exists(excel_file_path):
+                logger.warning(f"[ChromaDB] ⚠️ Excel file not found: {excel_file_path}")
+                return
+            
+            logger.info(f"[ChromaDB] 📊 Loading knowledge base from Excel: {excel_file_path}")
+            wb = load_workbook(excel_file_path)
+            
+            # Get services collection
+            services_collection = chroma_client.get_collection("services")
+            
+            # ==== HEALTH PACKAGES SHEET ====
+            if 'Health_Packages' in wb.sheetnames:
+                logger.info("[ChromaDB] 📦 Processing Health_Packages sheet...")
+                ws = wb['Health_Packages']
+                rows = list(ws.iter_rows(values_only=True))
+                
+                if rows:
+                    headers = rows[0]
+                    for row_idx, row in enumerate(rows[1:], 1):
+                        try:
+                            row_dict = dict(zip(headers, row))
+                            
+                            package_id = str(row_dict.get('package_id', f'pkg_{row_idx}')).strip()
+                            package_name = str(row_dict.get('package_name', '')).strip()
+                            price = row_dict.get('price_inr', 0)
+                            recommended = str(row_dict.get('recommended_for', '')).strip()
+                            age_group = str(row_dict.get('age_group', '')).strip()
+                            tests_en = str(row_dict.get('included_tests_en', '')).strip()
+                            prep_en = str(row_dict.get('prep_instructions_en', '')).strip()
+                            keywords = str(row_dict.get('keywords_aliases', '')).strip()
+                            
+                            if package_name:
+                                # English version
+                                text_en = f"{package_name}. Package ID: {package_id}. Price: ₹{price}. Recommended for: {recommended}. Age group: {age_group}. Includes: {tests_en}. {prep_en}. Keywords: {keywords}"
+                                
+                                services_collection.add(
+                                    ids=[f"{package_id}_excel_en"],
+                                    documents=[text_en],
+                                    metadatas=[{
+                                        'source': 'excel',
+                                        'sheet': 'Health_Packages',
+                                        'package_id': package_id,
+                                        'language': 'en',
+                                        'name': package_name,
+                                        'price': price,
+                                        'type': 'package'
+                                    }]
+                                )
+                                logger.debug(f"[ChromaDB]   Added package: {package_name}")
+                        except Exception as e:
+                            logger.warning(f"[ChromaDB]   Error processing row {row_idx}: {e}")
+                            continue
+                
+                logger.info(f"[ChromaDB] ✅ Health_Packages sheet processed")
+            
+            # ==== INDIVIDUAL BLOOD TESTS SHEET ====
+            if 'Individual_Blood_Tests' in wb.sheetnames:
+                logger.info("[ChromaDB] 🧪 Processing Individual_Blood_Tests sheet...")
+                tests_collection = chroma_client.get_collection("tests")
+                ws = wb['Individual_Blood_Tests']
+                rows = list(ws.iter_rows(values_only=True))
+                
+                if rows:
+                    headers = rows[0]
+                    for row_idx, row in enumerate(rows[1:], 1):
+                        try:
+                            row_dict = dict(zip(headers, row))
+                            
+                            test_id = str(row_dict.get('test_id', f'test_{row_idx}')).strip()
+                            test_name = str(row_dict.get('test_name', '')).strip()
+                            description = str(row_dict.get('description_en', '')).strip()
+                            normal_range = str(row_dict.get('normal_range_en', '')).strip()
+                            fasting_req = str(row_dict.get('fasting_required', 'No')).strip().lower() == 'yes'
+                            collection_time = str(row_dict.get('collection_time_en', '')).strip()
+                            keywords = str(row_dict.get('keywords_aliases', '')).strip()
+                            
+                            if test_name:
+                                # English version
+                                text_en = f"{test_name}. Test ID: {test_id}. Description: {description}. Normal Range: {normal_range}. Fasting Required: {'Yes' if fasting_req else 'No'}. Collection Time: {collection_time}. Keywords: {keywords}"
+                                
+                                tests_collection.add(
+                                    ids=[f"{test_id}_excel_en"],
+                                    documents=[text_en],
+                                    metadatas=[{
+                                        'source': 'excel',
+                                        'sheet': 'Individual_Blood_Tests',
+                                        'test_id': test_id,
+                                        'language': 'en',
+                                        'name': test_name,
+                                        'fasting_required': fasting_req,
+                                        'type': 'test'
+                                    }]
+                                )
+                                logger.debug(f"[ChromaDB]   Added test: {test_name}")
+                        except Exception as e:
+                            logger.warning(f"[ChromaDB]   Error processing row {row_idx}: {e}")
+                            continue
+                
+                logger.info(f"[ChromaDB] ✅ Individual_Blood_Tests sheet processed")
+            
+            # ==== OPERATIONAL FAQs SHEET ====
+            if 'Operational_FAQs_and_Rules' in wb.sheetnames:
+                logger.info("[ChromaDB] ❓ Processing Operational_FAQs_and_Rules sheet...")
+                faq_collection = chroma_client.get_collection("faq")
+                ws = wb['Operational_FAQs_and_Rules']
+                rows = list(ws.iter_rows(values_only=True))
+                
+                if rows:
+                    headers = rows[0]
+                    for row_idx, row in enumerate(rows[1:], 1):
+                        try:
+                            row_dict = dict(zip(headers, row))
+                            
+                            faq_id = f"faq_excel_{row_idx}"
+                            question = str(row_dict.get('question_en', '')).strip()
+                            answer = str(row_dict.get('answer_en', '')).strip()
+                            category = str(row_dict.get('category', '')).strip()
+                            
+                            if question and answer:
+                                # English version
+                                text_en = f"Q: {question} A: {answer} Category: {category}"
+                                
+                                faq_collection.add(
+                                    ids=[f"{faq_id}_en"],
+                                    documents=[text_en],
+                                    metadatas=[{
+                                        'source': 'excel',
+                                        'sheet': 'Operational_FAQs_and_Rules',
+                                        'language': 'en',
+                                        'category': category,
+                                        'type': 'faq'
+                                    }]
+                                )
+                                logger.debug(f"[ChromaDB]   Added FAQ: {question[:50]}...")
+                        except Exception as e:
+                            logger.warning(f"[ChromaDB]   Error processing row {row_idx}: {e}")
+                            continue
+                
+                logger.info(f"[ChromaDB] ✅ Operational_FAQs_and_Rules sheet processed")
+            
+            logger.info("[ChromaDB] ✅ Excel knowledge base successfully loaded into vector DB")
+            
+        except Exception as e:
+            logger.error(f"[ChromaDB] ❌ Error populating from Excel: {e}")
+            raise
