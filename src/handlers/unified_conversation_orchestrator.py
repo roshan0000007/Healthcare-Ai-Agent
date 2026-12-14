@@ -33,7 +33,7 @@ with call_id, turn_id, response_id tracking for complete observability.
 
 import asyncio
 import logging
-from typing import Optional, Dict, Any, List
+from typing import Optional, Dict, Any, List, Tuple
 from datetime import datetime
 
 from ..core.conversation_turn_manager import (
@@ -56,6 +56,10 @@ async def run_unified_orchestrator(call_id: str, language: str = "en") -> None:
     """
     Main unified conversation orchestrator for a single call.
     
+    🔥 KEY LOGIC:
+    - BOOKING QUERIES: Use TURN-WISE flow (field-by-field collection)
+    - NON-BOOKING QUERIES: Use NATURAL CONVERSATION flow (direct LLM response)
+    
     This is the ONLY entry point for transcript processing.
     All other components (ReceptionistFlow, guardrails, etc.) are dependencies.
     
@@ -67,6 +71,7 @@ async def run_unified_orchestrator(call_id: str, language: str = "en") -> None:
     stt_manager = None
     tts_manager = None
     audio_session = None
+    booking_manager = None  # For turn-wise booking only
     
     try:
         # Initialize managers
@@ -81,7 +86,7 @@ async def run_unified_orchestrator(call_id: str, language: str = "en") -> None:
         
         logger.info(f"[UnifiedOrch] 🎙️ Starting unified orchestrator for {call_id}")
         logger.info(f"[UnifiedOrch]    ├─ Language: {language}")
-        logger.info(f"[UnifiedOrch]    └─ Architecture: Single response pipeline with TurnManager")
+        logger.info(f"[UnifiedOrch]    └─ Architecture: Turn-wise booking | Natural conversation for non-booking")
         
         intent_classifier = IntentClassifier()
         guardrails = get_conversation_guardrails(call_id)
@@ -148,7 +153,7 @@ async def run_unified_orchestrator(call_id: str, language: str = "en") -> None:
             logger.info(f"[STT] COMPLETE call_id={call_id} transcript_id={transcript_id}")
             logger.info(f"[STT]    └─ transcript='{stt_result[:60]}...'")
             
-            # ========== STEP 3.5: HEALTHCARE DETECTION & SERVICE MATCHING (NEW) ==========
+            # ========== STEP 3.5: HEALTHCARE DETECTION & SERVICE MATCHING ==========
             logger.info(f"[DETECT] START call_id={call_id} turn_id={turn_id}")
             
             detection_result = await _detect_healthcare_query(stt_result, language)
@@ -172,74 +177,47 @@ async def run_unified_orchestrator(call_id: str, language: str = "en") -> None:
             
             logger.info(f"[INTENT] DETECTED intent={intent.intent_type} confidence={intent.confidence:.2f}")
             
-            # ========== STEP 5: RETRIEVE CONTEXT (PARALLEL READS) ==========
-            # TODO: Implement parallel retrieval for patient info, test details, slots, etc.
-            # This is where we do asyncio.gather() for independent reads
+            # ========== STEP 5: DETERMINE FLOW TYPE (BOOKING vs NATURAL) ==========
+            # 🔥 KEY LOGIC: Check if booking intent
+            is_booking_intent = intent.intent_type in [
+                "booking_intent",
+                "appointment_booking",
+                "test_booking",
+                "package_booking",
+                "service_booking"
+            ]
             
-            # ========== STEP 6: EXECUTE REQUIRED TOOLS ==========
-            await turn_mgr.update_status(ProcessingStatus.EXECUTING_TOOLS)
-            # Tool execution happens here - each tool operation is logged
-            
-            # ========== STEP 7: GENERATE RESPONSE ==========
-            logger.info(f"[LLM] REQUEST call_id={call_id} turn_id={turn_id}")
-            await turn_mgr.update_status(ProcessingStatus.GENERATING_RESPONSE)
-            
-            # Generate response using LLM (single call per turn)
-            ai_response = await _generate_llm_response(stt_result, intent, language)
-            
-            if not ai_response:
-                logger.warning(f"[LLM] EMPTY call_id={call_id}")
-                ai_response = "I'm having trouble understanding that. Could you please repeat?"
-            
-            await turn_mgr.set_response(ai_response)
-            
-            # ========== STEP 8: VALIDATE RESPONSE WITH GUARDRAILS ==========
-            logger.info(f"[GUARDRAILS] VALIDATING call_id={call_id} turn_id={turn_id}")
-            
-            guardrail_decision = guardrails.check_response_allowed(
-                caller_input=stt_result,
-                llm_response=ai_response,
-                stt_confidence=0.85  # TODO: Get from STT result
-            )
-            
-            if guardrail_decision.restriction == ResponseRestriction.BLOCK:
-                logger.warning(f"[GUARDRAILS] BLOCKED: {guardrail_decision.reason}")
-                ai_response = "I apologize, I cannot process that request. Please try again."
-            elif guardrail_decision.restriction == ResponseRestriction.REPEAT:
-                logger.info(f"[GUARDRAILS] REPEAT: {guardrail_decision.reason}")
-                ai_response = "I didn't understand that. Could you please repeat?"
-            elif guardrail_decision.restriction == ResponseRestriction.REROUTE:
-                logger.warning(f"[GUARDRAILS] REROUTE: {guardrail_decision.reason}")
-                ai_response = "I'll transfer you to our customer service team."
-            elif guardrail_decision.restriction == ResponseRestriction.CLARIFY:
-                logger.info(f"[GUARDRAILS] CLARIFY: {guardrail_decision.reason}")
-                ai_response = guardrail_decision.details.get('suggested_followup', ai_response)
-            
-            await turn_mgr.set_response(ai_response)
-            
-            # ========== STEP 9: SYNTHESIZE AND PLAY RESPONSE ==========
-            await turn_mgr.update_status(ProcessingStatus.SYNTHESIZING_TTS)
-            
-            if audio_session:
-                await audio_session.set_state(AudioState.GENERATING_TTS)
-            
-            logger.info(f"[TTS] SYNTHESIS_STARTED call_id={call_id} response_id={response_id}")
-            
-            success = await _play_response_and_wait(
-                call_id=call_id,
-                response_id=response_id,
-                text=ai_response,
-                tts_manager=tts_manager,
-                turn_mgr=turn_mgr,
-                audio_session=audio_session
-            )
-            
-            if not success:
-                logger.warning(f"[TTS] FAILED call_id={call_id}")
-                await turn_mgr.mark_failed("TTS/playback failed")
+            if is_booking_intent:
+                logger.info(f"[FLOW] 🔄 TURN-WISE BOOKING FLOW DETECTED")
+                await _handle_booking_flow(
+                    call_id=call_id,
+                    turn_id=turn_id,
+                    turn_mgr=turn_mgr,
+                    stt_result=stt_result,
+                    intent=intent,
+                    language=language,
+                    audio_session=audio_session,
+                    tts_manager=tts_manager,
+                    guardrails=guardrails,
+                    booking_manager=booking_manager
+                )
+            else:
+                logger.info(f"[FLOW] 💬 NATURAL CONVERSATION FLOW (packages, tests, timing, etc.)")
+                await _handle_natural_conversation_flow(
+                    call_id=call_id,
+                    turn_id=turn_id,
+                    turn_mgr=turn_mgr,
+                    stt_result=stt_result,
+                    intent=intent,
+                    language=language,
+                    audio_session=audio_session,
+                    tts_manager=tts_manager,
+                    guardrails=guardrails,
+                    detection_result=detection_result
+                )
             
             # ========== STEP 10: RE-ENABLE INPUT ==========
-            logger.info(f"[AUDIO] INPUT_ENABLED call_id={call_id} reason=PLAYBACK_COMPLETED")
+            logger.info(f"[AUDIO] INPUT_ENABLED call_id={call_id} reason=TURN_COMPLETED")
             
             if audio_session:
                 await audio_session.set_state(AudioState.LISTENING)
@@ -284,6 +262,258 @@ async def _wait_for_complete_utterance(call_id: str, stt_manager,
     
     await asyncio.sleep(0.1)  # Placeholder
     return b"placeholder_audio"
+
+
+async def _handle_booking_flow(
+    call_id: str,
+    turn_id: str,
+    turn_mgr,
+    stt_result: str,
+    intent: Any,
+    language: str,
+    audio_session,
+    tts_manager,
+    guardrails,
+    booking_manager
+) -> None:
+    """
+    🔥 TURN-WISE BOOKING FLOW: One field per turn, natural conversation
+    
+    Workflow:
+    1. Detect booking intent
+    2. Initialize booking session (patient lookup, determine new/existing)
+    3. Each turn: Extract one field (name, age, service, date, time, etc.)
+    4. Present next question
+    5. After final field: Persist booking & confirmation
+    6. Natural acknowledgments (short, female voice)
+    """
+    try:
+        from ..services.booking_workflow_orchestrator import BookingWorkflowOrchestrator
+        from ..llm.acknowledgments import AcknowledgmentGenerator, AcknowledgmentType
+        
+        logger.info(f"[BOOKING] 🔄 Turn-wise booking flow: turn_id={turn_id}")
+        
+        # Initialize or resume booking session
+        if not booking_manager:
+            # TODO: Get caller phone, tenant_id from session context
+            caller_phone = "+91XXXXXXXXXX"  # Placeholder
+            tenant_id = 1  # Placeholder
+            
+            booking_manager = BookingWorkflowOrchestrator.initialize_booking_session(
+                call_id=call_id,
+                tenant_id=tenant_id,
+                caller_number=caller_phone,
+                language=language
+            )
+            logger.info(f"[BOOKING] ✅ Session initialized")
+        
+        # Process caller's response (extract one field)
+        success, field_extracted, field_data = BookingWorkflowOrchestrator.process_caller_response(
+            booking_manager,
+            stt_result,
+            llm_understanding=None  # Could use LLM extraction if needed
+        )
+        
+        if not success:
+            if field_extracted == "FAREWELL":
+                # Caller wants to exit
+                ai_response = "Thank you for calling. Have a great day!"
+                logger.info(f"[BOOKING] 👋 Booking cancelled by caller")
+            else:
+                # Field extraction failed - ask again
+                next_question = BookingWorkflowOrchestrator.get_next_question(booking_manager)
+                ai_response = next_question or "I didn't quite catch that. Could you please repeat?"
+                logger.warning(f"[BOOKING] ❌ Field extraction failed for: {field_extracted}")
+        else:
+            # Field collected successfully
+            if not field_extracted:
+                # All fields done - generate confirmation
+                booking_ref, booking_details = await _persist_and_confirm_booking(booking_manager)
+                ai_response = f"Your booking is confirmed! Reference: {booking_ref}"
+                logger.info(f"[BOOKING] ✅ Booking completed: {booking_ref}")
+            else:
+                # More fields to collect - get next question
+                next_question = BookingWorkflowOrchestrator.get_next_question(booking_manager)
+                ai_response = next_question or "What's next?"
+                logger.info(f"[BOOKING] ✓ Field collected: {field_extracted}")
+        
+        # Add short female acknowledgment
+        ack_type = AcknowledgmentType.BOOKING
+        ai_response = AcknowledgmentGenerator.prepend_acknowledgment(
+            ai_response, language, ack_type
+        )
+        
+        logger.info(f"[BOOKING] 📢 Response: {ai_response[:60]}...")
+        await turn_mgr.set_response(ai_response)
+        
+        # Validate with guardrails
+        guardrail_decision = guardrails.check_response_allowed(
+            caller_input=stt_result,
+            llm_response=ai_response,
+            stt_confidence=0.85
+        )
+        
+        # Synthesize and play
+        if audio_session:
+            await audio_session.set_state(AudioState.GENERATING_TTS)
+        
+        response_id = f"{turn_id}-response"
+        success = await _play_response_and_wait(
+            call_id=call_id,
+            response_id=response_id,
+            text=ai_response,
+            tts_manager=tts_manager,
+            turn_mgr=turn_mgr,
+            audio_session=audio_session
+        )
+        
+        if not success:
+            logger.warning(f"[BOOKING] ❌ TTS/playback failed")
+            await turn_mgr.mark_failed("TTS/playback failed")
+    
+    except Exception as e:
+        logger.error(f"[BOOKING] Error in booking flow: {e}", exc_info=True)
+
+
+async def _handle_natural_conversation_flow(
+    call_id: str,
+    turn_id: str,
+    turn_mgr,
+    stt_result: str,
+    intent: Any,
+    language: str,
+    audio_session,
+    tts_manager,
+    guardrails,
+    detection_result
+) -> None:
+    """
+    💬 NATURAL CONVERSATION FLOW: Direct LLM response for packages, tests, timing, etc.
+    
+    Workflow:
+    1. Detect non-booking healthcare intent
+    2. Single LLM call for direct answer
+    3. Use healthcare detection context
+    4. Add short female acknowledgment
+    5. Synthesize and play naturally
+    
+    NO turn-wise field collection - just answer the question!
+    """
+    try:
+        from ..llm.acknowledgments import AcknowledgmentGenerator, AcknowledgmentType
+        from ..llm.natural_speech_patterns import NaturalSpeechPatterns
+        
+        logger.info(f"[NATURAL] 💬 Natural conversation flow: turn_id={turn_id}")
+        logger.info(f"[NATURAL]    └─ Intent: {intent.intent_type}")
+        
+        # Generate response using LLM (single call per turn)
+        logger.info(f"[LLM] REQUEST call_id={call_id} turn_id={turn_id}")
+        await turn_mgr.update_status(ProcessingStatus.GENERATING_RESPONSE)
+        
+        ai_response = await _generate_llm_response(stt_result, intent, language)
+        
+        if not ai_response:
+            logger.warning(f"[LLM] EMPTY response")
+            ai_response = "I'm having trouble understanding that. Could you please repeat?"
+        
+        # Determine acknowledgment type based on intent
+        ack_type_map = {
+            "test_inquiry": AcknowledgmentType.TEST_INQUIRY,
+            "package_inquiry": AcknowledgmentType.HEALTH_CHECKUP,
+            "pricing_inquiry": AcknowledgmentType.PRICING,
+            "preparation_inquiry": AcknowledgmentType.PREPARATION,
+            "availability_inquiry": AcknowledgmentType.AVAILABILITY,
+            "home_collection_inquiry": AcknowledgmentType.HOME_COLLECTION,
+        }
+        
+        ack_type = ack_type_map.get(intent.intent_type, AcknowledgmentType.GENERAL)
+        
+        # Add SHORT female acknowledgment
+        ai_response = AcknowledgmentGenerator.prepend_acknowledgment(
+            ai_response, language, ack_type
+        )
+        
+        # Enhance with natural female speech patterns
+        ai_response = NaturalSpeechPatterns.make_female_conversational(
+            ai_response, language, skip_for_greeting=False
+        )
+        
+        logger.info(f"[NATURAL] 📢 Response (natural): {ai_response[:80]}...")
+        await turn_mgr.set_response(ai_response)
+        
+        # Validate with guardrails
+        logger.info(f"[GUARDRAILS] VALIDATING call_id={call_id} turn_id={turn_id}")
+        
+        guardrail_decision = guardrails.check_response_allowed(
+            caller_input=stt_result,
+            llm_response=ai_response,
+            stt_confidence=0.85
+        )
+        
+        if guardrail_decision.restriction != ResponseRestriction.ALLOW:
+            # Apply guardrail decision
+            if guardrail_decision.restriction == ResponseRestriction.BLOCK:
+                logger.warning(f"[GUARDRAILS] BLOCKED: {guardrail_decision.reason}")
+                ai_response = "I apologize, I cannot process that request. Please try again."
+            elif guardrail_decision.restriction == ResponseRestriction.REPEAT:
+                logger.info(f"[GUARDRAILS] REPEAT: {guardrail_decision.reason}")
+                ai_response = "I didn't understand that. Could you please repeat?"
+            elif guardrail_decision.restriction == ResponseRestriction.REROUTE:
+                logger.warning(f"[GUARDRAILS] REROUTE: {guardrail_decision.reason}")
+                ai_response = "I'll transfer you to our customer service team."
+            elif guardrail_decision.restriction == ResponseRestriction.CLARIFY:
+                logger.info(f"[GUARDRAILS] CLARIFY: {guardrail_decision.reason}")
+                ai_response = guardrail_decision.details.get('suggested_followup', ai_response)
+            
+            await turn_mgr.set_response(ai_response)
+        
+        # Synthesize and play
+        await turn_mgr.update_status(ProcessingStatus.SYNTHESIZING_TTS)
+        
+        if audio_session:
+            await audio_session.set_state(AudioState.GENERATING_TTS)
+        
+        logger.info(f"[TTS] SYNTHESIS_STARTED call_id={call_id}")
+        
+        response_id = f"{turn_id}-response"
+        success = await _play_response_and_wait(
+            call_id=call_id,
+            response_id=response_id,
+            text=ai_response,
+            tts_manager=tts_manager,
+            turn_mgr=turn_mgr,
+            audio_session=audio_session
+        )
+        
+        if not success:
+            logger.warning(f"[TTS] FAILED call_id={call_id}")
+            await turn_mgr.mark_failed("TTS/playback failed")
+        else:
+            logger.info(f"[TTS] PLAYBACK_COMPLETED call_id={call_id}")
+    
+    except Exception as e:
+        logger.error(f"[NATURAL] Error in natural conversation flow: {e}", exc_info=True)
+
+
+async def _persist_and_confirm_booking(booking_manager) -> Tuple[str, Dict[str, Any]]:
+    """
+    Persist booking to database and return confirmation details.
+    
+    Returns:
+        Tuple of (booking_ref, booking_details)
+    """
+    from ..services.booking_workflow_orchestrator import BookingWorkflowOrchestrator
+    
+    success, booking_ref, booking_details = BookingWorkflowOrchestrator.confirm_and_persist_booking(booking_manager)
+    
+    if success:
+        confirmation_msg = BookingWorkflowOrchestrator.generate_confirmation_message(
+            booking_manager, booking_details
+        )
+        return booking_ref, booking_details
+    else:
+        raise Exception(f"Booking persistence failed: {booking_details}")
+
 
 
 async def _transcribe_utterance(stt_manager, call_id: str, audio_data: bytes) -> str:
