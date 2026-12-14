@@ -365,11 +365,14 @@ class ReceptionistFlow:
                 # 🔥 BUILD ENHANCED PROMPT WITH REAL DATA
                 enhanced_prompt = None
                 if context_data["enhanced_context"]:
+                    # 🔥 NEW: Map "packet" terminology to "package" in customer query
+                    normalized_query = response_text.replace("packet", "package").replace("Packet", "Package")
+                    
                     enhanced_prompt = f"""[DATABASE CONTEXT - Real Data from Apollo Healthcare]
 {context_data['enhanced_context']}
 
 ---
-Customer Query ({self.language}): {response_text}
+Customer Query ({self.language}): {normalized_query}
 Query Type: {query_type}
 
 Instructions:
@@ -379,8 +382,11 @@ Instructions:
 - Keep responses SHORT and CONCISE (2-3 sentences max)
 - For female receptionist, use friendly professional tone
 - Include pricing in local currency if mentioned in data
+- When customer says "packet", they mean "package" - use proper terminology in response
 """
                     logger.info(f"[ReceptionistFlow] 📊 Enhanced prompt built with {len(context_data['relevant_data'])} data items")
+                    logger.info(f"[ReceptionistFlow]    Original query: {response_text}")
+                    logger.info(f"[ReceptionistFlow]    Normalized query: {normalized_query}")
                 
                 # Generate natural LLM response with enhanced context
                 # 🔥 FIX: Pass skip_acknowledgment flag to skip prefix for natural queries
@@ -707,8 +713,8 @@ Instructions:
                 if query_type == "package":
                     logger.info(f"[ReceptionistFlow] 📦 Building context for PACKAGE query")
                     
-                    # 1. Vector DB search for similar packages
-                    vector_results = VectorDatabase.search_packages(customer_input, language, n_results=3)
+                    # 1. Vector DB search for similar services/packages
+                    vector_results = VectorDatabase.search_services(customer_input, language, n_results=3)
                     logger.info(f"[ReceptionistFlow]    ├─ Vector DB found {len(vector_results)} similar packages")
                     
                     # 2. Fetch full package details from MySQL
@@ -806,8 +812,8 @@ Instructions:
                     # Combine test + package + slot information
                     # Get tests
                     test_results = VectorDatabase.search_tests(customer_input, language, n_results=3)
-                    # Get packages
-                    package_results = VectorDatabase.search_packages(customer_input, language, n_results=3)
+                    # Get packages/services
+                    package_results = VectorDatabase.search_services(customer_input, language, n_results=3)
                     
                     # Get available slots for next 7 days
                     today = datetime.now().date()
