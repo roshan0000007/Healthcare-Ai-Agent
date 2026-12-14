@@ -783,6 +783,8 @@ class ReceptionistFlow:
         
         🔥 CRITICAL FIX: Don't gate audio DURING synthesis
         🔥 CRITICAL FIX: Strip SSML tags before TTS (Sarvam API does not support SSML markup)
+        
+        🔥 DIAGNOSTIC FIX: Add comprehensive logging to debug voice flow issues
         """
         import re
         from ..services.response_pipeline_logger import get_response_pipeline_logger, ResponsePipelineStage
@@ -811,6 +813,7 @@ class ReceptionistFlow:
             # Keep audio ungated so caller can speak during synthesis
             logger.info(f"[ReceptionistFlow] 🎤 Calling TTS service to synthesize audio...")
             logger.info(f"[ReceptionistFlow]    ℹ️ Audio input OPEN - caller can respond during synthesis")
+            logger.info(f"[ReceptionistFlow] [VOICE-DEBUG] TTS Request: purpose={purpose}, text_len={len(text)}, language={self.language}")
             
             result = await self.tts_service.convert_response_to_speech(
                 call_id=self.call_id,
@@ -821,6 +824,17 @@ class ReceptionistFlow:
             )
             
             logger.info(f"[ReceptionistFlow] 📊 TTS result: {result.get('success', False)}")
+            # 🔥 DIAGNOSTIC: Log TTS result details
+            logger.info(f"[ReceptionistFlow] [VOICE-DEBUG] TTS Response:")
+            logger.info(f"[ReceptionistFlow] [VOICE-DEBUG]  - success: {result.get('success', False)}")
+            logger.info(f"[ReceptionistFlow] [VOICE-DEBUG]  - audio_size_bytes: {len(result.get('audio_data', b''))}")
+            if result.get('audio_data'):
+                audio_data_check = result.get('audio_data')
+                logger.info(f"[ReceptionistFlow] [VOICE-DEBUG]  - starts_with_RIFF: {audio_data_check.startswith(b'RIFF')}")
+                logger.info(f"[ReceptionistFlow] [VOICE-DEBUG]  - first_20_bytes_hex: {audio_data_check[:20].hex()}")
+            logger.info(f"[ReceptionistFlow] [VOICE-DEBUG]  - duration_ms: {result.get('duration_ms', 0)}")
+            logger.info(f"[ReceptionistFlow] [VOICE-DEBUG]  - error: {result.get('error', 'none')}")
+            
             if not result.get('success'):
                 pipeline_logger.end_stage(ResponsePipelineStage.TTS_REQUEST, 
                                          error=result.get('error', 'unknown error'))
@@ -830,6 +844,13 @@ class ReceptionistFlow:
             audio_data = result.get('audio_data')
             audio_duration_ms = result.get('duration_ms', len(text) * 15)
             audio_size_bytes = result.get('audio_size_bytes', 0)
+            
+            # 🔥 CRITICAL CHECK: Verify audio_data exists and is not empty
+            if not audio_data or len(audio_data) == 0:
+                logger.error(f"[ReceptionistFlow] ❌ CRITICAL: TTS returned success but audio_data is empty!")
+                logger.error(f"[ReceptionistFlow]    audio_data type: {type(audio_data)}")
+                logger.error(f"[ReceptionistFlow]    audio_data length: {len(audio_data) if audio_data else 'None'}")
+                return
             
             pipeline_logger.end_stage(ResponsePipelineStage.TTS_REQUEST, {
                 "audio_size": audio_size_bytes,
@@ -851,12 +872,24 @@ class ReceptionistFlow:
                     from ..services.media_service import get_media_service
                     
                     logger.info(f"[ReceptionistFlow] 📡 Preparing RTP transmission...")
+                    logger.info(f"[ReceptionistFlow] [VOICE-DEBUG] Media Session Check:")
+                    
                     pipeline_logger.start_stage(ResponsePipelineStage.RTP_PREPARATION)
                     
                     media_service = get_media_service()
                     if media_service:
                         logger.info(f"[ReceptionistFlow] ✅ Media service obtained")
                         media_session = await media_service.get_session(self.call_id)
+                        
+                        # 🔥 DIAGNOSTIC: Log media session state
+                        if media_session:
+                            logger.info(f"[ReceptionistFlow] [VOICE-DEBUG]  - media_session_found: True")
+                            logger.info(f"[ReceptionistFlow] [VOICE-DEBUG]  - remote_ip: {media_session.remote_ip}")
+                            logger.info(f"[ReceptionistFlow] [VOICE-DEBUG]  - remote_port: {media_session.remote_port}")
+                            logger.info(f"[ReceptionistFlow] [VOICE-DEBUG]  - is_active: {media_session.is_active}")
+                            logger.info(f"[ReceptionistFlow] [VOICE-DEBUG]  - _udp_socket_initialized: {bool(media_session._udp_socket)}")
+                        else:
+                            logger.error(f"[ReceptionistFlow] [VOICE-DEBUG] ❌ media_session_found: False")
                         
                         if media_session:
                             pipeline_logger.end_stage(ResponsePipelineStage.RTP_PREPARATION)
@@ -874,10 +907,20 @@ class ReceptionistFlow:
                             })
                             
                             logger.info(f"[ReceptionistFlow] 📡 Sending {len(audio_data)} bytes via RTP...")
+                            logger.info(f"[ReceptionistFlow] [VOICE-DEBUG] RTP Transmission Start:")
+                            logger.info(f"[ReceptionistFlow] [VOICE-DEBUG]  - audio_bytes: {len(audio_data)}")
+                            logger.info(f"[ReceptionistFlow] [VOICE-DEBUG]  - destination: {media_session.remote_ip}:{media_session.remote_port}")
+                            logger.info(f"[ReceptionistFlow] [VOICE-DEBUG]  - response_id: {response_id}")
+                            
                             transmission_start = datetime.utcnow()
                             transmitted = await media_session.send_audio_response(audio_data)
                             transmission_end = datetime.utcnow()
                             transmission_duration_ms = (transmission_end - transmission_start).total_seconds() * 1000
+                            
+                            # 🔥 DIAGNOSTIC: Log transmission result
+                            logger.info(f"[ReceptionistFlow] [VOICE-DEBUG] RTP Transmission Result:")
+                            logger.info(f"[ReceptionistFlow] [VOICE-DEBUG]  - transmitted: {transmitted}")
+                            logger.info(f"[ReceptionistFlow] [VOICE-DEBUG]  - duration_ms: {transmission_duration_ms:.0f}")
                             
                             if transmitted:
                                 # 🔥 PHASE 8: Mark response as SENT

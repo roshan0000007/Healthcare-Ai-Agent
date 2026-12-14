@@ -1,5 +1,7 @@
 # Apollo Healthcare AI Agent
 
+> ⚠️ **Voice Playback Issue?** If callers can't hear responses, see [VOICE_PLAYBACK_FIX_SUMMARY.md](VOICE_PLAYBACK_FIX_SUMMARY.md) for diagnosis
+
 A production-ready AI-powered voice agent for healthcare applications, built with:
 - **Asterisk ARI** - VoIP call control
 - **Groq LLM** - Fast AI responses

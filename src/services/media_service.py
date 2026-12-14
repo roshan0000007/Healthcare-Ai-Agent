@@ -470,6 +470,13 @@ class MediaSession:
             logger.info(f"[RTP-TX]    Audio Size: {len(audio_data)} bytes")
             logger.info(f"[RTP-TX]    Socket Status: {'OK' if self._udp_socket else 'NOT INITIALIZED'}")
             
+            # 🔥 DIAGNOSTIC: Voice flow debugging
+            logger.info(f"[RTP-TX] [VOICE-DEBUG] send_audio_response called:")
+            logger.info(f"[RTP-TX] [VOICE-DEBUG]  - audio_data_len: {len(audio_data)}")
+            logger.info(f"[RTP-TX] [VOICE-DEBUG]  - audio_starts_with_RIFF: {audio_data.startswith(b'RIFF')}")
+            logger.info(f"[RTP-TX] [VOICE-DEBUG]  - remote_endpoint_configured: {bool(self.remote_ip and self.remote_port)}")
+            logger.info(f"[RTP-TX] [VOICE-DEBUG]  - udp_socket_initialized: {bool(self._udp_socket)}")
+            
             # 🔥 CRITICAL FIX: Wait for Asterisk ExternalMedia endpoint to be ready
             # This fixes the missing DTMF menu issue (sending before endpoint initialized)
             if not self.remote_ip or not self.remote_port:
@@ -627,6 +634,12 @@ class MediaSession:
             logger.info(f"[RTP-TX]    Remote: {self.remote_ip}:{self.remote_port}")
             logger.info(f"[RTP-TX]    RTP State: seq={seq}, ts={ts}, SSRC={ssrc}")
             
+            # 🔥 DIAGNOSTIC: Voice flow debugging
+            logger.info(f"[RTP-TX] [VOICE-DEBUG] _transmit_rtp_frames started:")
+            logger.info(f"[RTP-TX] [VOICE-DEBUG]  - num_frames: {len(rtp_frames)}")
+            logger.info(f"[RTP-TX] [VOICE-DEBUG]  - first_frame_size: {len(rtp_frames[0]) if rtp_frames else 0}")
+            logger.info(f"[RTP-TX] [VOICE-DEBUG]  - destination: {self.remote_ip}:{self.remote_port}")
+            
             frame_start_time = time.monotonic()
             bytes_transmitted = 0
             
@@ -670,11 +683,17 @@ class MediaSession:
                         if bytes_sent == len(packet):
                             sent += 1
                             bytes_transmitted += bytes_sent
+                            # 🔥 DIAGNOSTIC: Log first few frames for verification
+                            if idx < 3:
+                                logger.info(f"[RTP-TX] [VOICE-DEBUG] Frame {idx} sent successfully: {bytes_sent} bytes")
                         else:
                             logger.warning(f"[RTP-TX] ⚠️  Frame {idx}: sent {bytes_sent}/{len(packet)} bytes")
                             sent += 1  # Count as sent even if partial
                     except OSError as e:
                         logger.error(f"[RTP-TX] ❌ UDP send failed on frame {idx}: {e}")
+                        logger.error(f"[RTP-TX] [VOICE-DEBUG] Socket send error details:")
+                        logger.error(f"[RTP-TX] [VOICE-DEBUG]  - errno: {e.errno}")
+                        logger.error(f"[RTP-TX] [VOICE-DEBUG]  - strerror: {e.strerror}")
                         # Continue with next frame, don't break
                         continue
                     
@@ -689,6 +708,12 @@ class MediaSession:
             logger.info(f"[RTP-TX] ✅ Transmission complete: {sent}/{len(rtp_frames)} frames sent")
             logger.info(f"[RTP-TX]    Bytes transmitted: {bytes_transmitted}")
             logger.info(f"[RTP-TX]    New RTP state: seq={self.rtp_sequence}, ts={self.rtp_timestamp}")
+            
+            # 🔥 DIAGNOSTIC: Voice flow debugging
+            logger.info(f"[RTP-TX] [VOICE-DEBUG] _transmit_rtp_frames completed:")
+            logger.info(f"[RTP-TX] [VOICE-DEBUG]  - frames_sent: {sent}/{len(rtp_frames)}")
+            logger.info(f"[RTP-TX] [VOICE-DEBUG]  - bytes_transmitted: {bytes_transmitted}")
+            logger.info(f"[RTP-TX] [VOICE-DEBUG]  - transmission_success: {sent > 0}")
             
             return sent
             
