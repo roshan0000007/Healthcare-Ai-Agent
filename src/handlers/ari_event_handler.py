@@ -511,7 +511,7 @@ async def handle_channel_dtmf_received(event: Dict[str, Any]) -> bool:
         log.info(f"[DTMF]    ├─ Language: {selected_language}")
         log.info(f"[DTMF]    ├─ DTMF Digit: {digit}")
         log.info(f"[DTMF]    ├─ Language Status: 🔒 LOCKED (cannot be changed)")
-        log.info(f"[DTMF]    ├─ Greeting: Sent in {selected_language}")
+        log.info(f"[DTMF]    ├─ Greeting: Ready to send via conversation orchestrator")
         log.info(f"[DTMF]    ├─ Audio input gate: OPEN (frames now flowing to LLM)")
         log.info(f"[DTMF]    ├─ All responses will be in {selected_language}")
         log.info(f"[DTMF]    └─ Conversation can now begin with LLM in {selected_language}")

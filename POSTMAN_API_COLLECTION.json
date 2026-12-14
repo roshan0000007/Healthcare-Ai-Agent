@@ -1,0 +1,274 @@
+{
+  "info": {
+    "name": "Apollo Healthcare Voice Agent APIs",
+    "description": "Complete API collection for testing Apollo Healthcare Blood Test Voice Agent",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "Health Check",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "http://localhost:5000/health",
+          "protocol": "http",
+          "host": ["localhost"],
+          "port": "5000",
+          "path": ["health"]
+        },
+        "description": "Check if the server is running"
+      },
+      "response": []
+    },
+    {
+      "name": "Call Management",
+      "item": [
+        {
+          "name": "1. Initiate Call",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"did\": \"+919876543210\"\n}"
+            },
+            "url": {
+              "raw": "http://localhost:5000/api/call/initiate",
+              "protocol": "http",
+              "host": ["localhost"],
+              "port": "5000",
+              "path": ["api", "call", "initiate"]
+            },
+            "description": "Initiate a new call. Returns call_id which will be used for subsequent calls."
+          },
+          "response": []
+        },
+        {
+          "name": "2. Process Turn (Send User Message)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"text\": \"I want to book a blood test\",\n  \"language\": \"en\"\n}"
+            },
+            "url": {
+              "raw": "http://localhost:5000/api/call/{{call_id}}/process",
+              "protocol": "http",
+              "host": ["localhost"],
+              "port": "5000",
+              "path": ["api", "call", "{{call_id}}", "process"]
+            },
+            "description": "Send user message during call. Replace {{call_id}} with the ID from initiate_call response. Supports languages: en, hi, bn"
+          },
+          "response": []
+        },
+        {
+          "name": "3. End Call",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{}"
+            },
+            "url": {
+              "raw": "http://localhost:5000/api/call/{{call_id}}/end",
+              "protocol": "http",
+              "host": ["localhost"],
+              "port": "5000",
+              "path": ["api", "call", "{{call_id}}", "end"]
+            },
+            "description": "End the call. Replace {{call_id}} with the ID from initiate_call response."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Tenant Management",
+      "item": [
+        {
+          "name": "List All Tenants",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "http://localhost:5000/api/tenants",
+              "protocol": "http",
+              "host": ["localhost"],
+              "port": "5000",
+              "path": ["api", "tenants"]
+            },
+            "description": "Get list of all tenants in the system"
+          },
+          "response": []
+        },
+        {
+          "name": "Get Tenant Configuration",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "http://localhost:5000/api/tenant/1",
+              "protocol": "http",
+              "host": ["localhost"],
+              "port": "5000",
+              "path": ["api", "tenant", "1"]
+            },
+            "description": "Get configuration for a specific tenant. Replace 1 with tenant_id"
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Tests Management",
+      "item": [
+        {
+          "name": "List Tests for Tenant",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "http://localhost:5000/api/tests/1",
+              "protocol": "http",
+              "host": ["localhost"],
+              "port": "5000",
+              "path": ["api", "tests", "1"]
+            },
+            "description": "Get all blood tests available for a tenant. Replace 1 with tenant_id"
+          },
+          "response": []
+        },
+        {
+          "name": "Get Test Details",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "http://localhost:5000/api/test/1",
+              "protocol": "http",
+              "host": ["localhost"],
+              "port": "5000",
+              "path": ["api", "test", "1"]
+            },
+            "description": "Get detailed information about a specific test. Replace 1 with test_id"
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Packages Management",
+      "item": [
+        {
+          "name": "List Packages for Tenant",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "http://localhost:5000/api/packages/1",
+              "protocol": "http",
+              "host": ["localhost"],
+              "port": "5000",
+              "path": ["api", "packages", "1"]
+            },
+            "description": "Get all test packages available for a tenant. Replace 1 with tenant_id"
+          },
+          "response": []
+        },
+        {
+          "name": "Get Package Details",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "http://localhost:5000/api/package/1",
+              "protocol": "http",
+              "host": ["localhost"],
+              "port": "5000",
+              "path": ["api", "package", "1"]
+            },
+            "description": "Get detailed information about a specific package. Replace 1 with package_id"
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Booking Management",
+      "item": [
+        {
+          "name": "Create Booking",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"tenant_id\": 1,\n  \"call_id\": \"{{call_id}}\",\n  \"test_ids\": [1, 2, 3],\n  \"package_id\": null,\n  \"patient_id\": \"PAT123\",\n  \"mode\": \"center\",\n  \"address\": \"123 Main St\",\n  \"pin\": \"110001\",\n  \"slot_id\": 1\n}"
+            },
+            "url": {
+              "raw": "http://localhost:5000/api/booking",
+              "protocol": "http",
+              "host": ["localhost"],
+              "port": "5000",
+              "path": ["api", "booking"]
+            },
+            "description": "Create a new booking with selected tests or package"
+          },
+          "response": []
+        },
+        {
+          "name": "Get Booking Details",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "http://localhost:5000/api/booking/BOOKING123",
+              "protocol": "http",
+              "host": ["localhost"],
+              "port": "5000",
+              "path": ["api", "booking", "BOOKING123"]
+            },
+            "description": "Get details of a specific booking. Replace BOOKING123 with actual booking_id"
+          },
+          "response": []
+        }
+      ]
+    }
+  ],
+  "variable": [
+    {
+      "key": "call_id",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "booking_id",
+      "value": "",
+      "type": "string"
+    }
+  ]
+}

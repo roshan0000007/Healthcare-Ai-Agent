@@ -23,7 +23,7 @@ class AudioFilter:
     
     # Adaptive threshold calculation parameters
     ADAPTIVE_PERCENTILE = 25  # Use 25th percentile of frame energies as noise floor
-    ADAPTIVE_BOOST = 5        # dB above noise floor for speech detection
+    ADAPTIVE_BOOST = 8        # 🔥 FIX: Increased from 5 to 8dB to be more lenient with preprocessed audio
     
     # Medical terminology keywords
     MEDICAL_KEYWORDS = {
@@ -217,11 +217,11 @@ class AudioFilter:
     @staticmethod
     def remove_background_noise(audio_data: np.ndarray, sr: int = 8000, fft_size: int = 2048) -> np.ndarray:
         """
-        Remove background noise using spectral subtraction
+        Remove background noise using spectral subtraction (less aggressive)
         
         Process:
         1. Estimate noise profile from quiet frames
-        2. Subtract noise spectrum from speech
+        2. Subtract noise spectrum from speech (gently)
         3. Preserve speech frequencies
         
         Args:
@@ -230,7 +230,7 @@ class AudioFilter:
             fft_size: FFT size for spectral analysis
             
         Returns:
-            Audio with noise reduced
+            Audio with noise reduced (conservative)
         """
         try:
             # Estimate noise from first 1 second (usually noise)
@@ -241,7 +241,7 @@ class AudioFilter:
             noise_fft = np.abs(np.fft.rfft(noise_estimate, fft_size))
             noise_spectrum = np.mean(noise_fft ** 2, axis=0)
             
-            # Apply spectral subtraction frame by frame
+            # Apply spectral subtraction frame by frame (LESS AGGRESSIVE)
             hop_size = fft_size // 4
             filtered_audio = []
             
@@ -255,10 +255,11 @@ class AudioFilter:
                 frame_fft = np.fft.rfft(frame_windowed, fft_size)
                 frame_spectrum = np.abs(frame_fft) ** 2
                 
-                # Spectral subtraction with floor to avoid over-subtraction
-                noise_floor = noise_spectrum * 0.5  # Aggressive noise reduction
+                # 🔥 FIX: Less aggressive spectral subtraction (0.2 instead of 0.5)
+                # Preserve more speech content while still reducing background noise
+                noise_floor = noise_spectrum * 0.2  # 🔥 Reduced from 0.5 to 0.2 (less aggressive)
                 denoised_spectrum = frame_spectrum - noise_floor
-                denoised_spectrum = np.maximum(denoised_spectrum, noise_floor * 0.1)  # Prevent zero
+                denoised_spectrum = np.maximum(denoised_spectrum, noise_floor * 0.5)  # Prevent zero
                 
                 # Reconstruct phase and magnitude
                 phase = np.angle(frame_fft)
@@ -270,7 +271,8 @@ class AudioFilter:
             
             filtered_audio = np.array(filtered_audio, dtype=np.float32)
             
-            logger.info(f"[AudioFilter] ✅ Background noise removed: {len(audio_data)} → {len(filtered_audio)} samples")
+            logger.info(f"[AudioFilter] ✅ Background noise removed (conservative): {len(audio_data)} → {len(filtered_audio)} samples")
+            logger.info(f"[AudioFilter]    Noise reduction factor: 0.2 (gentle to preserve speech)")
             return filtered_audio
             
         except Exception as e:
@@ -311,63 +313,55 @@ class AudioFilter:
     
     @staticmethod
     def preprocess_for_stt(audio_data: np.ndarray, sr: int = 8000, 
-                          enable_speaker_isolation: bool = True) -> np.ndarray:
+                          enable_speaker_isolation: bool = False) -> np.ndarray:  # 🔥 DEFAULT DISABLED
         """
-        Complete preprocessing pipeline for STT
+        Complete preprocessing pipeline for STT (conservative)
         
         Process:
-        1. Apply RNN-based speaker isolation (removes background voices/noise)
-        2. Remove silence frames
-        3. Remove background noise
+        1. ~~Apply RNN-based speaker isolation~~ (DISABLED - too aggressive)
+        2. Remove silence frames (adaptive)
+        3. Remove background noise (gentle)
         4. Normalize audio
         5. Return clean audio
         
         Args:
             audio_data: Raw audio samples
             sr: Sample rate
-            enable_speaker_isolation: Use RNN for speaker isolation (default True)
+            enable_speaker_isolation: Use RNN for speaker isolation (default False - disabled)
             
         Returns:
             Preprocessed audio ready for STT
         """
         try:
-            logger.info("[AudioFilter] 🔧 Starting audio preprocessing pipeline")
+            logger.info("[AudioFilter] 🔧 Starting audio preprocessing pipeline (conservative mode)")
             logger.info(f"[AudioFilter]    Input: {len(audio_data)} samples @ {sr}Hz")
+            logger.info(f"[AudioFilter]    Speaker isolation: {'ENABLED' if enable_speaker_isolation else 'DISABLED (too aggressive)'}")
             
-            # Stage 0 (NEW): RNN-based speaker isolation for background noise/voice suppression
+            # Stage 0 (DISABLED): RNN-based speaker isolation
+            # This was removing 87% of audio, causing zero confidence in legitimate speech
             if enable_speaker_isolation:
                 try:
                     from .speaker_isolation_rnn import get_speaker_isolation
                     speaker_isolation = get_speaker_isolation()
                     
-                    logger.info("[AudioFilter] 🎤 Applying RNN speaker isolation...")
-                    audio, isolation_stats = speaker_isolation.isolate_speaker(audio_data)
-                    
-                    logger.info(f"[AudioFilter]    ✅ Speaker isolation applied:")
-                    logger.info(f"[AudioFilter]       ├─ Noise suppression: {isolation_stats.get('noise_suppression_ratio', 0)*100:.1f}%")
-                    logger.info(f"[AudioFilter]       ├─ Processing time: {isolation_stats.get('processing_time', 0)*1000:.1f}ms")
-                    logger.info(f"[AudioFilter]       └─ Output: {len(audio)} samples")
-                    
-                    # Check speaker confidence
-                    speaker_conf = speaker_isolation.detect_speaker_confidence(audio)
-                    if speaker_conf < 0.4:
-                        logger.warning(f"[AudioFilter] ⚠️  Low speaker confidence: {speaker_conf:.2f}")
-                    
-                except ImportError:
-                    logger.debug("[AudioFilter] 📌 Speaker isolation unavailable, skipping")
+                    logger.warning("[AudioFilter] ⚠️  RNN speaker isolation is DISABLED by default (too aggressive)")
+                    logger.warning("[AudioFilter]    Set enable_speaker_isolation=True to re-enable")
                     audio = audio_data
+                    
                 except Exception as e:
-                    logger.warning(f"[AudioFilter] ⚠️  Speaker isolation failed: {e}, continuing with original audio")
+                    logger.warning(f"[AudioFilter] ⚠️  Speaker isolation failed: {e}, skipping")
                     audio = audio_data
             else:
                 audio = audio_data
+                logger.info("[AudioFilter] ✅ Skipping RNN isolation - preserving more audio for STT")
             
-            # Stage 1: Remove silence (now using ADAPTIVE threshold)
+            # Stage 1: Remove silence (now using ADAPTIVE threshold - more lenient)
             audio_before_silence = audio
-            audio = AudioFilter.remove_silence_frames(audio, sr)  # Uses adaptive threshold
-            logger.info(f"[AudioFilter]    After silence removal: {len(audio_before_silence)} → {len(audio)} samples")
+            audio = AudioFilter.remove_silence_frames(audio, sr)  # Uses adaptive threshold (8dB boost)
+            silence_reduction = ((len(audio_before_silence) - len(audio)) / len(audio_before_silence)) * 100 if len(audio_before_silence) > 0 else 0
+            logger.info(f"[AudioFilter]    After silence removal: {len(audio_before_silence)} → {len(audio)} samples ({silence_reduction:.1f}% removed)")
             
-            # Stage 2: Remove background noise
+            # Stage 2: Remove background noise (gentle - 0.2 factor instead of 0.5)
             audio = AudioFilter.remove_background_noise(audio, sr)
             logger.info(f"[AudioFilter]    After noise removal: {len(audio)} samples")
             

@@ -39,6 +39,25 @@ with app.app_context():
 
 
 # ============================================================================
+# Root Endpoint
+# ============================================================================
+
+@app.route('/', methods=['GET'])
+def root():
+    """Root endpoint - API health and status"""
+    return jsonify({
+        'service': 'Apollo Healthcare Voice Agent',
+        'status': 'running',
+        'version': '1.0.0',
+        'timestamp': datetime.utcnow().isoformat(),
+        'endpoints': {
+            'health': '/health',
+            'api_docs': 'See API_TEST_GUIDE.md'
+        }
+    }), 200
+
+
+# ============================================================================
 # Call Management Endpoints
 # ============================================================================
 
