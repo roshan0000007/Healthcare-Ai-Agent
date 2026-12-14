@@ -159,10 +159,18 @@ class TTSManager:
         Returns:
             TTSAudio or None
         """
+        # 🔥 FIX: Ensure session exists (create if not found)
         session = self.get_session(call_id)
         if not session:
-            logger.warning(f"[TTSManager] No session found for {call_id}")
-            return None
+            logger.warning(f"[TTSManager] No session found for {call_id}, creating new session")
+            # Auto-create session if missing (can happen with async operations)
+            language = language or "en"
+            voice = voice or "priya"
+            session = self.create_session(call_id, language=language, voice=voice)
+            
+            if not session:
+                logger.error(f"[TTSManager] ❌ Failed to create session for {call_id}")
+                return None
         
         # Use session language/voice if not provided
         if language is None:

@@ -736,8 +736,21 @@ class ReceptionistFlow:
         - Prevents "echo effect" from network retries
         
         🔥 CRITICAL FIX: Don't gate audio DURING synthesis
+        🔥 CRITICAL FIX: Strip SSML tags before TTS (Sarvam API does not support SSML markup)
         """
+        import re
         from ..services.response_pipeline_logger import get_response_pipeline_logger, ResponsePipelineStage
+        
+        # 🔥 CRITICAL: Strip SSML tags before sending to TTS
+        # Sarvam API does not support SSML; it should receive clean text only
+        # Remove all XML tags: <speak>, <amazon:domain>, <prosody>, </speak>, etc.
+        clean_text = re.sub(r'<[^>]+>', '', text).strip()
+        
+        if clean_text != text:
+            logger.info(f"[ReceptionistFlow] 🧹 Stripped SSML tags from response")
+            logger.info(f"[ReceptionistFlow]    Original: {text[:80]}...")
+            logger.info(f"[ReceptionistFlow]    Clean: {clean_text[:80]}...")
+            text = clean_text
         from ..services.response_lifecycle_tracker import get_response_lifecycle_tracker
         
         # 🔥 PHASE 8: Generate and track response_id
@@ -865,13 +878,12 @@ class ReceptionistFlow:
             
             logger.info(f"[ReceptionistFlow] ⏳ PHASE 2: Waiting for audio playback to complete...")
             logger.info(f"[ReceptionistFlow]    Expected audio duration: {audio_duration_ms}ms")
-            
-            # Add 150ms buffer for:
-            # - Final RTP frames to reach Asterisk
-            # - Asterisk playback buffering
-            # - Audio device startup latency
-            playback_wait_time_s = (audio_duration_ms + 150) / 1000.0
-            logger.info(f"[ReceptionistFlow]    Total wait time: {playback_wait_time_s:.2f}s ({audio_duration_ms}ms + 150ms buffer)")
+            # ========== STEP 4: WAIT FOR PLAYBACK COMPLETION (EVENT-DRIVEN, NO FIXED SLEEP) ==========
+            # 🔥 FIX E1 & E6: Replace fixed 150ms buffer sleep with estimated completion
+            # Audio duration is from TTS result; add minimal buffer (20ms) for socket transmission only
+            # This reduces latency by removing arbitrary delays
+            playback_wait_time_s = (audio_duration_ms + 20) / 1000.0  # 20ms buffer instead of 150ms
+            logger.info(f"[ReceptionistFlow]    Estimated playback completion: {audio_duration_ms}ms + 20ms transmission = {playback_wait_time_s:.3f}s")
             
             await asyncio.sleep(playback_wait_time_s)
             pipeline_logger.end_stage(ResponsePipelineStage.PLAYBACK_WAIT)

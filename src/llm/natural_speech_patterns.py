@@ -45,66 +45,86 @@ class NaturalSpeechPatterns:
     }
     
     # Hindi natural phrases (female conversational) 🔥 MAIN
+    # 🔥 ALL PHRASES USE PROPER FEMALE GRAMMATICAL FORMS
     HINDI_PHRASES = {
         "can_help": [
-            "मैं आपकी मदद कर सकती हूँ",           # Main aapki madad kar sakti hoon
-            "मैं आपको सहायता दे सकती हूँ",         # Main aapko sahayata de sakti hoon
-            "मैं यह कर सकती हूँ",                 # Main yah kar sakti hoon
-            "मैं आपके लिए कर सकती हूँ",           # Main aapke liye kar sakti hoon
-            "मैं आपकी सेवा कर सकती हूँ",           # Main aapki seva kar sakti hoon
+            "मैं आपकी मदद कर सकती हूँ",           # Main aapki madad kar sakti hoon (I can help)
+            "मैं आपको सहायता दे सकती हूँ",         # Main aapko sahayata de sakti hoon (I can assist)
+            "मैं यह कर सकती हूँ",                 # Main yah kar sakti hoon (I can do this)
+            "मैं आपके लिए कर सकती हूँ",           # Main aapke liye kar sakti hoon (I can do for you)
+            "मैं आपकी सेवा कर सकती हूँ",           # Main aapki seva kar sakti hoon (I can serve you)
+            "मैं आपकी समस्या हल कर सकती हूँ",      # Main aapki samasya hal kar sakti hoon
+            "मैं आपको जवाब दे सकती हूँ",           # Main aapko jawab de sakti hoon
         ],
         "let_me": [
-            "मैं आपको ढूंढ करती हूँ",             # Main aapko dhundh karti hoon
-            "मैं यह जानकारी दे दूँ",              # Main yah jaankari de doon
-            "मैं चेक कर लूँ",                     # Main check kar loon
-            "मैं देख लूँ",                       # Main dekh loon
-            "मैं यह पता कर दूँ",                  # Main yah pata kar doon
-            "मैं आपको बता दूँ",                   # Main aapko bata doon
+            "मैं आपको ढूंढ दूँ",                   # Main aapko dhundh doon (Let me find for you)
+            "मैं यह जानकारी दे दूँ",              # Main yah jaankari de doon (Let me give info)
+            "मैं चेक कर लूँ",                     # Main check kar loon (Let me check)
+            "मैं देख लूँ",                       # Main dekh loon (Let me see)
+            "मैं यह पता कर दूँ",                  # Main yah pata kar doon (Let me find out)
+            "मैं आपको बता दूँ",                   # Main aapko bata doon (Let me tell you)
+            "मैं सुन लूँ",                        # Main sun loon (Let me listen)
+            "मैं समझ लूँ",                       # Main samjh loon (Let me understand)
         ],
         "would_be": [
-            "यह बहुत अच्छा होगा",                # Yah bahut achcha hoga
-            "यह परफेक्ट होगा",                   # Yah perfect hoga
-            "यह काम करेगा",                      # Yah kaam karega
-            "यह ठीक है",                         # Yah theek hai
+            "यह बहुत अच्छा होगा",                # Yah bahut achcha hoga (That would be great)
+            "यह परफेक्ट होगा",                   # Yah perfect hoga (That would be perfect)
+            "यह काम करेगा",                      # Yah kaam karega (That would work)
+            "यह ठीक होगा",                       # Yah theek hoga (That would be fine)
+            "यह सही है",                        # Yah sahi hai (That's right)
         ],
         "perfect": [
             "बिल्कुल! मैं आपकी मदद कर सकती हूँ",  # Bilkul! Main aapki madad kar sakti hoon
             "शानदार! मैं आपके लिए यह कर सकती हूँ", # Shandar! Main aapke liye yah kar sakti hoon
             "बहुत अच्छा! मैं यह कर दूँ",           # Bahut achcha! Main yah kar doon
             "निश्चित है! मैं आपकी सेवा करूँ",       # Nischit hai! Main aapki seva karun
+            "हाँ! मैं आपको बता दूँ",               # Haan! Main aapko bata doon
+            "जरूर! मैं आपको मदद दे सकती हूँ",      # Zaroor! Main aapko madad de sakti hoon
         ],
         "telling_you": [
             "बता दूँ",                           # Bata doon
-            "बता करती हूँ",                       # Bata karti hoon
-            "बताती हूँ",                         # Baati hoon
+            "बता करती हूँ",                       # Bata karti hoon (am telling)
+            "बताती हूँ",                         # Baati hoon (telling)
             "कह दूँ",                            # Kah doon
+            "समझा दूँ",                         # Samjha doon
+            "बता सकती हूँ",                       # Bata sakti hoon (can tell)
         ],
         "finding_you": [
             "ढूंढ दूँ",                           # Dhundh doon
-            "खोज करती हूँ",                       # Khoj karti hoon
-            "चेक करती हूँ",                       # Check karti hoon
+            "खोज करती हूँ",                       # Khoj karti hoon (am searching)
+            "चेक करती हूँ",                       # Check karti hoon (am checking)
             "देख लूँ",                           # Dekh loon
+            "पता कर दूँ",                        # Pata kar doon
+            "खोज सकती हूँ",                       # Khoj sakti hoon (can search)
         ],
         "giving_you": [
             "दे दूँ",                            # De doon
-            "दे करती हूँ",                        # De karti hoon
-            "देती हूँ",                          # Deti hoon
+            "दे करती हूँ",                        # De karti hoon (am giving)
+            "देती हूँ",                          # Deti hoon (giving)
             "प्रदान करूँ",                        # Pradan karun
+            "दे सकती हूँ",                        # De sakti hoon (can give)
+            "दिखा दूँ",                          # Dikha doon
         ],
         "booking_response": [
             "मैं आपके लिए बुकिंग कर दूँ",          # Main aapke liye booking kar doon
             "मैं यह अपॉइंटमेंट बुक कर सकती हूँ",   # Main yah appointment book kar sakti hoon
             "मैं आपकी स्लॉट सुरक्षित कर दूँ",       # Main aapki slot surakshit kar doon
+            "मैं आपकी डेट बुक कर सकती हूँ",         # Main aapki date book kar sakti hoon
+            "मैं कन्फर्मेशन दे दूँ",                # Main confirmation de doon
         ],
         "test_info": [
             "मैं आपको इस टेस्ट के बारे में बता दूँ", # Main aapko is test ke baare mein bata doon
             "मैं यह जानकारी आपको दे दूँ",           # Main yah jaankari aapko de doon
             "यह टेस्ट क्या है, मैं बता करती हूँ",    # Yah test kya hai, main bata karti hoon
+            "मैं यह विस्तार से बता दूँ",            # Main yah vistar se bata doon
+            "मैं आपको सभी जानकारी दे सकती हूँ",      # Main aapko sabhi jaankari de sakti hoon
         ],
         "package_info": [
             "हमारे पास यह पैकेज है, मैं बता दूँ",    # Hamare paas yah package hai, main bata doon
             "मैं आपको सही पैकेज दिखा दूँ",          # Main aapko sahi package dikha doon
             "कौन सा पैकेज चाहिए, मैं सुझा दूँ",      # Kaun sa package chahiye, main sujha doon
+            "मैं आपको सभी पैकेज बता दूँ",           # Main aapko sabhi package bata doon
+            "मैं सही विकल्प दिखा सकती हूँ",         # Main sahi vikalp dikha sakti hoon
         ],
     }
     
@@ -314,6 +334,11 @@ class NaturalSpeechPatterns:
                 logger.info(f"[NaturalSpeech] 🎉 Greeting/acknowledgement detected - skipping processing to preserve natural tone")
                 return response
             
+            # 🔥 NEW FIX: Convert masculine Hindi forms to feminine (consistency for female voice)
+            if language.lower() == "hi":
+                response = convert_masculine_to_feminine_hindi(response)
+                logger.info(f"[NaturalSpeech] 🎀 Applied feminine Hindi form conversion")
+            
             # Detect response type from content
             response_type = "general"
             
@@ -345,6 +370,8 @@ class NaturalSpeechPatterns:
             
             logger.info(f"[NaturalSpeech] ✅ Response converted to natural female conversational style")
             logger.info(f"[NaturalSpeech]    Type: {response_type}, Language: {language}")
+            if language.lower() == "hi":
+                logger.info(f"[NaturalSpeech]    Gender: FEMALE (all Hindi feminine forms applied)")
             
             return enhanced
             
@@ -395,3 +422,74 @@ Translation:
 def get_natural_speech_patterns() -> NaturalSpeechPatterns:
     """Get singleton instance"""
     return NaturalSpeechPatterns()
+
+
+# 🔥 NEW FUNCTION: Convert masculine Hindi to feminine forms
+def convert_masculine_to_feminine_hindi(text: str) -> str:
+    """
+    Convert masculine Hindi verb forms to feminine equivalents
+    This ensures consistent female voice even if LLM generates masculine forms
+    
+    Example conversions:
+    - करता हूँ → करती हूँ (I do - masculine → feminine)
+    - देता हूँ → देती हूँ (I give - masculine → feminine)
+    - बताता हूँ → बताती हूँ (I tell - masculine → feminine)
+    - कर सकता हूँ → कर सकती हूँ (I can do - masculine → feminine)
+    
+    Args:
+        text: Hindi text potentially containing masculine forms
+        
+    Returns:
+        Text with feminine forms
+    """
+    try:
+        # Masculine to Feminine conversions (Hindi verbs)
+        masculine_to_feminine = {
+            # Present continuous: -ता हूँ → -ती हूँ
+            "करता हूँ": "करती हूँ",
+            "देता हूँ": "देती हूँ",
+            "बताता हूँ": "बताती हूँ",
+            "लेता हूँ": "लेती हूँ",
+            "बैठता हूँ": "बैठती हूँ",
+            "जाता हूँ": "जाती हूँ",
+            "आता हूँ": "आती हूँ",
+            "खाता हूँ": "खाती हूँ",
+            "पीता हूँ": "पीती हूँ",
+            "सोता हूँ": "सोती हूँ",
+            "चलता हूँ": "चलती हूँ",
+            "समझता हूँ": "समझती हूँ",
+            "सुनता हूँ": "सुनती हूँ",
+            "देखता हूँ": "देखती हूँ",
+            "खोजता हूँ": "खोजती हूँ",
+            "चेक करता हूँ": "चेक करती हूँ",
+            "लगता हूँ": "लगती हूँ",
+            "लिखता हूँ": "लिखती हूँ",
+            "पढ़ता हूँ": "पढ़ती हूँ",
+            "करता हु": "करती हु",
+            "देता हु": "देती हु",
+            "बताता हु": "बताती हु",
+            
+            # Ability forms: कर सकता हूँ → कर सकती हूँ
+            "कर सकता हूँ": "कर सकती हूँ",
+            "दे सकता हूँ": "दे सकती हूँ",
+            "बता सकता हूँ": "बता सकती हूँ",
+            "समझ सकता हूँ": "समझ सकती हूँ",
+            "सुन सकता हूँ": "सुन सकती हूँ",
+            "देख सकता हूँ": "देख सकती हूँ",
+            "खोज सकता हूँ": "खोज सकती हूँ",
+            "लिख सकता हूँ": "लिख सकती हूँ",
+            "पढ़ सकता हूँ": "पढ़ सकती हूँ",
+            "कर सकता हु": "कर सकती हु",
+            "दे सकता हु": "दे सकती हु",
+            "बता सकता हु": "बता सकती हु",
+        }
+        
+        # Apply replacements (case-sensitive for Hindi)
+        for masculine, feminine in masculine_to_feminine.items():
+            text = text.replace(masculine, feminine)
+        
+        return text
+        
+    except Exception as e:
+        logger.error(f"[NaturalSpeech] Error converting to feminine Hindi: {e}")
+        return text
