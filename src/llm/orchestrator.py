@@ -330,6 +330,22 @@ class LLMTools:
                     }
                 }
             },
+            {
+                "type": "function",
+                "function": {
+                    "name": "get_package_items",
+                    "description": "Get the items/tests included in a specific package",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "package_code": {"type": "string", "description": "Package code (e.g., 'cardiac_health', 'senior_care')"},
+                            "tenant_id": {"type": "integer", "description": "Tenant ID"},
+                            "language": {"type": "string", "enum": ["en", "hi", "bn"], "description": "Language code"}
+                        },
+                        "required": ["package_code", "tenant_id"]
+                    }
+                }
+            },
         ]
     
     @staticmethod
@@ -354,6 +370,8 @@ class LLMTools:
                 return LLMTools._search_faq(arguments)
             elif tool_name == "detect_intent":
                 return LLMTools._detect_intent(arguments)
+            elif tool_name == "get_package_items":
+                return LLMTools._get_package_items(arguments)
             else:
                 return False, f"Unknown tool: {tool_name}"
         except Exception as e:
@@ -618,6 +636,66 @@ class LLMTools:
         except Exception as e:
             logger.error(f"Error detecting intent: {e}")
             return False, str(e)
+    
+    @staticmethod
+    def _get_package_items(args: Dict) -> Tuple[bool, str]:
+        """Get package items (tests/services) included in a specific package"""
+        try:
+            package_code = args.get('package_code', '').strip()
+            tenant_id = args.get('tenant_id')
+            language = args.get('language', 'en')
+            
+            if not package_code:
+                return False, "Package code required"
+            
+            if not tenant_id:
+                return False, "Tenant ID required"
+            
+            # 🔥 Query package items from database
+            from src.models import Package, PackageItem, Test
+            
+            # First find the package
+            package = Package.query.filter_by(
+                tenant_id=tenant_id,
+                code=package_code
+            ).first()
+            
+            if not package:
+                logger.warning(f"[LLMTools] ⚠️ Package not found: {package_code}")
+                return False, f"Package '{package_code}' not found"
+            
+            # Get package items
+            items = PackageItem.query.filter_by(package_id=package.id).all()
+            
+            if not items:
+                logger.warning(f"[LLMTools] ⚠️ No items found for package: {package_code}")
+                return False, f"No items found for package '{package_code}'"
+            
+            # Format items for LLM response
+            formatted_items = []
+            for item in items:
+                # Get the item name in the requested language
+                if language == 'hi':
+                    item_name = item.item_name_hi
+                elif language == 'bn':
+                    item_name = item.item_name_bn
+                else:
+                    item_name = item.item_name_en
+                
+                formatted_items.append({
+                    'item_name': item_name,
+                    'item_type': item.item_type,
+                    'test_id': item.test_id
+                })
+            
+            result_text = f"Package '{package.name}' (₹{package.price}) includes {len(formatted_items)} items: " + json.dumps(formatted_items)
+            logger.info(f"[LLMTools] 📦 Package items retrieved: {package_code} has {len(formatted_items)} items")
+            
+            return True, result_text
+            
+        except Exception as e:
+            logger.error(f"[LLMTools] ❌ Error getting package items: {e}")
+            return False, f"Error retrieving package items: {str(e)}"
 
 
 class ConversationManager:
@@ -684,6 +762,7 @@ For ANY customer health inquiry:
 AVAILABLE TOOLS (Use These Actively):
 - search_similar_tests: Find tests by customer query (use for symptoms, test names, health concerns)
 - search_similar_packages: Find packages by description (use for wellness, checkup inquiries)
+- get_package_items: Get detailed items/tests in a specific package (use when customer wants package details)
 - search_faq: Find preparation rules, timings, costs (use for customer questions)
 - detect_intent: Understand if customer wants booking, information, or just asking
 - get_test_price: Get exact pricing for specific tests
@@ -821,40 +900,51 @@ Remember: You are the voice of Apollo Healthcare. Every response should feel lik
                 if not response_text:
                     logger.info(f"[ConversationManager] 🔄 LLM called tools but no content - making follow-up call with tool results")
                     
-                    # Add tool results to messages for follow-up LLM call
-                    messages_with_results = messages.copy()
-                    messages_with_results.append({"role": "assistant", "content": f"Tool results: {tool_results_summary}"})
-                    messages_with_results.append({
-                        "role": "user",
-                        "content": f"Based on the tool results above, provide a helpful response to: '{caller_text}'"
-                    })
+                    # Create a simplified follow-up prompt that explicitly instructs no tool use
+                    # Include the tool results directly in the user message
+                    simplified_messages = [
+                        messages[0],  # Keep system prompt
+                        {
+                            "role": "user",
+                            "content": f"""Customer question: '{caller_text}'
+
+Here are the tool search results to help answer their question:
+{tool_results_summary}
+
+Please provide a natural, helpful response based on these results. Do NOT call any tools. Just provide the answer directly."""
+                        }
+                    ]
                     
-                    # Call LLM again WITHOUT tools to get actual response
-                    logger.info(f"[ConversationManager] 🤖 Follow-up LLM call with tool results (NO TOOLS)")
-                    followup_response = groq_client.chat.completions.create(
-                        model=GROQ_MODEL,
-                        messages=messages_with_results,
-                        # 🔥 CRITICAL: NO tools parameter - force text response only
-                        tool_choice="none",  # 🔥 Prevent any tool calls on follow-up
-                        temperature=0.3,
-                        max_tokens=500,
-                    )
+                    # Call LLM again WITHOUT any tools and with explicit "no tools" instruction
+                    logger.info(f"[ConversationManager] 🤖 Follow-up LLM call with tool results (NO TOOLS, SIMPLIFIED)")
                     
-                    # 🔥 Get the follow-up response
-                    followup_message = followup_response.choices[0].message
-                    if followup_message.content:
-                        response_text = followup_message.content
-                        logger.info(f"[ConversationManager] ✅ Follow-up response generated: '{response_text[:60]}...'")
-                    else:
+                    try:
+                        followup_response = groq_client.chat.completions.create(
+                            model=GROQ_MODEL,
+                            messages=simplified_messages,
+                            # 🔥 CRITICAL: NO tools parameter, NO tool_choice - just text response
+                            temperature=0.3,
+                            max_tokens=500,
+                        )
+                        
+                        # 🔥 Get the follow-up response
+                        followup_message = followup_response.choices[0].message
+                        if followup_message.content:
+                            response_text = followup_message.content
+                            logger.info(f"[ConversationManager] ✅ Follow-up response generated: '{response_text[:60]}...'")
+                        else:
+                            response_text = None
+                            logger.warning(f"[ConversationManager] ⚠️ Follow-up call returned no content")
+                    except Exception as followup_error:
+                        logger.error(f"[ConversationManager] ❌ Follow-up LLM call failed: {followup_error}")
                         response_text = None
-                        logger.warning(f"[ConversationManager] ⚠️ Follow-up call returned no content")
                     
                     logger.info(f"[ConversationManager] 📝 Follow-up response: '{response_text[:60] if response_text else 'None'}...'")
             
             # Fallback if still no response
             if not response_text:
-                response_text = "Let me help you with that."
-                logger.warning(f"[ConversationManager] ⚠️ No response from LLM, using fallback")
+                response_text = "Let me help you with that. I found relevant information about our services. Please let me know what specific package or test you're interested in."
+                logger.warning(f"[ConversationManager] ⚠️ No response from LLM, using improved fallback")
             
             # 🔥 NEW: Patient handling for booking flow
             # If booking workflow detected and no patient yet, create new patient record
