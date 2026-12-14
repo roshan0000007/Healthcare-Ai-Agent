@@ -298,7 +298,7 @@ class AggressiveResponseProcessor:
         2. Remove filler words
         3. Compress redundancy
         4. Add aggressive tone
-        5. Create SSML for fast delivery
+        5. Create SSML for fast delivery (for TTS only, not for display)
         
         Args:
             response: Original response
@@ -309,7 +309,9 @@ class AggressiveResponseProcessor:
             skip_aggressive_processing: If True, skip aggressive processing (PHASE 4 FIX)
             
         Returns:
-            (processed_response, tts_parameters)
+            (processed_response_text, tts_parameters)
+            NOTE: processed_response_text is the CLEAN text (without SSML tags) for display
+                  tts_parameters contains SSML info for TTS synthesis
         """
         try:
             original = response
@@ -331,8 +333,10 @@ class AggressiveResponseProcessor:
                     'aggressive_processing_skipped': True,
                     'original_length': len(original),
                     'processed_length': len(response),
+                    'ssml_text': response,  # For TTS, include SSML if needed
                 }
                 
+                # 🔥 CRITICAL: Return clean text WITHOUT SSML tags for display/logging
                 return response, tts_params
             
             # Step 1: Remove filler words
@@ -347,11 +351,11 @@ class AggressiveResponseProcessor:
             aggressive_level = style.get('aggressive_level', 'medium')
             response = AggressiveResponseProcessor.add_aggressive_tone(response, aggressive_level)
             
-            # Step 4: Create SSML (if enabled)
+            # Step 4: Create SSML (store separately, don't mix with response text)
             if enable_ssml:
-                response_for_tts = AggressiveResponseProcessor.create_ssml_fast_speech(response, language, speaking_rate)
+                ssml_response = AggressiveResponseProcessor.create_ssml_fast_speech(response, language, speaking_rate)
             else:
-                response_for_tts = response
+                ssml_response = response
             
             # TTS parameters for fast, natural delivery
             tts_params = {
@@ -364,6 +368,7 @@ class AggressiveResponseProcessor:
                 'compression_applied': True,
                 'original_length': len(original),
                 'processed_length': len(response),
+                'ssml_text': ssml_response,  # Store SSML for TTS synthesis only
             }
             
             # Log transformation
@@ -374,7 +379,8 @@ class AggressiveResponseProcessor:
             logger.info(f"[AggressiveResponse]    Reduction: {reduction:.1f}%")
             logger.info(f"[AggressiveResponse]    Rate: {speaking_rate}x, Pitch: +15%, Volume: 1.2")
             
-            return response_for_tts, tts_params
+            # 🔥 CRITICAL: Return clean response text (WITHOUT SSML tags) for display/logging
+            return response, tts_params
             
         except Exception as e:
             logger.error(f"[AggressiveResponse] Error making response aggressive: {e}")

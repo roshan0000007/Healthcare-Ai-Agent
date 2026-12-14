@@ -248,6 +248,31 @@ class ReceptionistFlow:
             })
             self.context.full_conversation_text += f"Customer: {response_text}\n"
             
+            # 🔥 NEW: Check if input is greeting-related and handle appropriately
+            if self._is_greeting_query(response_text):
+                logger.info(f"[ReceptionistFlow] 👋 Greeting-related query detected, responding with greeting response")
+                greeting_response = await self._generate_greeting_response(response_text)
+                
+                if greeting_response:
+                    logger.info(f"[ReceptionistFlow] 👋 Greeting response: {greeting_response[:60]}...")
+                    
+                    # Track in conversation history
+                    self.context.conversation_history.append({
+                        "turn": self.context.turn_count,
+                        "speaker": "assistant",
+                        "text": greeting_response
+                    })
+                    self.context.full_conversation_text += f"Assistant: {greeting_response}\n"
+                    
+                    # Play response via TTS
+                    try:
+                        await self._synthesize_and_send(greeting_response, "greeting")
+                        logger.info(f"[ReceptionistFlow] ✅ Greeting response TTS complete, waiting for next query")
+                    except Exception as tts_error:
+                        logger.error(f"[ReceptionistFlow] ❌ Greeting TTS failed: {tts_error}")
+                    
+                    return greeting_response
+            
             # ========== 🔥 NEW: BOOKING WORKFLOW INTEGRATION ==========
             
             # Check if booking workflow should be initiated
@@ -870,6 +895,89 @@ class ReceptionistFlow:
                 await audio_session.unlock_audio_input_atomic()
                 logger.info(f"[ReceptionistFlow] 🔊 Audio input UNBLOCKED after error")
 
+    def _is_greeting_query(self, customer_input: str) -> bool:
+        """
+        Detect if customer input is greeting-related (hello, hi, greetings, etc.)
+        
+        Args:
+            customer_input: Customer's transcribed text
+        
+        Returns:
+            True if greeting-related, False otherwise
+        """
+        greeting_keywords = [
+            'hello', 'hi', 'hey', 'greetings', 'good morning', 'good afternoon',
+            'good evening', 'howdy', 'namaste', 'namaskar', 'hello there',
+            'hi there', 'hey there', 'how are you', 'how are you doing',
+            'what\'s up', 'whats up', 'yo', 'hola', 'bonjour',
+            'नमस्ते', 'नमस्कार', 'कैसे हो', 'आप कैसे हैं',
+            'নমস্কার', 'হ্যালো', 'কেমন আছেন'
+        ]
+        
+        lower_input = customer_input.lower().strip()
+        
+        # Check if input contains or starts with greeting keywords
+        for keyword in greeting_keywords:
+            if keyword in lower_input or lower_input.startswith(keyword):
+                # Make sure it's not part of a longer sentence about booking
+                booking_keywords = ['book', 'appointment', 'test', 'package', 'slot', 'schedule']
+                has_booking_intent = any(book_kw in lower_input for book_kw in booking_keywords)
+                
+                if not has_booking_intent:
+                    logger.info(f"[ReceptionistFlow] 👋 Greeting detected: '{customer_input}'")
+                    return True
+        
+        return False
+    
+    async def _generate_greeting_response(self, customer_input: str) -> Optional[str]:
+        """
+        Generate appropriate greeting response
+        
+        Args:
+            customer_input: Customer's greeting input
+        
+        Returns:
+            Greeting response text
+        """
+        try:
+            # Simple contextual greeting response
+            greeting_responses = {
+                "en": [
+                    "Hello! Welcome to Apollo Healthcare. How can I help you today?",
+                    "Hi there! Welcome to Apollo Healthcare. What brings you today?",
+                    "Hello! Thanks for calling Apollo Healthcare. How can I assist you?",
+                    "Welcome! I'm here to help. What can I do for you today?"
+                ],
+                "hi": [
+                    "नमस्ते! Apollo Healthcare में आपका स्वागत है। आज आप कैसे मदद ले सकते हैं?",
+                    "हाय! Apollo Healthcare में आपका स्वागत है। आप आज के लिए क्या लाना चाहते हैं?",
+                    "नमस्कार! मैं यहाँ हूँ आपकी मदद करने के लिए। क्या मैं आपकी सहायता कर सकती हूँ?"
+                ],
+                "bn": [
+                    "নমস্কার! Apollo Healthcare-এ আপনাকে স্বাগতম। আজ আমি আপনাকে কীভাবে সাহায্য করতে পারি?",
+                    "হ্যালো! Apollo Healthcare-এ আপনাকে স্বাগতম। আজ আপনি কীভাবে সেবা নিতে চান?",
+                    "স্বাগতম! আমি এখানে আপনাকে সাহায্য করতে এসেছি। আপনি আজ কী চান?"
+                ]
+            }
+            
+            import random
+            lang = self.language if self.language in greeting_responses else "en"
+            responses = greeting_responses[lang]
+            
+            # If patient name is known, personalize the greeting
+            if self.context.customer_name:
+                if lang == "en":
+                    return f"Hello, {self.context.customer_name}! Welcome back to Apollo Healthcare. How can I help you today?"
+                elif lang == "hi":
+                    return f"नमस्ते, {self.context.customer_name}! Apollo Healthcare में आपका स्वागत है। आज आप कैसे मदद ले सकते हैं?"
+                elif lang == "bn":
+                    return f"নমস্কার, {self.context.customer_name}! Apollo Healthcare-এ আপনাকে স্বাগতম। আজ আপনি কীভাবে সাহায্য চান?"
+            
+            return random.choice(responses)
+        
+        except Exception as e:
+            logger.error(f"[ReceptionistFlow] Error generating greeting response: {e}")
+            return "Hello! Welcome to Apollo Healthcare. How can I help you?"
     
     def get_context_snapshot(self) -> Dict[str, Any]:
         """Get current conversation context for logging/debugging"""
