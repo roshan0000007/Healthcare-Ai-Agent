@@ -677,7 +677,6 @@ class CallHandler:
                             result = ConversationService.save_conversation(
                                 dnid=dnid,
                                 userid=tenant_id,  # user_id = tenant_id (aliasing)
-                                tenant_id=tenant_id,  # Explicit tenant_id parameter for data isolation
                                 campid=0,  # Campaign ID (optional)
                                 caller_number=ari_caller_number or "unknown",
                                 conversation_text=conversation_text,
@@ -695,7 +694,7 @@ class CallHandler:
                             )
                             
                             if result:
-                                log.info(f"[CallHandler] ✅ Conversation saved with tenant_id={tenant_id}: {result.uuid}")
+                                log.info(f"[CallHandler] ✅ Conversation saved: {result.uuid}")
                             else:
                                 log.warning(f"[CallHandler] ⚠️ Failed to save conversation for {call_id}")
                         
@@ -706,7 +705,6 @@ class CallHandler:
                                     result = ConversationService.save_conversation(
                                         dnid=dnid,
                                         userid=tenant_id,
-                                        tenant_id=tenant_id,
                                         campid=0,
                                         caller_number=ari_caller_number or "unknown",
                                         conversation_text=conversation_text,
