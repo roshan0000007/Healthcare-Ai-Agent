@@ -59,42 +59,12 @@ async def start_conversation_orchestrator(call_id: str, language: str = "en") ->
         receptionist = ReceptionistFlow(call_id, language)
         logger.info(f"[ConvOrch] ✅ Sessions created for receptionist flow")
         
-        # 🔥 FIX: Send initial greeting response after DTMF language selection
-        # This ensures caller hears a response after pressing the language button
-        logger.info(f"[ConvOrch] 📢 Sending initial greeting after DTMF language selection...")
-        
-        try:
-            from ..services.response_transmission_service import get_transmission_service
-            transmission_service = get_transmission_service()
-            
-            # Map language to appropriate greeting
-            greetings = {
-                'en': "Hello! Welcome. How can I help you book a blood test today?",
-                'hi': "नमस्ते! आपका स्वागत है। आज आप रक्त परीक्षण बुक करने में मेरी कैसे मदद कर सकता हूँ?",
-                'bn': "আপনাকে স্বাগতম! কীভাবে আমি আপনাকে আজ রক্ত পরীক্ষা বুক করতে সাহায্য করতে পারি?"
-            }
-            
-            greeting_text = greetings.get(language, greetings['en'])
-            
-            response_result = await transmission_service.send_llm_response(
-                call_id=call_id,
-                response_text=greeting_text,
-                language=language,
-                pause_after_ms=500  # Give caller time to start speaking
-            )
-            
-            if response_result.get('success'):
-                logger.info(f"[ConvOrch] ✅ Initial greeting sent successfully")
-                logger.info(f"[ConvOrch]    ├─ Audio bytes: {response_result.get('audio_bytes', 'N/A')}")
-                logger.info(f"[ConvOrch]    ├─ Duration: {response_result.get('duration_ms', 'N/A')}ms")
-                logger.info(f"[ConvOrch]    └─ Waiting for caller response...")
-            else:
-                error_msg = response_result.get('error', 'Unknown') if response_result else 'No response'
-                logger.error(f"[ConvOrch] ❌ Failed to send greeting: {error_msg}")
-                logger.warning(f"[ConvOrch]    └─ Continuing - will listen for caller input")
-        
-        except Exception as e:
-            logger.error(f"[ConvOrch] ❌ Error sending initial greeting: {e}", exc_info=True)
+        # 🔥 FIX: Remove redundant greeting - CLIENT_GREETING already sent after DTMF selection
+        # The greeting is already cached and sent in ari_event_handler after language lock
+        logger.info(f"[ConvOrch] 📢 Greeting already sent after DTMF selection (CLIENT_GREETING)")
+        logger.info(f"[ConvOrch]    ├─ Language: {language}")
+        logger.info(f"[ConvOrch]    ├─ Ready to listen for caller response...")
+        logger.info(f"[ConvOrch]    └─ Initializing conversation flow...")
         
         # 🔥 CRITICAL FIX: Ensure audio input is unblocked after greeting
         # (ReceptionistFlow._synthesize_and_send should do this, but verify)

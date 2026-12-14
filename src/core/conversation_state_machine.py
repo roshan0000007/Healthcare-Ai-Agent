@@ -170,26 +170,15 @@ class ConversationStateMachine:
                                 self.session.patient_phone = lookup_result.phone
                                 self.session.is_existing_patient = True
                                 
-                                # Send personalized greeting
-                                greeting = PatientLookupService.get_patient_greeting(lookup_result, call_language)
-                                await receptionist._synthesize_and_send(
-                                    greeting,
-                                    purpose="existing_patient_greeting"
-                                )
+                                # 🔥 FIX: Use only CLIENT_GREETING, no personalized greetings
+                                # Personalized greeting already sent after DTMF selection
+                                logger.info(f"[StateMachine] {self.call_id}: ✅ Existing patient recognized (greeting already sent)")
                             else:
                                 logger.info(f"[StateMachine] {self.call_id}: 🆕 New patient (phone not found in database)")
                                 self.session.is_existing_patient = False
                                 
-                                # Trigger new patient registration flow
-                                reg_message = {
-                                    'en': "Thank you for registering with us. I'll help you with your appointment.",
-                                    'hi': "हमारे साथ रजिस्टर करने के लिए धन्यवाद। मैं आपकी अपॉइंटमेंट में मदद करूंगा।",
-                                    'bn': "আমাদের সাথে নিবন্ধন করার জন্য ধন্যবাদ। আমি আপনার অ্যাপয়েন্টমেন্টে সহায়তা করব।"
-                                }
-                                await receptionist._synthesize_and_send(
-                                    reg_message.get(call_language, reg_message['en']),
-                                    purpose="new_patient_greeting"
-                                )
+                                # 🔥 FIX: Use only CLIENT_GREETING, no extra new patient greeting
+                                logger.info(f"[StateMachine] {self.call_id}: ✅ New patient (CLIENT_GREETING already sent)")
                         else:
                             logger.warning(f"[StateMachine] {self.call_id}: ⚠️ No phone number found in first utterance")
                             self.session.is_existing_patient = None  # Unknown yet

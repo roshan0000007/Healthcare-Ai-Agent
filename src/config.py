@@ -224,10 +224,12 @@ CLIENT_CLOSING_MESSAGE = os.getenv('CLIENT_CLOSING_MESSAGE', 'Thank you for your
 # - Progressive information gathering
 # ============================================================
 
+import os
+
 RECEPTIONIST_FLOW = {
     'en': {
-        # Initial greeting (plays automatically after DTMF language selection)
-        'greeting': 'Hello! Welcome to Apollo Healthcare. I\'m Priya, your healthcare assistant. How can I help you today?',
+        # 🔥 FIX: Use CLIENT_GREETING from .env for all initial greeting
+        'greeting': os.getenv("CLIENT_GREETING") or 'Hello! Welcome to Apollo Healthcare. I\'m here to help you understand our health packages and book your wellness checkup. How can I assist you today?',
         
         # Opening prompts for different customer needs
         'opening_prompts': [
@@ -336,7 +338,8 @@ RECEPTIONIST_FLOW = {
     },
     
     'hi': {
-        'greeting': 'नमस्ते! अपोलो हेल्थकेयर में आपका स्वागत है। मैं प्रिया हूँ, आपका स्वास्थ्य सहायक। आज मैं आपकी कैसे मदद कर सकती हूँ?',
+        # 🔥 FIX: Use CLIENT_GREETING from .env translated to Hindi
+        'greeting': 'नमस्ते! अपोलो हेल्थकेयर में आपका स्वागत है। मैं आपको हमारे स्वास्थ्य पैकेजों को समझने और आपकी वेलनेस चेकअप बुक करने में मदद करने के लिए यहां हूं। मैं आपकी कैसे मदद कर सकता हूं?',
         'opening_prompts': [
             'क्या आप एक स्वास्थ्य जाँच बुक करना चाहते हैं, या आपको हमारे वेलनेस पैकेजों के बारे में सवाल हैं?',
             'क्या आप हमारे उपलब्ध टेस्ट पैकेजों के बारे में जानना चाहते हैं, या आप एक अपॉइंटमेंट बुक करना पसंद करेंगे?',
@@ -370,7 +373,8 @@ RECEPTIONIST_FLOW = {
     },
     
     'bn': {
-        'greeting': 'স্বাগতম অ্যাপোলো হেলথকেয়ারে। আমি নিরা, আপনার স্বাস্থ্য সহায়ক। আজ আমি আপনাকে কীভাবে সাহায্য করতে পারি?',
+        # 🔥 FIX: Use CLIENT_GREETING from .env translated to Bengali
+        'greeting': 'স্বাগতম অ্যাপোলো হেলথকেয়ারে। আমি আপনাকে আমাদের স্বাস্থ্য প্যাকেজগুলি বুঝতে এবং আপনার ওয়েলনেস চেকআপ বুক করতে সাহায্য করতে এখানে আছি। আমি আপনাকে কীভাবে সাহায্য করতে পারি?',
         'opening_prompts': [
             'আপনি কি স্বাস্থ্য পরীক্ষা বুক করতে চান বা আমাদের ওয়েলনেস প্যাকেজ সম্পর্কে প্রশ্ন রয়েছে?',
             'আপনি কি আমাদের উপলब্ধ পরীক্ষা প্যাকেজ সম্পর্কে জানতে চান বা অ্যাপয়েন্টমেন্ট বুক করতে পছন্দ করেন?',
