@@ -362,18 +362,26 @@ class ReceptionistFlow:
                             farewell_msg = {
                                 'en': "Thank you for calling Apollo Healthcare. Have a great day!",
                                 'hi': "Apollo Healthcare को कॉल करने के लिए धन्यवाद। आपका दिन शुभ हो!",
-                                'bn': "Apollo Healthcare-তে কল করার জন্য ধন্যবাদ। আপনার দিন ভালো হোক!"
+                                'bn': "Apollo Healthcare-তে কল করার জন্য ধন्যবাদ। আপনার দিন ভালো হোক!"
                             }
                             msg = farewell_msg.get(self.language, farewell_msg['en'])
                             await self._synthesize_and_send(msg, "farewell")
                             logger.info(f"[ReceptionistFlow] ✅ Call ended gracefully")
                             return msg
                         
+                        # 🔥 PHASE 16 FIX: Check if needs_suggestions flag is set
+                        if field_data and field_data.get('needs_suggestions'):
+                            logger.warning(f"[ReceptionistFlow] ⚠️ Booking intent detected but service not specific - providing suggestions")
+                            from ..services.booking_context_manager import BookingContextManager
+                            # Provide service suggestions to help caller specify service
+                            response = BookingContextManager.get_service_suggestion_response(
+                                self.booking_manager, 
+                                self.language
+                            )
+                            logger.info(f"[ReceptionistFlow] 💡 Service suggestions (booking intent detected): {response[:60]}...")
                         # Field extraction failed - ask again with better response
-                        logger.warning(f"[ReceptionistFlow] ⚠️ Could not extract {field_name}, asking again")
-                        
-                        # 🔥 PHASE 12 FIX: For service selection, provide suggestions
-                        if field_name == 'selected_service':
+                        elif field_name == 'selected_service':
+                            logger.warning(f"[ReceptionistFlow] ⚠️ Could not extract {field_name}, providing suggestions")
                             from ..services.booking_context_manager import BookingContextManager
                             # Use service suggestion response instead of generic retry
                             response = BookingContextManager.get_service_suggestion_response(
@@ -382,6 +390,7 @@ class ReceptionistFlow:
                             )
                             logger.info(f"[ReceptionistFlow] 💡 Providing service suggestions: {response[:60]}...")
                         else:
+                            logger.warning(f"[ReceptionistFlow] ⚠️ Could not extract {field_name}, asking again")
                             # Generic retry for other fields
                             next_q = BookingWorkflowOrchestrator.get_next_question(self.booking_manager)
                             if next_q:

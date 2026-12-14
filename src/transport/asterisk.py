@@ -473,6 +473,11 @@ async def _dispatch_event(event: Dict[str, Any]):
         
         if handler is None:
             # No handler registered for this event type
+            # 🔥 SUPPRESS NOISE: ChannelVarset is non-critical and fires frequently
+            if event_type == 'ChannelVarset':
+                log.debug(f"[ARI-EVENT] Ignoring {event_type} (no handler needed)")
+                return
+            
             registered_types = sorted(_event_handlers.keys()) if _event_handlers else []
             log.warning(f"[ARI-EVENT] No handler for {event_type} (registered: {registered_types})")
             return

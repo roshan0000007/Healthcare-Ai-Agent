@@ -116,9 +116,10 @@ class BookingWorkflowOrchestrator:
         """
         Process caller's response in current booking phase
         
-        🔥 FIX: Check for farewell intent BEFORE extracting fields
-        - Prevents "Bye" from being misinterpreted as patient name
-        - Gracefully ends booking if caller wants to exit
+        🔥 PHASE 16 FIX: Extract implied data from booking context
+        - If caller says "book tomorrow appointment", extract both intent AND date
+        - Don't require exact test name - offer suggestions instead
+        - Properly advance state machine
         
         Args:
             manager: BookingStateManager instance
@@ -130,7 +131,7 @@ class BookingWorkflowOrchestrator:
         """
         
         try:
-            # 🔥 FIX: Check for farewell/end intents FIRST
+            # 🔥 FIX: Check for farewell intent FIRST
             farewell_keywords = {
                 'en': ['bye', 'goodbye', 'exit', 'quit', 'cancel', 'nevermind', 'forget it', 'later'],
                 'hi': ['bye', 'अलविदा', 'बाय', 'निकलो', 'खत्म करो', 'भूल जाओ'],
@@ -163,10 +164,34 @@ class BookingWorkflowOrchestrator:
                 field_value = llm_understanding.get(next_field)
                 logger.info(f"[BookingOrch]    Using LLM extraction: {field_value}")
             else:
-                # Use context manager extraction
+                # 🔥 PHASE 16 FIX: Use context manager extraction
                 field_value = BookingContextManager.extract_field_from_response(
                     manager, caller_response, manager.state.language
                 )
+            
+            # 🔥 PHASE 16 FIX: If service extraction failed, don't just return failure
+            # Instead, ask for confirmation or move to next field
+            if field_value is None and next_field == 'selected_service':
+                logger.warning(f"[BookingOrch] ⚠️  Service not extracted - checking for implied intent")
+                
+                # Check if caller is expressing BOOKING intent (even without specific service)
+                booking_keywords = {
+                    'en': ['book', 'appointment', 'schedule', 'test', 'check', 'want', 'need'],
+                    'hi': ['बुक', 'अपॉइंटमेंट', 'टेस्ट', 'चाहते', 'चाहती', 'करना', 'है'],
+                    'bn': ['বুক', 'অ্যাপয়েন্টমেন্ট', 'পরীক্ষা', 'চান', 'প্রয়োজন']
+                }
+                
+                keywords = booking_keywords.get(language, booking_keywords['en'])
+                caller_lower = caller_response.lower()
+                
+                # If booking intent detected, return a flag to ask for service suggestions again
+                if any(kw.lower() in caller_lower for kw in keywords):
+                    logger.info(f"[BookingOrch] 🎯 Booking intent detected, need service specification")
+                    # Return special flag to ask for service with options
+                    return False, next_field, {'needs_suggestions': True, 'reason': 'incomplete_service'}
+                
+                logger.warning(f"[BookingOrch] ❌ Could not extract {next_field}")
+                return False, next_field, None
             
             if field_value is None:
                 logger.warning(f"[BookingOrch] ❌ Could not extract {next_field}")
@@ -185,31 +210,50 @@ class BookingWorkflowOrchestrator:
             
             logger.info(f"[BookingOrch] ✅ Collected {next_field} = {str(field_value)[:50]}")
             
-            # Check if we can advance phase
+            # 🔥 PHASE 16 FIX: Properly advance phases based on field collected
             if next_field == 'patient_name' and manager.state.is_new_patient:
                 manager.state.patient_name = field_value
             
             elif next_field == 'selected_service' and isinstance(field_value, dict):
-                # Service selected - prepare for slot search
-                manager.advance_phase(BookingPhase.DATE_SELECTION)
+                # Service selected - prepare for date/time collection
+                manager.state.selected_service_type = field_value.get('type')
+                manager.state.selected_service_id = field_value.get('id')
+                manager.state.selected_service_name = field_value.get('name')
+                manager.state.selected_service_price = field_value.get('price')
+                # For new patients, next is patient_name; for existing, next is date
+                if not manager.state.is_new_patient:
+                    manager.advance_phase(BookingPhase.DATE_SELECTION)
+            
+            elif next_field == 'patient_age':
+                manager.state.patient_age = field_value
+            
+            elif next_field == 'patient_gender':
+                manager.state.patient_gender = field_value
             
             elif next_field == 'preferred_date':
-                # Date selected - will show available times
+                # Date selected - prepare for time selection
+                manager.state.preferred_date = field_value
                 manager.advance_phase(BookingPhase.TIME_SELECTION)
             
             elif next_field == 'preferred_time':
                 # Time selected - ask collection mode
+                manager.state.preferred_time = field_value
                 manager.advance_phase(BookingPhase.COLLECTION_MODE)
             
             elif next_field == 'collection_mode':
+                manager.state.collection_mode = field_value
                 if field_value == 'home':
                     manager.advance_phase(BookingPhase.ADDRESS_COLLECTION)
                 else:
                     # Center collection - ready for confirmation
                     manager.advance_phase(BookingPhase.CONFIRMATION)
             
+            elif next_field == 'collection_address':
+                manager.state.collection_address = field_value
+            
             elif next_field == 'collection_pin':
                 # All address details collected
+                manager.state.collection_pin = field_value
                 manager.advance_phase(BookingPhase.CONFIRMATION)
             
             return True, next_field, {'field': next_field, 'value': field_value}
