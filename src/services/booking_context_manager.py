@@ -202,11 +202,77 @@ TONE: Professional, warm. E.g., "Let me confirm your booking details..."
             
             # Field-specific extraction logic
             if next_field == 'patient_name':
-                # Simple - just use the response as name
+                # 🔥 PHASE 6 FIX: Validate name more rigorously
+                # - Reject sentences, phrases, numbers, special characters
+                # - Only accept proper names (letters, spaces, hyphens, apostrophes)
+                
                 name = caller_response.strip()
-                if len(name) > 2:
-                    logger.info(f"[BookingExtract] Extracted name: {name}")
-                    return name
+                
+                # Check length
+                if len(name) < 2:
+                    logger.warning(f"[BookingExtract] ❌ Name too short: '{name}'")
+                    return None
+                
+                if len(name) > 100:
+                    logger.warning(f"[BookingExtract] ❌ Name too long: '{name}'")
+                    return None
+                
+                # Reject if contains numbers (names like "123abc" are invalid)
+                if any(char.isdigit() for char in name):
+                    logger.warning(f"[BookingExtract] ❌ Name contains numbers: '{name}'")
+                    return None
+                
+                # Reject if contains special characters except space, hyphen, apostrophe
+                import re
+                invalid_chars = re.findall(r'[^a-zA-Z\s\-\'\u0900-\u097F\u0980-\u09FF\u0400-\u04FF]', name)
+                if invalid_chars:
+                    logger.warning(f"[BookingExtract] ❌ Name contains invalid characters: {set(invalid_chars)}")
+                    return None
+                
+                # Reject common sentence patterns (verb phrases, questions, statements)
+                sentence_indicators = [
+                    'my name is',
+                    'name is',
+                    'called',
+                    'phone',
+                    'book',
+                    'appointment',
+                    'test',
+                    'thank',
+                    'please',
+                    'hello',
+                    'yes',
+                    'no',
+                    'want',
+                    'need',
+                    'can',
+                    'could',
+                    'would',
+                    'like',
+                    'is',
+                    'am',
+                    'are',
+                ]
+                name_lower = name.lower()
+                if any(phrase in name_lower for phrase in sentence_indicators):
+                    logger.warning(f"[BookingExtract] ❌ Name looks like a sentence: '{name}'")
+                    return None
+                
+                # Must have at least 2 words or be a known single name
+                word_count = len(name.split())
+                if word_count < 2 and len(name) < 4:
+                    # Single short name (less than 4 chars) is probably not valid
+                    # Examples: "Jo", "Al" - probably abbreviations
+                    logger.warning(f"[BookingExtract] ❌ Name too short and no second name: '{name}'")
+                    return None
+                
+                # Reject if too many words (more than 4 is unusual for a name)
+                if word_count > 4:
+                    logger.warning(f"[BookingExtract] ❌ Name has too many words ({word_count}): '{name}'")
+                    return None
+                
+                logger.info(f"[BookingExtract] ✅ Extracted name: {name}")
+                return name
             
             elif next_field == 'patient_age':
                 # Extract number
@@ -325,9 +391,30 @@ TONE: Professional, warm. E.g., "Let me confirm your booking details..."
         
         try:
             if field_name == 'patient_name':
-                if isinstance(value, str) and len(value) >= 2:
-                    return True, None
-                return False, "Name must be at least 2 characters"
+                # 🔥 PHASE 6 FIX: More strict name validation
+                if not isinstance(value, str):
+                    return False, "Name must be a string"
+                
+                if len(value) < 2:
+                    return False, "Name must be at least 2 characters"
+                
+                if len(value) > 100:
+                    return False, "Name is too long (max 100 characters)"
+                
+                # Check for invalid patterns
+                import re
+                
+                # Must have mostly letters and spaces
+                letter_count = sum(1 for c in value if c.isalpha() or c.isspace() or c in "-'")
+                if letter_count < len(value) * 0.9:  # At least 90% should be letters/spaces/valid punctuation
+                    return False, "Name contains too many special characters"
+                
+                # Reject common sentence starters
+                sentence_starts = ['my ', 'name ', 'called ', 'book', 'want', 'need', 'hello', 'yes', 'no', 'phone']
+                if any(value.lower().startswith(s) for s in sentence_starts):
+                    return False, "Invalid name format - appears to be a sentence"
+                
+                return True, None
             
             elif field_name == 'patient_age':
                 if isinstance(value, int) and 1 <= value <= 120:

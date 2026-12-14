@@ -44,6 +44,8 @@ class BookingWorkflowOrchestrator:
         """
         Initialize booking session when intent detected
         
+        🔥 PHASE 5 FIX: Wrapped with Flask app context for patient lookup
+        
         Args:
             call_id: Unique call ID
             tenant_id: Tenant ID
@@ -53,46 +55,50 @@ class BookingWorkflowOrchestrator:
         Returns:
             BookingStateManager instance
         """
+        from ..app import app
         
-        logger.info(f"[BookingOrch] 🆕 Initializing booking session")
-        logger.info(f"[BookingOrch]    ├─ Call ID: {call_id}")
-        logger.info(f"[BookingOrch]    ├─ Caller: {caller_number}")
-        logger.info(f"[BookingOrch]    └─ Language: {language}")
-        
-        # Create initial booking state
-        booking_state = BookingState(
-            call_id=call_id,
-            tenant_id=tenant_id,
-            caller_number=caller_number,
-            language=language,
-            phase=BookingPhase.PATIENT_LOOKUP,
-        )
-        
-        # Create manager
-        manager = BookingStateManager(booking_state)
-        
-        # Immediately try patient lookup
-        patient_lookup = PatientLookupService.lookup_by_phone(caller_number, tenant_id)
-        
-        if patient_lookup.found:
-            # Existing patient
-            logger.info(f"[BookingOrch] ✅ Existing patient found: {patient_lookup.name}")
-            manager.state.patient_id = patient_lookup.patient_id
-            manager.state.patient_name = patient_lookup.name
-            manager.state.patient_phone = patient_lookup.phone
-            manager.state.patient_age = patient_lookup.age
-            manager.state.patient_gender = patient_lookup.gender
-            manager.state.is_new_patient = False
-            manager.advance_phase(BookingPhase.SERVICE_SELECTION)
-        else:
-            # New patient - need to collect details
-            logger.info(f"[BookingOrch] 🆕 New patient - will collect details")
-            manager.state.is_new_patient = True
-            manager.state.patient_phone = caller_number
-            manager.advance_phase(BookingPhase.PATIENT_DETAILS)
-        
-        logger.info(f"[BookingOrch] ✅ Session initialized, phase: {manager.state.phase.value}")
-        return manager
+        # 🔥 CRITICAL: Wrap with Flask app context to ensure patient lookup works
+        with app.app_context():
+            logger.info(f"[BookingOrch] 🆕 Initializing booking session")
+            logger.info(f"[BookingOrch]    ├─ Call ID: {call_id}")
+            logger.info(f"[BookingOrch]    ├─ Tenant ID: {tenant_id}")
+            logger.info(f"[BookingOrch]    ├─ Caller: {caller_number}")
+            logger.info(f"[BookingOrch]    └─ Language: {language}")
+            
+            # Create initial booking state
+            booking_state = BookingState(
+                call_id=call_id,
+                tenant_id=tenant_id,
+                caller_number=caller_number,
+                language=language,
+                phase=BookingPhase.PATIENT_LOOKUP,
+            )
+            
+            # Create manager
+            manager = BookingStateManager(booking_state)
+            
+            # Immediately try patient lookup
+            patient_lookup = PatientLookupService.lookup_by_phone(caller_number, tenant_id)
+            
+            if patient_lookup.found:
+                # Existing patient
+                logger.info(f"[BookingOrch] ✅ Existing patient found: {patient_lookup.name}")
+                manager.state.patient_id = patient_lookup.patient_id
+                manager.state.patient_name = patient_lookup.name
+                manager.state.patient_phone = patient_lookup.phone
+                manager.state.patient_age = patient_lookup.age
+                manager.state.patient_gender = patient_lookup.gender
+                manager.state.is_new_patient = False
+                manager.advance_phase(BookingPhase.SERVICE_SELECTION)
+            else:
+                # New patient - need to collect details
+                logger.info(f"[BookingOrch] 🆕 New patient - will collect details")
+                manager.state.is_new_patient = True
+                manager.state.patient_phone = caller_number
+                manager.advance_phase(BookingPhase.PATIENT_DETAILS)
+            
+            logger.info(f"[BookingOrch] ✅ Session initialized, phase: {manager.state.phase.value}")
+            return manager
     
     @staticmethod
     def process_caller_response(

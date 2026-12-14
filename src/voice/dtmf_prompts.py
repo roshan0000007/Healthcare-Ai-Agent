@@ -492,6 +492,7 @@ async def generate_personalized_greeting_audio(
     try:
         from .personalized_greeting import generate_personalized_greeting
         from ..tts.tts_service import get_tts_service
+        from ..tts.tts_manager import get_tts_manager
         
         # Generate greeting text using personalized greeting generator
         greeting_text = generate_personalized_greeting(
@@ -512,6 +513,14 @@ async def generate_personalized_greeting_audio(
             logger.warning(f"[DTMFPrompts] ⚠️ TTS service not available for personalized greeting")
             # Fall back to generic cached greeting
             return get_greeting_audio(language)
+        
+        # Ensure TTS session exists for this call
+        tts_manager = get_tts_manager()
+        if tts_manager:
+            session = tts_manager.get_session(call_id)
+            if not session:
+                logger.info(f"[DTMFPrompts] 📝 Creating TTS session for {call_id} (language: {language})")
+                tts_manager.create_session(call_id, language=language)
         
         # Convert greeting text to speech
         try:
