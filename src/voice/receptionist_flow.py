@@ -768,16 +768,36 @@ class ReceptionistFlow:
             else:
                 logger.warning(f"[ReceptionistFlow] ⚠️ No audio data from TTS")
             
-            # ========== STEP 4: RESUME LISTENING IMMEDIATELY ==========
-            # Resume listening IMMEDIATELY after transmission starts
-            # Audio continues playing in background while caller can speak
-            await asyncio.sleep(0.1)  # Minimal delay
+            # ========== STEP 4: WAIT FOR PLAYBACK TO COMPLETE ==========
+            # 🔥 PHASE 2 FIX: This is CRITICAL - must wait for audio playback
+            # to complete before resuming listening to prevent next STT from
+            # capturing TTS audio during playback window
             
+            # RTP frames are paced at 20ms intervals (160 bytes @ 8kHz = 20ms per frame)
+            # Audio duration includes all RTP frames + delivery buffer
+            # Total wait = audio duration (all frames transmitted & played) + buffer
+            
+            logger.info(f"[ReceptionistFlow] ⏳ PHASE 2: Waiting for audio playback to complete...")
+            logger.info(f"[ReceptionistFlow]    Expected audio duration: {audio_duration_ms}ms")
+            
+            # Add 150ms buffer for:
+            # - Final RTP frames to reach Asterisk
+            # - Asterisk playback buffering
+            # - Audio device startup latency
+            playback_wait_time_s = (audio_duration_ms + 150) / 1000.0
+            logger.info(f"[ReceptionistFlow]    Total wait time: {playback_wait_time_s:.2f}s ({audio_duration_ms}ms + 150ms buffer)")
+            
+            await asyncio.sleep(playback_wait_time_s)
+            logger.info(f"[ReceptionistFlow] ✅ Audio playback should be complete")
+            
+            # ========== STEP 5: RESUME LISTENING AFTER PLAYBACK ==========
+            # Only resume listening AFTER audio has fully played
+            # This prevents next STT window from capturing TTS audio
             if audio_session:
                 await audio_session.unlock_audio_input_atomic()
                 logger.info(f"[ReceptionistFlow] 🔊 Audio input UNBLOCKED - listening RESUMED!")
-                logger.info(f"[ReceptionistFlow]    ✅ Caller can interrupt or respond NOW")
-                logger.info(f"[ReceptionistFlow]    ℹ️ Audio continues playing (duration: {audio_duration_ms}ms)")
+                logger.info(f"[ReceptionistFlow]    ✅ Caller can now speak or interrupt")
+                logger.info(f"[ReceptionistFlow]    ℹ️ STT window clean - no TTS audio captured")
         
         except Exception as e:
             logger.error(f"[ReceptionistFlow] Error in TTS: {e}", exc_info=True)

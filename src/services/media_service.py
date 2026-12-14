@@ -382,9 +382,16 @@ class MediaSession:
             logger.error(f"[RTP-ENDPOINT] ❌ Error setting remote endpoint: {e}")
             return False
     
-    async def _wait_for_remote_endpoint(self, timeout_seconds: float = 1.5) -> bool:
+    async def _wait_for_remote_endpoint(self, timeout_seconds: float = 2.5) -> bool:
         """
         Wait for Asterisk's ExternalMedia RTP endpoint to be established
+        
+        PHASE 3 FIX: Increased timeout from 1.5s to 2.5s for better reliability
+        - Asterisk ExternalMedia channel initialization: ~200-500ms
+        - Bridge join operation: ~100-300ms  
+        - First RTP packet transmission: ~50-200ms
+        - Total typical: ~350-1000ms
+        - Safety margin: 2.5s timeout ensures we don't fail prematurely
         
         CRITICAL FIX FOR MISSING DTMF MENU:
         - After StasisStart, ExternalMedia channel takes ~200-500ms to initialize
@@ -393,7 +400,7 @@ class MediaSession:
         - This polls for endpoint readiness before transmitting audio
         
         Args:
-            timeout_seconds: Max seconds to wait (default 1.5s)
+            timeout_seconds: Max seconds to wait (default 2.5s)
             
         Returns:
             True if endpoint ready, False on timeout
@@ -467,7 +474,7 @@ class MediaSession:
             # This fixes the missing DTMF menu issue (sending before endpoint initialized)
             if not self.remote_ip or not self.remote_port:
                 logger.info(f"[RTP-TX] ⏳ Remote endpoint not ready yet, waiting...")
-                endpoint_ready = await self._wait_for_remote_endpoint(timeout_seconds=1.5)
+                endpoint_ready = await self._wait_for_remote_endpoint(timeout_seconds=2.5)
                 
                 if not endpoint_ready:
                     logger.error(f"[RTP-TX] ❌ Remote endpoint not ready after timeout")

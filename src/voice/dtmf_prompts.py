@@ -518,8 +518,7 @@ async def generate_personalized_greeting_audio(
             result = await tts_service.convert_response_to_speech(
                 call_id=call_id,
                 text=greeting_text,
-                language=language,
-                speaker_rate=1.0
+                language=language
             )
             
             if result.get('success') and result.get('audio_data'):

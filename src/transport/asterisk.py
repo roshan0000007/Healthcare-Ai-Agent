@@ -595,9 +595,54 @@ async def register_default_handlers():
         async def handle_channel_dtmf_received(event: Dict[str, Any]) -> bool:
             return await route_ari_event("ChannelDtmfReceived", event)
         
+        async def handle_channel_state_change(event: Dict[str, Any]) -> bool:
+            """
+            Handle ChannelStateChange events to extract RTP endpoint from ExternalMedia
+            
+            When ExternalMedia channel is added to bridge, Asterisk sends ChannelStateChange
+            with remote_ip and remote_port information. This passes that to media_service.
+            """
+            try:
+                channel = event.get("channel", {})
+                channel_id = channel.get("id", "unknown")
+                
+                # Extract the actual call_id from external-<call_id>
+                if channel_id.startswith("external-"):
+                    actual_call_id = channel_id[9:]  # Remove "external-" prefix
+                    
+                    # Check if channel has RTP information
+                    if "remote_ip" in channel and "remote_port" in channel:
+                        remote_ip = channel.get("remote_ip")
+                        remote_port = channel.get("remote_port")
+                        
+                        log.info(f"[RTP-ENDPOINT] 📡 ExternalMedia RTP endpoint discovered:")
+                        log.info(f"[RTP-ENDPOINT]    Channel: {channel_id}")
+                        log.info(f"[RTP-ENDPOINT]    Call ID: {actual_call_id}")
+                        log.info(f"[RTP-ENDPOINT]    Remote: {remote_ip}:{remote_port}")
+                        
+                        # Notify media_service of the RTP endpoint
+                        from ..services.media_service import get_media_service
+                        media_service = get_media_service()
+                        if media_service:
+                            media_session = await media_service.get_session(actual_call_id)
+                            if media_session:
+                                media_session.set_remote_endpoint(remote_ip, remote_port)
+                                log.info(f"[RTP-ENDPOINT] ✅ Media session updated with RTP endpoint")
+                            else:
+                                log.warning(f"[RTP-ENDPOINT] ⚠️  Media session not found for {actual_call_id}")
+                        else:
+                            log.warning(f"[RTP-ENDPOINT] ⚠️  Media service not available")
+                    
+                    return True
+            except Exception as e:
+                log.error(f"[RTP-ENDPOINT] Error handling ChannelStateChange: {e}", exc_info=True)
+            
+            return False
+        
         register_event_handler("StasisStart", handle_stasis_start)
         register_event_handler("StasisEnd", handle_stasis_end)
         register_event_handler("ChannelDtmfReceived", handle_channel_dtmf_received)
+        register_event_handler("ChannelStateChange", handle_channel_state_change)
         
         # Verify all three are registered
         required_types = ["StasisStart", "StasisEnd", "ChannelDtmfReceived"]
