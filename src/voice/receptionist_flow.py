@@ -1627,6 +1627,12 @@ Use real data provided above. Never make up information."""
                 except Exception as buffer_flush_error:
                     logger.warning(f"[ReceptionistFlow] ⚠️ Could not flush STT buffer: {buffer_flush_error}")
                 
+                # 🔥 NEW: Brief settling period (200ms) for audio buffer to stabilize
+                # This ensures fresh caller audio starts arriving cleanly after TTS ends
+                # Prevents the STT silence timer from getting confused by TTS remnants
+                await asyncio.sleep(0.2)
+                logger.info(f"[ReceptionistFlow] ⏳ Buffer settling complete (200ms)")
+                
                 pipeline_logger.end_stage(ResponsePipelineStage.LISTENING_RESUME)
                 logger.info(f"[ReceptionistFlow] 🔊 Audio input UNBLOCKED - listening RESUMED!")
                 logger.info(f"[ReceptionistFlow]    ├─ ✅ Caller can now speak or interrupt")

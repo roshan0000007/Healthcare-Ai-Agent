@@ -319,7 +319,7 @@ async def start_conversation_orchestrator(call_id: str, language: str = "en") ->
 
 
 async def _wait_for_complete_utterance(call_id: str, stt_manager, min_speech_ms: int = 300, 
-                                      silence_timeout_ms: int = 1200, max_utterance_ms: int = 15000) -> bytes:
+                                      silence_timeout_ms: int = 800, max_utterance_ms: int = 15000) -> bytes:
     """
     Wait for complete caller utterance using robust silence detection
     
@@ -328,8 +328,11 @@ async def _wait_for_complete_utterance(call_id: str, stt_manager, min_speech_ms:
     2. Track "last frame time" - when was the most recent frame received
     3. Only return when BOTH conditions met:
        - We have enough speech (min 300ms)
-       - We've had 1200ms of SILENCE (no new frames) since last audio
+       - We've had 800ms of SILENCE (no new frames) since last audio (reduced from 1200ms)
     4. Max 15s fallback for safety
+    
+    🔥 OPTIMIZATION: Reduced silence timeout from 1200ms to 800ms for faster response restart
+    This allows listening to resume within 2 seconds instead of 7-8 seconds.
     
     This prevents cutting off on brief network pauses within a sentence.
     """
