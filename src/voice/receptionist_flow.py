@@ -130,6 +130,33 @@ class ReceptionistFlow:
             True if booking intent detected
         """
         try:
+            # 🔥 NEW: Check conversation context - if we just asked "which test", test name = booking intent
+            if self.context and self.context.conversation_history:
+                last_assistant_msg = None
+                for msg in reversed(self.context.conversation_history[-5:]):  # Check last 5 messages
+                    if msg.get('speaker') == 'assistant' or msg.get('sender') == 'AGENT':
+                        last_assistant_msg = msg.get('text', '').lower()
+                        break
+                
+                # If last message asked about booking/selecting test/package, and caller provided one
+                booking_context_phrases = [
+                    'which test',
+                    'which service',
+                    'which package',
+                    'book',
+                    'select',
+                    'choose',
+                    'want to book',
+                    'schedule',
+                    'appointment',
+                ]
+                
+                if last_assistant_msg and any(phrase in last_assistant_msg for phrase in booking_context_phrases):
+                    # We just asked "which test", so caller's response = booking intent
+                    logger.info(f"[ReceptionistFlow] 📅 BOOKING INTENT (from context: test/service name provided after selection question)")
+                    logger.info(f"[ReceptionistFlow]    Last message asked about booking, caller responded with: '{caller_text}'")
+                    return True
+            
             # 🔥 NEW: Use multilingual intent engine first
             from src.services.multilingual_intent_engine import MultilingualIntentEngine, PrimaryIntent
             
