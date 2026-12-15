@@ -44,9 +44,9 @@ VALUES (
     'Thank you for choosing Apollo. Your booking reference is {ref}. You will receive an SMS confirmation shortly.',
     'अपोलो को चुनने के लिए धन्यवाद। आपका बुकिंग संदर्भ {ref} है।',
     'Apollo बेছे नेওয়ার জন्য ধন्यবাद। আপনার বুকিং রেফারেন্স {ref}।',
-    'Priya',
-    'Priya',
-    'Priya',
+    'shubh',
+    'shubh',
+    'shubh',
     '{"areas":["Mumbai","Bangalore","Delhi"]}',
     '{"start":"8:00 AM","end":"8:00 PM"}'
 );
@@ -355,7 +355,7 @@ VALUES (1, 'APL001', 'Rajesh Kumar', '+919876543210', 45, 'M');
 
 PATIENT #2:
 INSERT INTO patients (tenant_id, uhid, name, mobile_e164, age, gender)
-VALUES (1, 'APL002', 'Priya Singh', '+919876543211', 35, 'F');
+VALUES (1, 'APL002', 'shubh Singh', '+919876543211', 35, 'F');
 
 PATIENT #3:
 INSERT INTO patients (tenant_id, uhid, name, mobile_e164, age, gender)

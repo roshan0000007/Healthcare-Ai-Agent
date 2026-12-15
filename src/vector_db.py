@@ -598,3 +598,137 @@ class VectorDatabase:
         except Exception as e:
             logger.error(f"Error getting safe reply: {e}")
             return None
+
+    @staticmethod
+    def semantic_search(
+        query: str,
+        collection_names: Optional[List[str]] = None,
+        language: str = 'en',
+        tenant_id: Optional[int] = None,
+        n_results: int = 5,
+    ) -> List[Dict]:
+        """
+        🔥 UNIFIED SEMANTIC SEARCH across multiple collections
+        Perfect for LLM queries - searches all relevant data at once
+        
+        Args:
+            query: User query or question
+            collection_names: List of collections to search (default: all)
+            language: Language code ('en', 'hi', 'bn')
+            tenant_id: Optional tenant ID filter
+            n_results: Number of results per collection
+        
+        Returns:
+            Combined ranked results with metadata
+        """
+        if collection_names is None:
+            collection_names = ["tests", "packages", "faq"]
+        
+        all_results = []
+        
+        for collection_name in collection_names:
+            try:
+                collection = chroma_client.get_collection(collection_name)
+                
+                # Build where filter
+                where_filter = {"language": {"$eq": language}}
+                if tenant_id is not None and collection_name in ["tests", "packages"]:
+                    where_filter = {
+                        "$and": [
+                            {"language": {"$eq": language}},
+                            {"tenant_id": {"$eq": tenant_id}},
+                        ]
+                    }
+                
+                results = collection.query(
+                    query_texts=[query],
+                    n_results=n_results,
+                    where=where_filter if isinstance(where_filter, dict) and len(where_filter) > 1 or (isinstance(where_filter, dict) and len(where_filter) == 1 and "$and" not in where_filter) else None if collection_name not in ["tests", "packages"] else where_filter,
+                )
+                
+                if results and results.get('ids') and len(results['ids']) > 0:
+                    for i, doc_id in enumerate(results['ids'][0]):
+                        metadata = results['metadatas'][0][i] if i < len(results['metadatas'][0]) else {}
+                        score = 1 - (results['distances'][0][i] if 'distances' in results and i < len(results['distances'][0]) else 0)
+                        
+                        all_results.append({
+                            'collection': collection_name,
+                            'doc_id': doc_id,
+                            'score': score,
+                            'document': results['documents'][0][i] if i < len(results['documents'][0]) else '',
+                            'metadata': metadata,
+                        })
+            
+            except Exception as e:
+                logger.warning(f"Error searching {collection_name}: {e}")
+                continue
+        
+        # Sort by score (descending)
+        all_results.sort(key=lambda x: x['score'], reverse=True)
+        
+        return all_results[:n_results * 2]  # Return top results across all collections
+
+    @staticmethod
+    def search_knowledge_base(
+        query: str,
+        language: str = 'en',
+        tenant_id: Optional[int] = None,
+    ) -> Dict:
+        """
+        🔥 LLM-FRIENDLY KNOWLEDGE BASE SEARCH
+        Returns structured data perfect for LLM context injection
+        
+        Args:
+            query: User question or intent
+            language: Language code
+            tenant_id: Tenant ID for filtering
+        
+        Returns:
+            Dict with organized results:
+            {
+                'tests': [...],
+                'packages': [...],
+                'faqs': [...],
+                'general_info': '...',
+            }
+        """
+        result = {
+            'query': query,
+            'language': language,
+            'tests': [],
+            'packages': [],
+            'faqs': [],
+        }
+        
+        try:
+            # Search tests
+            test_results = VectorDatabase.search_tests(
+                query=query,
+                language=language,
+                tenant_id=tenant_id if tenant_id else 1,
+                n_results=3,
+            )
+            result['tests'] = test_results
+            
+            # Search packages
+            package_results = VectorDatabase.search_packages(
+                query=query,
+                language=language,
+                tenant_id=tenant_id if tenant_id else 1,
+                n_results=3,
+            )
+            result['packages'] = package_results
+            
+            # Search FAQs
+            faq_results = VectorDatabase.search_faq(
+                query=query,
+                language=language,
+                n_results=3,
+            )
+            result['faqs'] = faq_results
+            
+            return result
+        
+        except Exception as e:
+            logger.error(f"Error in knowledge base search: {e}")
+            return result

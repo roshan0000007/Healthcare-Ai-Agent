@@ -234,7 +234,7 @@ LLM_MAX_TOKENS = int(os.getenv('LLM_MAX_TOKENS', 256))
 TTS_PROVIDER = os.getenv('TTS_PROVIDER', 'sarvam')
 SARVAM_TTS_MODEL = os.getenv('SARVAM_TTS_MODEL', 'bulbul:v3')
 SARVAM_TTS_SAMPLE_RATE = int(os.getenv('SARVAM_TTS_SAMPLE_RATE', 16000))
-SARVAM_DEFAULT_VOICE = os.getenv('SARVAM_DEFAULT_VOICE', 'priya')
+SARVAM_DEFAULT_VOICE = os.getenv('SARVAM_DEFAULT_VOICE', 'shubh')
 
 # ============================================================
 # THREAD WORKERS

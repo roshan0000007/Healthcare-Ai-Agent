@@ -22,7 +22,7 @@ class CallTTSSession:
     
     call_id: str
     language: str = 'en'
-    voice: str = 'priya'
+    voice: str = 'shubh'
     created_at: datetime = field(default_factory=datetime.utcnow)
     
     # Audio buffer

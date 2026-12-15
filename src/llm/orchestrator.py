@@ -19,6 +19,53 @@ logger = logging.getLogger(__name__)
 
 groq_client = Groq(api_key=GROQ_API_KEY)
 
+# 🔥 VECTOR DATABASE INTEGRATION FOR LLM QUERIES
+# The Vector Database (Chroma) now contains comprehensive embeddings from:
+# - Excel Knowledge Base (Healthcare_Voice_AI_RAG_Knowledge_Base.xlsx)
+#   • 5 Health Packages with descriptions and pricing (multilingual: EN, HI, BN)
+#   • 50 Individual Blood Tests with pricing, fasting requirements, TAT, aliases (multilingual)
+#   • 50 Operational FAQs & Rules with intent tagging (multilingual)
+#
+# HOW TO USE IN LLM RESPONSES:
+#
+# 1. UNIFIED KNOWLEDGE BASE SEARCH (RECOMMENDED):
+#    results = VectorDatabase.search_knowledge_base(
+#        query="customer query here",
+#        language='en',  # 'en', 'hi', or 'bn'
+#        tenant_id=tenant_id
+#    )
+#    # Returns: {'tests': [...], 'packages': [...], 'faqs': [...]}
+#
+# 2. UNIFIED SEMANTIC SEARCH (MULTI-COLLECTION):
+#    all_results = VectorDatabase.semantic_search(
+#        query="what does customer want",
+#        language='en',
+#        tenant_id=tenant_id,
+#        n_results=5
+#    )
+#    # Returns: Combined ranked results across all collections
+#
+# 3. SPECIFIC COLLECTION SEARCH:
+#    - VectorDatabase.search_tests(query, language, tenant_id, n_results)
+#    - VectorDatabase.search_packages(query, language, tenant_id, n_results)
+#    - VectorDatabase.search_faq(query, language, n_results)
+#
+# EXAMPLE LLM CONTEXT INJECTION:
+#
+# System prompt should include:
+# """
+# You have access to a knowledge base with:
+# - Health packages and their pricing
+# - 50+ blood tests with requirements
+# - FAQs about home collection, fasting, results
+#
+# When answering customer queries:
+# 1. First retrieve context using the vector database
+# 2. Use the retrieved context to answer accurately
+# 3. Always cite package/test names correctly
+# 4. Provide multilingual responses as needed
+# """
+
 
 class SemanticSearchEngine:
     """Semantic search using vector database for better understanding"""

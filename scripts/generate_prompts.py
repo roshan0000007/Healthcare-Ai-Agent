@@ -90,7 +90,7 @@ async def generate_prompts():
                 inputs=[prompt_data['text']],
                 target_language_code=prompt_data['lang'],
                 model=SARVAM_TTS_MODEL,
-                speaker_name='priya' if prompt_data['lang'] == 'en' else 'priya',
+                speaker_name='shubh' if prompt_data['lang'] == 'en' else 'shubh',
                 pitch=1.0,
                 pace=1.0,
                 loudness=1.0

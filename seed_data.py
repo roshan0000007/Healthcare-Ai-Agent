@@ -8,6 +8,8 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 import json
 import logging
+import pandas as pd
+import os
 
 logger = logging.getLogger(__name__)
 
@@ -256,14 +258,247 @@ TEST_RELATIONS = [
 # Demo Patients
 DEMO_PATIENTS = [
     {'uhid': 'APL001', 'name': 'Rajesh Kumar', 'mobile': '+919876543210', 'age': 45, 'gender': 'M'},
-    {'uhid': 'APL002', 'name': 'Priya Singh', 'mobile': '+919876543211', 'age': 35, 'gender': 'F'},
+    {'uhid': 'APL002', 'name': 'shubh Singh', 'mobile': '+919876543211', 'age': 35, 'gender': 'F'},
     {'uhid': 'APL003', 'name': 'Amit Patel', 'mobile': '+919876543212', 'age': 52, 'gender': 'M'},
     {'uhid': 'APL004', 'name': 'Sneha Sharma', 'mobile': '+919876543213', 'age': 28, 'gender': 'F'},
     {'uhid': 'APL005', 'name': 'Vikas Gupta', 'mobile': '+919876543214', 'age': 60, 'gender': 'M'},
 ]
 
 
-def seed_database():
+def load_and_embed_excel_data(tenant_id: int) -> None:
+    """Load data from Excel file and add to vector database with embeddings"""
+    
+    excel_file = 'Healthcare_Voice_AI_RAG_Knowledge_Base.xlsx'
+    
+    if not os.path.exists(excel_file):
+        logger.warning(f"⚠️  Excel file {excel_file} not found. Skipping Excel data seeding.")
+        return
+    
+    logger.info("\n📊 Loading Excel Knowledge Base...")
+    from src.vector_db import VectorDatabase
+    
+    try:
+        # 1. Load Health Packages from Excel
+        logger.info("📦 Processing Health Packages sheet...")
+        packages_df = pd.read_excel(excel_file, sheet_name='Health_Packages')
+        
+        for idx, row in packages_df.iterrows():
+            package_id = row.get('package_id', f'PKG_{idx}')
+            package_name = row.get('package_name', '')
+            price = row.get('price_inr', 0)
+            recommended_for = row.get('recommended_for', '')
+            age_group = row.get('age_group', '')
+            
+            # English content
+            included_tests_en = row.get('included_tests_en', '')
+            prep_en = row.get('prep_instructions_en', '')
+            rag_card_en = row.get('rag_card_text', '')
+            keywords = row.get('keywords_aliases', '')
+            
+            # Hindi content
+            included_tests_hi = row.get('included_tests_hi', '')
+            prep_hi = row.get('prep_instructions_hi', '')
+            
+            # Bengali content
+            included_tests_bn = row.get('included_tests_bn', '')
+            prep_bn = row.get('prep_instructions_bn', '')
+            
+            # Create comprehensive embedding text for each language
+            text_en = f"Package: {package_name}. Price: {price} INR. Recommended for: {recommended_for}. Age group: {age_group}. Included tests: {included_tests_en}. Preparation: {prep_en}. {rag_card_en}"
+            text_hi = f"पैकेज: {package_name}. कीमत: {price} रुपये। किसके लिए अनुशंसित: {recommended_for}। आयु समूह: {age_group}। शामिल परीक्षण: {included_tests_hi}। तैयारी: {prep_hi}"
+            text_bn = f"প্যাকেজ: {package_name}। মূল্য: {price} টাকা। জন্য সুপারিশ: {recommended_for}। বয়স গ্রুপ: {age_group}। অন্তর্ভুক্ত পরীক্ষা: {included_tests_bn}। প্রস্তুতি: {prep_bn}"
+            
+            # Add to vector DB in English
+            VectorDatabase.add_package_document(
+                package_id=package_id,
+                package_code=package_name,
+                name=package_name,
+                description=text_en,
+                language='en',
+                tenant_id=tenant_id,
+            )
+            
+            # Add to vector DB in Hindi
+            VectorDatabase.add_package_document(
+                package_id=package_id,
+                package_code=package_name,
+                name=package_name,
+                description=text_hi,
+                language='hi',
+                tenant_id=tenant_id,
+            )
+            
+            # Add to vector DB in Bengali
+            VectorDatabase.add_package_document(
+                package_id=package_id,
+                package_code=package_name,
+                name=package_name,
+                description=text_bn,
+                language='bn',
+                tenant_id=tenant_id,
+            )
+        
+        logger.info(f"✅ Embedded {len(packages_df)} health packages from Excel")
+        
+        # 2. Load Individual Blood Tests from Excel
+        logger.info("🩸 Processing Individual Blood Tests sheet...")
+        tests_df = pd.read_excel(excel_file, sheet_name='Individual_Blood_Tests')
+        
+        for idx, row in tests_df.iterrows():
+            test_id = row.get('test_id', f'TEST_{idx}')
+            test_name_en = row.get('test_name_en', '')
+            category = row.get('category', '')
+            price = row.get('price_inr', 0)
+            fasting = row.get('fasting_required', 'No')
+            home_collection = row.get('home_collection', 'Yes')
+            tat = row.get('report_tat', '')
+            aliases = row.get('aliases_multilingual', '')
+            
+            # English content
+            spoken_summary_en = row.get('spoken_summary_en', '')
+            rag_card_en = row.get('rag_card_text', '')
+            
+            # Hindi content
+            spoken_summary_hi = row.get('spoken_summary_hi', '')
+            
+            # Bengali content
+            spoken_summary_bn = row.get('spoken_summary_bn', '')
+            
+            # Create comprehensive embedding text for each language
+            text_en = f"Test: {test_name_en}. Category: {category}. Price: {price} INR. Fasting: {fasting}. Home collection: {home_collection}. TAT: {tat}. Summary: {spoken_summary_en}. {rag_card_en}. Aliases: {aliases}"
+            text_hi = f"परीक्षण: {test_name_en}। श्रेणी: {category}। कीमत: {price} रुपये। उपवास: {fasting}। होम कलेक्शन: {home_collection}। सारांश: {spoken_summary_hi}"
+            text_bn = f"পরীক্ষা: {test_name_en}। বিভাগ: {category}। মূল্য: {price} টাকা। উপবাস: {fasting}। হোম সংগ্রহ: {home_collection}। সারাংশ: {spoken_summary_bn}"
+            
+            # Add to vector DB in English
+            VectorDatabase.add_test_document(
+                test_id=test_id,
+                test_code=test_id,
+                name=test_name_en,
+                description=text_en,
+                aliases=aliases.split(';') if isinstance(aliases, str) else [],
+                language='en',
+                tenant_id=tenant_id,
+            )
+            
+            # Add to vector DB in Hindi
+            VectorDatabase.add_test_document(
+                test_id=test_id,
+                test_code=test_id,
+                name=test_name_en,
+                description=text_hi,
+                aliases=aliases.split(';') if isinstance(aliases, str) else [],
+                language='hi',
+                tenant_id=tenant_id,
+            )
+            
+            # Add to vector DB in Bengali
+            VectorDatabase.add_test_document(
+                test_id=test_id,
+                test_code=test_id,
+                name=test_name_en,
+                description=text_bn,
+                aliases=aliases.split(';') if isinstance(aliases, str) else [],
+                language='bn',
+                tenant_id=tenant_id,
+            )
+        
+        logger.info(f"✅ Embedded {len(tests_df)} individual blood tests from Excel")
+        
+        # 3. Load FAQs and Rules from Operational_FAQs_and_Rules sheet
+        logger.info("❓ Processing Operational FAQs and Rules sheet...")
+        faqs_df = pd.read_excel(excel_file, sheet_name='Operational_FAQs_and_Rules')
+        
+        for idx, row in faqs_df.iterrows():
+            faq_id = row.get('faq_id', f'FAQ_{idx}')
+            intent_tag = row.get('intent_tag', '')
+            
+            # English content
+            question_en = row.get('question_en', '')
+            answer_en = row.get('answer_en', '')
+            
+            # Hindi content
+            question_hi = row.get('question_hi', '')
+            answer_hi = row.get('answer_hi', '')
+            
+            # Bengali content
+            question_bn = row.get('question_bn', '')
+            answer_bn = row.get('answer_bn', '')
+            
+            # Create comprehensive embedding text for each language
+            text_en = f"Q: {question_en} A: {answer_en} Category: {intent_tag}"
+            text_hi = f"प्र: {question_hi} उ: {answer_hi}"
+            text_bn = f"প्র: {question_bn} উ: {answer_bn}"
+            
+            # Add to vector DB in English
+            collection_name = "faq"
+            try:
+                from src.vector_db import chroma_client
+                collection = chroma_client.get_collection(collection_name)
+                doc_id = f"excel_faq_{faq_id}_en"
+                collection.add(
+                    ids=[doc_id],
+                    documents=[text_en],
+                    metadatas=[{
+                        'type': 'faq',
+                        'faq_id': faq_id,
+                        'intent_tag': intent_tag,
+                        'language': 'en',
+                        'tenant_id': tenant_id,
+                        'source': 'excel',
+                    }],
+                )
+            except Exception as e:
+                logger.warning(f"Could not add English FAQ {faq_id}: {e}")
+            
+            # Add to vector DB in Hindi
+            try:
+                from src.vector_db import chroma_client
+                collection = chroma_client.get_collection(collection_name)
+                doc_id = f"excel_faq_{faq_id}_hi"
+                collection.add(
+                    ids=[doc_id],
+                    documents=[text_hi],
+                    metadatas=[{
+                        'type': 'faq',
+                        'faq_id': faq_id,
+                        'intent_tag': intent_tag,
+                        'language': 'hi',
+                        'tenant_id': tenant_id,
+                        'source': 'excel',
+                    }],
+                )
+            except Exception as e:
+                logger.warning(f"Could not add Hindi FAQ {faq_id}: {e}")
+            
+            # Add to vector DB in Bengali
+            try:
+                from src.vector_db import chroma_client
+                collection = chroma_client.get_collection(collection_name)
+                doc_id = f"excel_faq_{faq_id}_bn"
+                collection.add(
+                    ids=[doc_id],
+                    documents=[text_bn],
+                    metadatas=[{
+                        'type': 'faq',
+                        'faq_id': faq_id,
+                        'intent_tag': intent_tag,
+                        'language': 'bn',
+                        'tenant_id': tenant_id,
+                        'source': 'excel',
+                    }],
+                )
+            except Exception as e:
+                logger.warning(f"Could not add Bengali FAQ {faq_id}: {e}")
+        
+        logger.info(f"✅ Embedded {len(faqs_df)} FAQs and rules from Excel")
+        
+        logger.info("\n✨ Excel knowledge base successfully embedded in vector database!")
+        
+    except Exception as e:
+        logger.error(f"❌ Error loading Excel data: {e}", exc_info=True)
+
+
+
     """Seed database with initial data"""
     
     with app.app_context():
@@ -502,6 +737,11 @@ def seed_database():
             VectorDatabase._add_prep_rules()
             VectorDatabase._add_intent_examples()
             VectorDatabase._add_safe_replies()
+            
+            # 🔥 NEW: Load and embed Excel knowledge base data
+            logger.info("\n" + "="*80)
+            load_and_embed_excel_data(apollo.id)
+            logger.info("="*80)
             
             logger.info("\n✓ Database seeding completed successfully!")
             logger.info("\nSample credentials:")

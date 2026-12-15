@@ -136,12 +136,7 @@ class ReceptionistFlow:
         # 🔥 NEW: Booking workflow manager
         self.booking_manager = None
         
-<<<<<<< HEAD
-        logger.info(f"[ReceptionistFlow] ✅ Initialized for call {call_id} (language: {language})")
-=======
-        logger.info(f"[ReceptionistFlow] Initialized for call {call_id} in {language}")
->>>>>>> a0c1e1a (booking flow)
-    
+        logger.info(f"[ReceptionistFlow] Initialized for call {call_id} in {language}")    
     async def start_call(self) -> str:
         """Start call with greeting and opening prompt"""
         try:
@@ -200,20 +195,6 @@ class ReceptionistFlow:
             self.context.full_conversation_text += f"Customer: {response_text}\n"
             
             # 🔥 CHECK IF BOOKING INTENT
-<<<<<<< HEAD
-            from ..services.booking_workflow_service import BookingWorkflowService
-            is_booking_intent = BookingWorkflowService.detect_booking_intent(
-                response_text, 
-                language=self.language
-            )
-            
-            if is_booking_intent and not self.booking_manager:
-                logger.info(f"[ReceptionistFlow] 🎯 BOOKING INTENT DETECTED - Initializing booking workflow")
-                try:
-                    self.booking_manager = BookingState(
-                        call_id=self.call_id,
-                        language=self.language,
-=======
             is_booking_intent = await self._detect_booking_intent(response_text)
             
             if is_booking_intent and not self.booking_manager:
@@ -226,9 +207,7 @@ class ReceptionistFlow:
                     self.booking_manager = BookingWorkflowOrchestrator.initialize_booking_session(
                         caller_number=response_text,  # Will be overridden by actual caller number
                         language=self.language,
-                        tenant_id=self.tenant_id,
->>>>>>> a0c1e1a (booking flow)
-                    )
+                        tenant_id=self.tenant_id,                    )
                     logger.info(f"[ReceptionistFlow] ✅ Booking workflow started")
                 except Exception as booking_init_error:
                     logger.error(f"[ReceptionistFlow] ❌ Could not initialize booking: {booking_init_error}")
@@ -237,74 +216,6 @@ class ReceptionistFlow:
             # 🔥 PROCESS BOOKING WORKFLOW IF ACTIVE
             if self.booking_manager:
                 logger.info(f"[ReceptionistFlow] 📋 In booking workflow")
-<<<<<<< HEAD
-                
-                try:
-                    # Get next field to collect
-                    next_field = BookingWorkflowService.get_next_missing_field(self.booking_manager)
-                    
-                    if not next_field:
-                        logger.info(f"[ReceptionistFlow] ✅ All booking details collected - confirming")
-                        
-                        # Validate booking details
-                        is_valid, error_msg = BookingWorkflowService.validate_booking_details(self.booking_manager)
-                        
-                        if not is_valid:
-                            error_response = f"There's an issue with your booking: {error_msg}. Let's try again."
-                            logger.error(f"[ReceptionistFlow] ❌ Booking validation failed: {error_msg}")
-                            self.booking_manager = None
-                            await self._synthesize_and_send(error_response, "booking_error")
-                            return error_response
-                        
-                        # Generate confirmation message (multilingual)
-                        confirmation = BookingWorkflowService.generate_confirmation_summary(
-                            self.booking_manager, 
-                            language=self.language
-                        )
-                        
-                        logger.info(f"[ReceptionistFlow] ✅ Booking ready for confirmation")
-                        
-                        # Add to conversation history
-                        self.context.conversation_history.append({
-                            "turn": self.context.turn_count,
-                            "speaker": "assistant",
-                            "text": confirmation
-                        })
-                        self.context.full_conversation_text += f"Assistant: {confirmation}\n"
-                        
-                        # Clear booking manager
-                        self.booking_manager = None
-                        
-                        # Play confirmation
-                        logger.info(f"[ReceptionistFlow] 🎙️ Playing booking confirmation")
-                        await self._synthesize_and_send(confirmation, "booking_confirmation")
-                        logger.info(f"[ReceptionistFlow] ✅ Booking flow complete")
-                        
-                        return confirmation
-                    
-                    # Parse caller response for current field
-                    parsed_value = BookingWorkflowService.parse_caller_response(
-                        response_text,
-                        next_field,
-                        language=self.language
-                    )
-                    
-                    if parsed_value:
-                        # Update booking state with parsed value
-                        setattr(self.booking_manager, next_field, parsed_value)
-                        logger.info(f"[ReceptionistFlow] 📝 Updated {next_field} = {parsed_value}")
-                    else:
-                        logger.warning(f"[ReceptionistFlow] ⚠️ Could not parse {next_field} from: {response_text}")
-                    
-                    # Ask next question
-                    next_question = BookingWorkflowService.get_field_prompt(
-                        next_field,
-                        language=self.language
-                    )
-                    
-                    if next_question:
-                        logger.info(f"[ReceptionistFlow] ❓ Next booking question for {next_field}")
-=======
                 from ..services.booking_workflow_orchestrator import BookingWorkflowOrchestrator
                 from ..services.booking_state_manager import BookingPhase
                 
@@ -376,7 +287,6 @@ class ReceptionistFlow:
                     
                     if next_question:
                         logger.info(f"[ReceptionistFlow] ❓ Next booking question")
->>>>>>> a0c1e1a (booking flow)
                         self.context.conversation_history.append({
                             "turn": self.context.turn_count,
                             "speaker": "assistant",
@@ -426,8 +336,6 @@ class ReceptionistFlow:
             self.context.full_conversation_text += f"Assistant: {fallback}\n"
             return fallback
     
-<<<<<<< HEAD
-=======
     async def _detect_booking_intent(self, caller_text: str) -> bool:
         """Detect if caller wants to book"""
         try:
@@ -533,8 +441,6 @@ class ReceptionistFlow:
             logger.info(f"[ReceptionistFlow] Using fallback: '{fallback}'")
             return fallback
 
-    
->>>>>>> a0c1e1a (booking flow)
     def _get_opening_prompt(self) -> str:
         """Get natural opening prompt"""
         prompts = self.flow_config['opening_prompts']
