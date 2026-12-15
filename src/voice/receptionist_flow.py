@@ -124,9 +124,9 @@ class ReceptionistFlow:
         self.tenant_id = tenant_id
         self.context = ConversationContext(call_id=call_id, language=language)
         
-        # TTS Service
-        from ..services.media_service import MediaService
-        self.tts_service = MediaService.get_tts_service()
+        # TTS Service - Get from tts_service module, not MediaService
+        from ..tts.tts_service import get_tts_service
+        self.tts_service = get_tts_service()
         
         # Flow configuration
         self.flow_config = RECEPTIONIST_FLOW.get(language, RECEPTIONIST_FLOW['en'])

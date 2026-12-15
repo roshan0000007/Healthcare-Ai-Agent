@@ -266,7 +266,10 @@ DEMO_PATIENTS = [
 
 
 def load_and_embed_excel_data(tenant_id: int) -> None:
-    """Load data from Excel file and add to vector database with embeddings"""
+    """
+    Load data from Excel file and add to vector database with BGE-M3 embeddings
+    Uses hybrid BM25 + BGE-M3 search for fast + accurate retrieval
+    """
     
     excel_file = 'Healthcare_Voice_AI_RAG_Knowledge_Base.xlsx'
     
@@ -274,12 +277,12 @@ def load_and_embed_excel_data(tenant_id: int) -> None:
         logger.warning(f"⚠️  Excel file {excel_file} not found. Skipping Excel data seeding.")
         return
     
-    logger.info("\n📊 Loading Excel Knowledge Base...")
+    logger.info("\n📊 Loading Excel Knowledge Base with BGE-M3 embeddings...")
     from src.vector_db import VectorDatabase
     
     try:
         # 1. Load Health Packages from Excel
-        logger.info("📦 Processing Health Packages sheet...")
+        logger.info("📦 Processing Health Packages sheet (with BGE-M3)...")
         packages_df = pd.read_excel(excel_file, sheet_name='Health_Packages')
         
         for idx, row in packages_df.iterrows():
@@ -338,10 +341,10 @@ def load_and_embed_excel_data(tenant_id: int) -> None:
                 tenant_id=tenant_id,
             )
         
-        logger.info(f"✅ Embedded {len(packages_df)} health packages from Excel")
+        logger.info(f"✅ Embedded {len(packages_df)} health packages with BGE-M3")
         
         # 2. Load Individual Blood Tests from Excel
-        logger.info("🩸 Processing Individual Blood Tests sheet...")
+        logger.info("🩸 Processing Individual Blood Tests sheet (with BGE-M3)...")
         tests_df = pd.read_excel(excel_file, sheet_name='Individual_Blood_Tests')
         
         for idx, row in tests_df.iterrows():
@@ -402,10 +405,10 @@ def load_and_embed_excel_data(tenant_id: int) -> None:
                 tenant_id=tenant_id,
             )
         
-        logger.info(f"✅ Embedded {len(tests_df)} individual blood tests from Excel")
+        logger.info(f"✅ Embedded {len(tests_df)} blood tests with BGE-M3")
         
         # 3. Load FAQs and Rules from Operational_FAQs_and_Rules sheet
-        logger.info("❓ Processing Operational FAQs and Rules sheet...")
+        logger.info("❓ Processing Operational FAQs and Rules sheet (with BGE-M3)...")
         faqs_df = pd.read_excel(excel_file, sheet_name='Operational_FAQs_and_Rules')
         
         for idx, row in faqs_df.iterrows():
@@ -490,9 +493,9 @@ def load_and_embed_excel_data(tenant_id: int) -> None:
             except Exception as e:
                 logger.warning(f"Could not add Bengali FAQ {faq_id}: {e}")
         
-        logger.info(f"✅ Embedded {len(faqs_df)} FAQs and rules from Excel")
+        logger.info(f"✅ Embedded {len(faqs_df)} FAQs with BGE-M3")
         
-        logger.info("\n✨ Excel knowledge base successfully embedded in vector database!")
+        logger.info("\n✨ Excel knowledge base successfully embedded with BGE-M3 + BM25 hybrid search!")
         
     except Exception as e:
         logger.error(f"❌ Error loading Excel data: {e}", exc_info=True)

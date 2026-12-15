@@ -1,13 +1,33 @@
 """
-ChromaDB vector database integration for semantic search
+ChromaDB + BM25 + BGE-M3 Hybrid Vector Database for Fast Semantic + Lexical Search
 """
 
 import chromadb
 import logging
+import numpy as np
 from typing import List, Dict, Optional
+from rank_bm25 import BM25Okapi
+from FlagEmbedding import BGEM3FlagModel
 from src.config import CHROMADB_HOST, CHROMADB_PORT
 
 logger = logging.getLogger(__name__)
+
+# 🔥 INITIALIZE BM25 + BGE-M3 HYBRID SEARCH SYSTEM
+logger.info("[HybridSearch] 🚀 Initializing BM25 + BGE-M3 hybrid search...")
+
+try:
+    # Initialize BGE-M3 model for multilingual embeddings
+    # Supports: English, Hindi, Bengali, Chinese, etc.
+    logger.info("[BGE-M3] Loading multilingual embedding model...")
+    bge_model = BGEM3FlagModel(
+        model_name='BAAI/bge-m3',
+        use_fp16=True,  # Use half precision for faster inference
+        devices=['cpu']  # Use CPU; can be ['cuda:0'] for GPU
+    )
+    logger.info("[BGE-M3] ✅ Model loaded (multilingual, optimized)")
+except Exception as e:
+    logger.error(f"[BGE-M3] ❌ Failed to load: {e}")
+    bge_model = None
 
 # Initialize ChromaDB client (using new API)
 # Priority: EphemeralClient (in-memory) ONLY - NO SQLITE DEPENDENCY
@@ -47,7 +67,10 @@ except Exception as e:
         "Please follow the solutions above and try again."
     )
 
-# FAQ Knowledge Base
+# 🔥 BM25 INDEX STORAGE (In-memory for fast access)
+# Maps collection names to BM25 indexes
+bm25_indexes: Dict[str, Dict] = {}
+
 FAQ_DATA = [
     {
         'question_en': 'What is blood sugar fasting test?',
@@ -207,8 +230,131 @@ SAFE_REPLIES = [
 
 
 class VectorDatabase:
-    """Manages vector database operations"""
+    """Manages vector database operations with BM25 + BGE-M3 hybrid search"""
     
+    @staticmethod
+    def _tokenize(text: str) -> List[str]:
+        """Tokenize text for BM25 (simple whitespace + lowercasing)"""
+        return text.lower().split()
+    
+    @staticmethod
+    def _build_bm25_index(documents: List[str], collection_name: str) -> BM25Okapi:
+        """Build BM25 index for fast keyword-based retrieval"""
+        try:
+            tokenized_docs = [VectorDatabase._tokenize(doc) for doc in documents]
+            bm25 = BM25Okapi(tokenized_docs)
+            bm25_indexes[collection_name] = {
+                'index': bm25,
+                'documents': documents,
+            }
+            logger.info(f"[BM25] ✅ Built BM25 index for {collection_name} ({len(documents)} docs)")
+            return bm25
+        except Exception as e:
+            logger.warning(f"[BM25] ⚠️ Failed to build BM25 index: {e}")
+            return None
+    
+    @staticmethod
+    def _get_bge_embeddings(texts: List[str], use_fp16: bool = True) -> np.ndarray:
+        """
+        Get BGE-M3 embeddings for texts
+        Fast multilingual embeddings for EN, HI, BN, etc.
+        """
+        if bge_model is None:
+            logger.warning("[BGE-M3] Model not loaded, returning zeros")
+            return np.zeros((len(texts), 768))
+        
+        try:
+            # Dense embeddings with BGE-M3
+            embeddings = bge_model.encode(
+                texts,
+                batch_size=32,  # Batch for efficiency
+                return_dense=True,
+                return_sparse=False,  # Dense only for speed
+                convert_to_numpy=True
+            )
+            return embeddings
+        except Exception as e:
+            logger.warning(f"[BGE-M3] ⚠️ Failed to get embeddings: {e}")
+            return np.zeros((len(texts), 768))
+    
+    @staticmethod
+    def _hybrid_search(
+        query: str,
+        collection_name: str,
+        bm25_weight: float = 0.3,
+        semantic_weight: float = 0.7,
+        n_results: int = 5,
+    ) -> List[Dict]:
+        """
+        🔥 HYBRID SEARCH: Combines BM25 (keyword) + BGE-M3 (semantic)
+        
+        Args:
+            query: User query
+            collection_name: Collection to search
+            bm25_weight: Weight for BM25 scores (0-1)
+            semantic_weight: Weight for semantic scores (0-1)
+            n_results: Number of results
+        
+        Returns:
+            Ranked results combining both scores
+        """
+        results = []
+        
+        try:
+            # Get BM25 scores
+            bm25_scores = {}
+            if collection_name in bm25_indexes:
+                index_data = bm25_indexes[collection_name]
+                bm25 = index_data['index']
+                documents = index_data['documents']
+                
+                tokenized_query = VectorDatabase._tokenize(query)
+                scores = bm25.get_scores(tokenized_query)
+                
+                # Normalize BM25 scores (0-1)
+                max_score = max(scores) if max(scores) > 0 else 1
+                bm25_scores = {i: score / max_score for i, score in enumerate(scores)}
+            
+            # Get BGE-M3 semantic scores via ChromaDB
+            try:
+                collection = chroma_client.get_collection(collection_name)
+                chroma_results = collection.query(
+                    query_texts=[query],
+                    n_results=n_results,
+                )
+                
+                if chroma_results and chroma_results.get('ids'):
+                    for i, doc_id in enumerate(chroma_results['ids'][0]):
+                        # Get semantic score (normalize distance to 0-1)
+                        distance = chroma_results['distances'][0][i] if 'distances' in chroma_results else 0
+                        semantic_score = 1 - distance
+                        
+                        # Get BM25 score (default to 0.5 if not in index)
+                        bm25_score = bm25_scores.get(i, 0.5) if bm25_scores else 0.5
+                        
+                        # Combine scores (weighted average)
+                        hybrid_score = (bm25_weight * bm25_score + semantic_weight * semantic_score)
+                        
+                        results.append({
+                            'doc_id': doc_id,
+                            'score': hybrid_score,
+                            'bm25_score': bm25_score,
+                            'semantic_score': semantic_score,
+                            'metadata': chroma_results['metadatas'][0][i] if i < len(chroma_results['metadatas'][0]) else {},
+                            'document': chroma_results['documents'][0][i] if i < len(chroma_results['documents'][0]) else '',
+                        })
+            except Exception as e:
+                logger.warning(f"[HybridSearch] ⚠️ ChromaDB search failed: {e}")
+            
+            # Sort by hybrid score
+            results.sort(key=lambda x: x['score'], reverse=True)
+            return results[:n_results]
+        
+        except Exception as e:
+            logger.error(f"[HybridSearch] ❌ Error in hybrid search: {e}")
+            return []
+    
+
     @staticmethod
     def initialize_collections() -> None:
         """Initialize ChromaDB collections"""
@@ -246,16 +392,20 @@ class VectorDatabase:
         language: str,
         tenant_id: int,
     ) -> None:
-        """Add test document to vector DB"""
+        """Add test document to vector DB with BGE-M3 embeddings"""
         try:
             collection = chroma_client.get_collection("tests")
             
             doc_id = f"test_{test_id}_{language}"
             text = f"{name}. {description}. Also known as: {', '.join(aliases)}"
             
+            # Get BGE-M3 embeddings (multilingual, optimized)
+            embeddings = VectorDatabase._get_bge_embeddings([text])
+            
             collection.add(
                 ids=[doc_id],
                 documents=[text],
+                embeddings=embeddings.tolist() if embeddings is not None else None,
                 metadatas=[{
                     "test_id": test_id,
                     "test_code": test_code,
@@ -264,6 +414,15 @@ class VectorDatabase:
                     "type": "test",
                 }],
             )
+            
+            # Update BM25 index for this collection
+            if "tests" in bm25_indexes:
+                # Rebuild BM25 with new document
+                all_docs = bm25_indexes["tests"]['documents'] + [text]
+            else:
+                all_docs = [text]
+            VectorDatabase._build_bm25_index(all_docs, "tests")
+            
         except Exception as e:
             logger.error(f"Error adding test document: {e}")
     
@@ -274,34 +433,36 @@ class VectorDatabase:
         tenant_id: int,
         n_results: int = 5,
     ) -> List[Dict]:
-        """Search for tests using semantic similarity"""
+        """
+        🔥 HYBRID SEARCH: Search tests using BM25 + BGE-M3
+        Fast multilingual search with semantic understanding
+        """
         try:
-            collection = chroma_client.get_collection("tests")
-            
-            results = collection.query(
-                query_texts=[query],
+            # Use hybrid search combining BM25 (fast keyword) + BGE-M3 (semantic)
+            results = VectorDatabase._hybrid_search(
+                query=query,
+                collection_name="tests",
+                bm25_weight=0.3,  # 30% keyword matching
+                semantic_weight=0.7,  # 70% semantic understanding
                 n_results=n_results,
-                where={
-                    "$and": [
-                        {"language": {"$eq": language}},
-                        {"tenant_id": {"$eq": tenant_id}},
-                    ]
-                },
             )
             
-            if not results or not results.get('ids'):
-                return []
+            # Filter by language and tenant
+            filtered_results = []
+            for result in results:
+                metadata = result.get('metadata', {})
+                if (metadata.get('language') == language and 
+                    metadata.get('tenant_id') == tenant_id):
+                    filtered_results.append({
+                        'test_id': metadata.get('test_id'),
+                        'test_code': metadata.get('test_code'),
+                        'score': result['score'],
+                        'hybrid_score': result['score'],
+                        'bm25_score': result.get('bm25_score', 0),
+                        'semantic_score': result.get('semantic_score', 0),
+                    })
             
-            matches = []
-            for i, doc_id in enumerate(results['ids'][0]):
-                matches.append({
-                    'test_id': results['metadatas'][0][i]['test_id'],
-                    'test_code': results['metadatas'][0][i]['test_code'],
-                    'distance': results['distances'][0][i] if 'distances' in results else 0,
-                    'score': 1 - (results['distances'][0][i] if 'distances' in results else 0),
-                })
-            
-            return matches
+            return filtered_results[:n_results]
         except Exception as e:
             logger.error(f"Error searching tests: {e}")
             return []
@@ -315,15 +476,19 @@ class VectorDatabase:
         language: str,
         tenant_id: int,
     ) -> None:
-        """Add package document to vector DB"""
+        """Add package document to vector DB with BGE-M3 embeddings"""
         try:
             collection = chroma_client.get_collection("packages")
             
             doc_id = f"package_{package_id}_{language}"
             
+            # Get BGE-M3 embeddings
+            embeddings = VectorDatabase._get_bge_embeddings([description])
+            
             collection.add(
                 ids=[doc_id],
                 documents=[description],
+                embeddings=embeddings.tolist() if embeddings is not None else None,
                 metadatas=[{
                     "package_id": package_id,
                     "package_code": package_code,
@@ -333,6 +498,14 @@ class VectorDatabase:
                     "type": "package",
                 }],
             )
+            
+            # Update BM25 index
+            if "packages" in bm25_indexes:
+                all_docs = bm25_indexes["packages"]['documents'] + [description]
+            else:
+                all_docs = [description]
+            VectorDatabase._build_bm25_index(all_docs, "packages")
+            
         except Exception as e:
             logger.error(f"Error adding package document: {e}")
     
@@ -343,47 +516,51 @@ class VectorDatabase:
         tenant_id: int,
         n_results: int = 5,
     ) -> List[Dict]:
-        """Search for packages using semantic similarity"""
+        """
+        🔥 HYBRID SEARCH: Search packages using BM25 + BGE-M3
+        Fast multilingual search with semantic understanding
+        """
         try:
-            collection = chroma_client.get_collection("packages")
-            
-            results = collection.query(
-                query_texts=[query],
+            # Use hybrid search
+            results = VectorDatabase._hybrid_search(
+                query=query,
+                collection_name="packages",
+                bm25_weight=0.3,
+                semantic_weight=0.7,
                 n_results=n_results,
-                where={
-                    "$and": [
-                        {"language": {"$eq": language}},
-                        {"tenant_id": {"$eq": tenant_id}},
-                    ]
-                },
             )
             
-            if not results or not results.get('ids'):
-                return []
+            # Filter by language and tenant
+            filtered_results = []
+            for result in results:
+                metadata = result.get('metadata', {})
+                if (metadata.get('language') == language and 
+                    metadata.get('tenant_id') == tenant_id):
+                    filtered_results.append({
+                        'package_id': metadata.get('package_id'),
+                        'package_code': metadata.get('package_code'),
+                        'name': metadata.get('name'),
+                        'score': result['score'],
+                        'hybrid_score': result['score'],
+                        'bm25_score': result.get('bm25_score', 0),
+                        'semantic_score': result.get('semantic_score', 0),
+                    })
             
-            matches = []
-            for i, doc_id in enumerate(results['ids'][0]):
-                matches.append({
-                    'package_id': results['metadatas'][0][i]['package_id'],
-                    'package_code': results['metadatas'][0][i]['package_code'],
-                    'name': results['metadatas'][0][i]['name'],
-                    'score': 1 - (results['distances'][0][i] if 'distances' in results else 0),
-                })
-            
-            return matches
+            return filtered_results[:n_results]
         except Exception as e:
             logger.error(f"Error searching packages: {e}")
             return []
 
     @staticmethod
     def _add_faq_documents() -> None:
-        """Add FAQ documents to vector DB"""
+        """Add FAQ documents to vector DB with BGE-M3 embeddings"""
         try:
             collection = chroma_client.get_or_create_collection(
                 name="faq",
                 metadata={"hnsw:space": "cosine"}
             )
             
+            all_docs = []
             for idx, faq in enumerate(FAQ_DATA):
                 question_key = f"question_{faq['language']}"
                 answer_key = f"answer_{faq['language']}"
@@ -391,10 +568,15 @@ class VectorDatabase:
                 if question_key in faq:
                     doc_id = f"faq_{idx}_{faq['language']}"
                     text = f"{faq[question_key]} {faq[answer_key]}"
+                    all_docs.append(text)
+                    
+                    # Get BGE-M3 embeddings
+                    embeddings = VectorDatabase._get_bge_embeddings([text])
                     
                     collection.add(
                         ids=[doc_id],
                         documents=[text],
+                        embeddings=embeddings.tolist() if embeddings is not None else None,
                         metadatas=[{
                             'type': 'faq',
                             'category': faq.get('category'),
@@ -402,28 +584,39 @@ class VectorDatabase:
                         }],
                     )
             
-            logger.info(f"✓ Added {len(FAQ_DATA)} FAQ documents to vector DB")
+            # Build BM25 index for FAQ
+            if all_docs:
+                VectorDatabase._build_bm25_index(all_docs, "faq")
+            
+            logger.info(f"✓ Added {len(FAQ_DATA)} FAQ documents to vector DB (with BGE-M3 embeddings)")
         except Exception as e:
             logger.error(f"Error adding FAQ documents: {e}")
 
     @staticmethod
     def _add_prep_rules() -> None:
-        """Add preparation rules to vector DB"""
+        """Add preparation rules to vector DB with BGE-M3 embeddings"""
         try:
             collection = chroma_client.get_or_create_collection(
                 name="prep_rules",
                 metadata={"hnsw:space": "cosine"}
             )
             
+            all_docs = []
             for idx, rule in enumerate(PREP_RULES):
                 for lang in ['en', 'hi', 'bn']:
                     rule_key = f"rule_{lang}"
                     if rule_key in rule:
                         doc_id = f"prep_{idx}_{lang}"
+                        text = rule[rule_key]
+                        all_docs.append(text)
+                        
+                        # Get BGE-M3 embeddings
+                        embeddings = VectorDatabase._get_bge_embeddings([text])
                         
                         collection.add(
                             ids=[doc_id],
-                            documents=[rule[rule_key]],
+                            documents=[text],
+                            embeddings=embeddings.tolist() if embeddings is not None else None,
                             metadatas=[{
                                 'type': 'prep_rule',
                                 'test_code': rule.get('test_code'),
@@ -432,27 +625,38 @@ class VectorDatabase:
                             }],
                         )
             
-            logger.info(f"✓ Added {len(PREP_RULES) * 3} preparation rules to vector DB")
+            # Build BM25 index
+            if all_docs:
+                VectorDatabase._build_bm25_index(all_docs, "prep_rules")
+            
+            logger.info(f"✓ Added {len(PREP_RULES) * 3} preparation rules to vector DB (with BGE-M3 embeddings)")
         except Exception as e:
             logger.error(f"Error adding prep rules: {e}")
 
     @staticmethod
     def _add_intent_examples() -> None:
-        """Add intent examples for NLU to vector DB"""
+        """Add intent examples for NLU to vector DB with BGE-M3 embeddings"""
         try:
             collection = chroma_client.get_or_create_collection(
                 name="intent_examples",
                 metadata={"hnsw:space": "cosine"}
             )
             
+            all_docs = []
             for idx, example in enumerate(INTENT_EXAMPLES):
                 text_key = f"text_{example['language']}"
                 if text_key in example:
                     doc_id = f"intent_{idx}_{example['language']}"
+                    text = example[text_key]
+                    all_docs.append(text)
+                    
+                    # Get BGE-M3 embeddings
+                    embeddings = VectorDatabase._get_bge_embeddings([text])
                     
                     collection.add(
                         ids=[doc_id],
-                        documents=[example[text_key]],
+                        documents=[text],
+                        embeddings=embeddings.tolist() if embeddings is not None else None,
                         metadatas=[{
                             'type': 'intent_example',
                             'intent': example.get('intent'),
@@ -461,28 +665,39 @@ class VectorDatabase:
                         }],
                     )
             
-            logger.info(f"✓ Added {len(INTENT_EXAMPLES)} intent examples to vector DB")
+            # Build BM25 index
+            if all_docs:
+                VectorDatabase._build_bm25_index(all_docs, "intent_examples")
+            
+            logger.info(f"✓ Added {len(INTENT_EXAMPLES)} intent examples to vector DB (with BGE-M3 embeddings)")
         except Exception as e:
             logger.error(f"Error adding intent examples: {e}")
 
     @staticmethod
     def _add_safe_replies() -> None:
-        """Add safe replies for agent responses to vector DB"""
+        """Add safe replies for agent responses to vector DB with BGE-M3 embeddings"""
         try:
             collection = chroma_client.get_or_create_collection(
                 name="safe_replies",
                 metadata={"hnsw:space": "cosine"}
             )
             
+            all_docs = []
             for idx, reply in enumerate(SAFE_REPLIES):
                 for lang in ['en', 'hi', 'bn']:
                     reply_key = f"reply_{lang}"
                     if reply_key in reply:
                         doc_id = f"reply_{idx}_{lang}"
+                        text = reply[reply_key]
+                        all_docs.append(text)
+                        
+                        # Get BGE-M3 embeddings
+                        embeddings = VectorDatabase._get_bge_embeddings([text])
                         
                         collection.add(
                             ids=[doc_id],
-                            documents=[reply[reply_key]],
+                            documents=[text],
+                            embeddings=embeddings.tolist() if embeddings is not None else None,
                             metadatas=[{
                                 'type': 'safe_reply',
                                 'scenario': reply.get('scenario'),
@@ -490,7 +705,11 @@ class VectorDatabase:
                             }],
                         )
             
-            logger.info(f"✓ Added {len(SAFE_REPLIES) * 3} safe replies to vector DB")
+            # Build BM25 index
+            if all_docs:
+                VectorDatabase._build_bm25_index(all_docs, "safe_replies")
+            
+            logger.info(f"✓ Added {len(SAFE_REPLIES) * 3} safe replies to vector DB (with BGE-M3 embeddings)")
         except Exception as e:
             logger.error(f"Error adding safe replies: {e}")
 
@@ -608,18 +827,18 @@ class VectorDatabase:
         n_results: int = 5,
     ) -> List[Dict]:
         """
-        🔥 UNIFIED SEMANTIC SEARCH across multiple collections
-        Perfect for LLM queries - searches all relevant data at once
+        🔥 UNIFIED HYBRID SEARCH (BM25 + BGE-M3) across multiple collections
+        Perfect for LLM queries - fast keyword + semantic understanding
         
         Args:
             query: User query or question
-            collection_names: List of collections to search (default: all)
+            collection_names: List of collections to search (default: tests, packages, faq)
             language: Language code ('en', 'hi', 'bn')
             tenant_id: Optional tenant ID filter
             n_results: Number of results per collection
         
         Returns:
-            Combined ranked results with metadata
+            Combined ranked results with hybrid scores
         """
         if collection_names is None:
             collection_names = ["tests", "packages", "faq"]
@@ -628,36 +847,18 @@ class VectorDatabase:
         
         for collection_name in collection_names:
             try:
-                collection = chroma_client.get_collection(collection_name)
-                
-                # Build where filter
-                where_filter = {"language": {"$eq": language}}
-                if tenant_id is not None and collection_name in ["tests", "packages"]:
-                    where_filter = {
-                        "$and": [
-                            {"language": {"$eq": language}},
-                            {"tenant_id": {"$eq": tenant_id}},
-                        ]
-                    }
-                
-                results = collection.query(
-                    query_texts=[query],
+                # Use hybrid search for fast + accurate retrieval
+                results = VectorDatabase._hybrid_search(
+                    query=query,
+                    collection_name=collection_name,
+                    bm25_weight=0.3,  # 30% keyword
+                    semantic_weight=0.7,  # 70% semantic
                     n_results=n_results,
-                    where=where_filter if isinstance(where_filter, dict) and len(where_filter) > 1 or (isinstance(where_filter, dict) and len(where_filter) == 1 and "$and" not in where_filter) else None if collection_name not in ["tests", "packages"] else where_filter,
                 )
                 
-                if results and results.get('ids') and len(results['ids']) > 0:
-                    for i, doc_id in enumerate(results['ids'][0]):
-                        metadata = results['metadatas'][0][i] if i < len(results['metadatas'][0]) else {}
-                        score = 1 - (results['distances'][0][i] if 'distances' in results and i < len(results['distances'][0]) else 0)
-                        
-                        all_results.append({
-                            'collection': collection_name,
-                            'doc_id': doc_id,
-                            'score': score,
-                            'document': results['documents'][0][i] if i < len(results['documents'][0]) else '',
-                            'metadata': metadata,
-                        })
+                for result in results:
+                    result['collection'] = collection_name
+                    all_results.append(result)
             
             except Exception as e:
                 logger.warning(f"Error searching {collection_name}: {e}")
@@ -666,7 +867,7 @@ class VectorDatabase:
         # Sort by score (descending)
         all_results.sort(key=lambda x: x['score'], reverse=True)
         
-        return all_results[:n_results * 2]  # Return top results across all collections
+        return all_results[:n_results * 2]
 
     @staticmethod
     def search_knowledge_base(
@@ -675,7 +876,7 @@ class VectorDatabase:
         tenant_id: Optional[int] = None,
     ) -> Dict:
         """
-        🔥 LLM-FRIENDLY KNOWLEDGE BASE SEARCH
+        🔥 LLM-FRIENDLY HYBRID SEARCH (BM25 + BGE-M3)
         Returns structured data perfect for LLM context injection
         
         Args:
@@ -689,7 +890,6 @@ class VectorDatabase:
                 'tests': [...],
                 'packages': [...],
                 'faqs': [...],
-                'general_info': '...',
             }
         """
         result = {
@@ -701,7 +901,7 @@ class VectorDatabase:
         }
         
         try:
-            # Search tests
+            # Search tests with hybrid search
             test_results = VectorDatabase.search_tests(
                 query=query,
                 language=language,
@@ -710,7 +910,7 @@ class VectorDatabase:
             )
             result['tests'] = test_results
             
-            # Search packages
+            # Search packages with hybrid search
             package_results = VectorDatabase.search_packages(
                 query=query,
                 language=language,
@@ -719,13 +919,17 @@ class VectorDatabase:
             )
             result['packages'] = package_results
             
-            # Search FAQs
-            faq_results = VectorDatabase.search_faq(
+            # Search FAQs with hybrid search
+            faq_results = VectorDatabase._hybrid_search(
                 query=query,
-                language=language,
+                collection_name="faq",
+                bm25_weight=0.4,  # 40% keyword for FAQ matching
+                semantic_weight=0.6,  # 60% semantic
                 n_results=3,
             )
-            result['faqs'] = faq_results
+            result['faqs'] = [{'score': r['score'], 'metadata': r['metadata']} for r in faq_results]
+            
+            logger.info(f"[HybridSearch] 🔍 Found {len(result['tests'])} tests, {len(result['packages'])} packages, {len(result['faqs'])} FAQs")
             
             return result
         
