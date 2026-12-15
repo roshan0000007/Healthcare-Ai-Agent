@@ -1,79 +1,113 @@
 """
-🎙️ RECEPTIONIST CONVERSATION FLOW ORCHESTRATOR
-Manages smooth, zero-delay conversations in female voice (Priya)
-No awkward pauses, natural transitions, progressive information gathering
+Receptionist Flow - Smooth conversational call handling for Apollo Healthcare AI Agent
+
+FEATURES:
+✅ Zero-delay voice conversation (listening → TTS → listening cycle)
+✅ Booking workflow integration with one-by-one field collection
+✅ Multilingual support (English, Hindi, Bengali)
+✅ Natural language processing for customer input
+✅ Comprehensive logging and conversation history
+✅ Audio gating during TTS playback
 """
 
-import logging
 import asyncio
-from typing import Dict, Optional, List, Any
+import logging
+import random
+from typing import Dict, Any, Optional
 from dataclasses import dataclass, field
-from datetime import datetime
-
-from ..config import (
-    RECEPTIONIST_FLOW,
-    RECEPTIONIST_VOICE,
-    CONVERSATION_TIMINGS,
-    QUICK_RESPONSES,
-)
-from ..tts import get_tts_service
 
 logger = logging.getLogger(__name__)
 
+# ============================================================
+# CONFIG: RECEPTIONIST FLOW
+# ============================================================
+RECEPTIONIST_FLOW = {
+    'en': {
+        'opening_prompts': [
+            "Hello! Welcome to Apollo Healthcare. How can I help you today?",
+            "Hi there! What can I assist you with?",
+            "Hello! What brings you to Apollo Healthcare today?",
+        ],
+        'greeting': "Hello! Welcome to Apollo Healthcare."
+    },
+    'hi': {
+        'opening_prompts': [
+            "नमस्ते! अपोलो हेल्थकेयर में स्वागत है। आज आपको कैसे मदद कर सकते हैं?",
+            "नमस्ते! आपको क्या सहायता चाहिए?",
+        ],
+        'greeting': "नमस्ते! अपोलो हेल्थकेयर में आपका स्वागत है।"
+    },
+    'bn': {
+        'opening_prompts': [
+            "নমস্কার! অ্যাপোলো হেলথকেয়ারে স্বাগতম। আজ আপনাকে কীভাবে সাহায্য করতে পারি?",
+            "নমস্কার! আপনার কী সহায়তা প্রয়োজন?",
+        ],
+        'greeting': "নমস্কার! অ্যাপোলো হেলথকেয়ারে আপনার স্বাগতম।"
+    }
+}
 
+RECEPTIONIST_VOICE = {
+    'en': {'voice': 'en-US-Neural2-A'},
+    'hi': {'voice': 'hi-IN-Neural2-A'},
+    'bn': {'voice': 'bn-IN-Neural2-A'}
+}
+
+CONVERSATION_TIMINGS = {
+    'greeting_to_opening': 1.0,
+    'between_prompts': 0.5,
+    'thinking_pause': 0.2,
+    'listening_window_ms': 20000,
+}
+
+
+# ============================================================
+# CONVERSATION CONTEXT
+# ============================================================
 @dataclass
 class ConversationContext:
-    """Maintains conversation state without delays"""
-    
+    """Manages conversation state within a call"""
     call_id: str
-    language: str = "en"
-    state: str = "START"
-    
-    # Customer information (collected progressively)
-    customer_name: Optional[str] = None
-    customer_phone: Optional[str] = None
-    customer_age: Optional[str] = None
-    customer_health_conditions: Optional[str] = None
-    
-    # Booking information
-    selected_package: Optional[str] = None
-    preferred_location: Optional[str] = None
-    appointment_date: Optional[str] = None
-    appointment_time: Optional[str] = None
-    
-    # Conversation tracking
+    language: str
     turn_count: int = 0
-    is_first_response: bool = True
-    skip_introduction: bool = False
-    
-    # 🔥 TENANT ISOLATION - Full conversation transcript for saving
-    conversation_history: List[Dict[str, str]] = field(default_factory=list)
-    full_conversation_text: str = ""  # Complete transcript for database
-    
-    # Metadata
-    start_time: datetime = field(default_factory=datetime.now)
-    last_activity: datetime = field(default_factory=datetime.now)
+    conversation_history: list = field(default_factory=list)
+    full_conversation_text: str = ""
+    customer_name: str = None
+    selected_package: str = None
+    appointment_date: str = None
+    preferred_location: str = None
     
     def to_dict(self) -> Dict[str, Any]:
-        """Convert to dictionary for session storage"""
+        """Convert context to dictionary for logging"""
         return {
             'call_id': self.call_id,
             'language': self.language,
-            'state': self.state,
-            'customer_name': self.customer_name,
-            'customer_phone': self.customer_phone,
-            'customer_age': self.customer_age,
-            'customer_health_conditions': self.customer_health_conditions,
-            'selected_package': self.selected_package,
-            'preferred_location': self.preferred_location,
-            'appointment_date': self.appointment_date,
-            'appointment_time': self.appointment_time,
             'turn_count': self.turn_count,
+            'customer_name': self.customer_name,
             'conversation_history': self.conversation_history,
-            'full_conversation_text': self.full_conversation_text,
+            'full_text': self.full_conversation_text
         }
 
 
+# ============================================================
+# BOOKING STATE (simple data class)
+# ============================================================
+@dataclass
+class BookingState:
+    """Tracks booking details collected from caller"""
+    call_id: str
+    language: str
+    patient_name: str = None
+    phone_number: str = None
+    tests: list = field(default_factory=list)
+    appointment_date: str = None
+    appointment_slot: str = None
+    collection_type: str = None
+    collection_address: str = None
+
+
+# ============================================================
+# RECEPTIONIST FLOW CLASS
+# ============================================================
 class ReceptionistFlow:
     """Manages smooth receptionist conversation flow with zero delays"""
     
@@ -89,7 +123,12 @@ class ReceptionistFlow:
         self.language = language
         self.tenant_id = tenant_id
         self.context = ConversationContext(call_id=call_id, language=language)
-        self.tts_service = get_tts_service()
+        
+        # TTS Service
+        from ..services.media_service import MediaService
+        self.tts_service = MediaService.get_tts_service()
+        
+        # Flow configuration
         self.flow_config = RECEPTIONIST_FLOW.get(language, RECEPTIONIST_FLOW['en'])
         self.voice_config = RECEPTIONIST_VOICE.get(language, RECEPTIONIST_VOICE['en'])
         self.timings = CONVERSATION_TIMINGS
@@ -97,78 +136,33 @@ class ReceptionistFlow:
         # 🔥 NEW: Booking workflow manager
         self.booking_manager = None
         
-        logger.info(f"[ReceptionistFlow] Initialized for call {call_id} in {language}")
+        logger.info(f"[ReceptionistFlow] ✅ Initialized for call {call_id} (language: {language})")
     
-    async def start_conversation(self) -> Optional[str]:
-        """Start conversation with opening greeting (non-blocking)
-        
-        Returns:
-            Audio response text (actual audio sent to caller in background)
-        """
-        logger.info(f"[ReceptionistFlow] Starting conversation for {self.call_id}")
-        
-        # Get opening greeting
-        greeting = self.flow_config['greeting']
-        
-        # Send greeting and schedule opening prompt (fire-and-forget)
-        asyncio.create_task(self._play_greeting_sequence(greeting))
-        
-        return greeting
-    
-    async def _play_greeting_sequence(self, greeting: str):
-        """Play greeting + opening prompt smoothly (fire-and-forget)
-        
-        🔇 LISTENING PAUSE DURING PLAYBACK:
-        - Greeting plays with listening paused
-        - Opening prompt plays with listening paused
-        - After both complete, listening resumes
-        
-        This runs in background and doesn't block the call.
-        Timing ensures natural conversation flow.
-        """
+    async def start_call(self) -> str:
+        """Start call with greeting and opening prompt"""
         try:
-            logger.info(f"[ReceptionistFlow] 🎙️ Starting greeting sequence...")
+            logger.info(f"[ReceptionistFlow] 📞 Starting call {self.call_id}")
             
-            # 🔥 TRACK CONVERSATION - Opening greeting
-            self.context.conversation_history.append({
-                "turn": 0,
-                "speaker": "assistant",
-                "text": greeting
-            })
-            self.context.full_conversation_text += f"Assistant: {greeting}\n"
-            
-            # ========== PHASE 1: GREETING ==========
-            # 1. Synthesize greeting (cached if possible)
-            logger.info(f"[ReceptionistFlow] 🎙️ Synthesizing greeting (listening will be paused)...")
+            # Play greeting
+            greeting = self.flow_config['greeting']
+            logger.info(f"[ReceptionistFlow] 👋 Greeting: {greeting}")
             await self._synthesize_and_send(greeting, "greeting")
             
-            # Note: _synthesize_and_send now handles:
-            # - Pausing listening before TTS
-            # - Waiting for TTS completion
-            # - Natural pause for acknowledgment
-            # - Resuming listening after pause
-            
-            # ========== PHASE 2: OPENING PROMPT ==========
-            # 2. Send opening prompt (listening will be paused again)
+            # Play opening prompt
             opening_prompt = self._get_opening_prompt()
+            logger.info(f"[ReceptionistFlow] 🎤 Opening prompt: {opening_prompt}")
             
-            # 🔥 TRACK CONVERSATION - Opening prompt
             self.context.conversation_history.append({
                 "turn": 0,
                 "speaker": "assistant",
-                "text": opening_prompt
+                "text": greeting + " " + opening_prompt
             })
-            self.context.full_conversation_text += f"Assistant: {opening_prompt}\n"
+            self.context.full_conversation_text += f"Assistant: {greeting} {opening_prompt}\n"
             
-            logger.info(f"[ReceptionistFlow] 📢 Playing opening prompt (listening will be paused)...")
             await self._synthesize_and_send(opening_prompt, "opening_prompt")
             
-            # Note: This also handles the pause/resume cycle
-            
-            self.context.state = "INQUIRY_TYPE"
-            logger.info(f"[ReceptionistFlow] ✅ Greeting sequence complete")
-            logger.info(f"[ReceptionistFlow] 🎤 Listening now ACTIVE - waiting for customer inquiry...")
-            
+            return opening_prompt
+        
         except Exception as e:
             logger.error(f"[ReceptionistFlow] Error in greeting sequence: {e}", exc_info=True)
     
@@ -190,7 +184,7 @@ class ReceptionistFlow:
         try:
             self.context.turn_count += 1
             logger.info(f"[ReceptionistFlow] ============ TURN {self.context.turn_count} ============")
-            logger.info(f"[ReceptionistFlow] Session: {self.call_id} (persistent)")
+            logger.info(f"[ReceptionistFlow] Session: {self.call_id}")
             logger.info(f"[ReceptionistFlow] 👤 Customer input: {response_text}")
             
             # 🔥 TRACK CONVERSATION - Customer input
@@ -202,19 +196,18 @@ class ReceptionistFlow:
             self.context.full_conversation_text += f"Customer: {response_text}\n"
             
             # 🔥 CHECK IF BOOKING INTENT
-            is_booking_intent = await self._detect_booking_intent(response_text)
+            from ..services.booking_workflow_service import BookingWorkflowService
+            is_booking_intent = BookingWorkflowService.detect_booking_intent(
+                response_text, 
+                language=self.language
+            )
             
             if is_booking_intent and not self.booking_manager:
                 logger.info(f"[ReceptionistFlow] 🎯 BOOKING INTENT DETECTED - Initializing booking workflow")
-                from ..services.booking_workflow_orchestrator import BookingWorkflowOrchestrator
-                from ..services.booking_state_manager import BookingPhase
-                
-                # Initialize booking manager
                 try:
-                    self.booking_manager = BookingWorkflowOrchestrator.initialize_booking_session(
-                        caller_number=response_text,  # Will be overridden by actual caller number
+                    self.booking_manager = BookingState(
+                        call_id=self.call_id,
                         language=self.language,
-                        tenant_id=self.tenant_id,
                     )
                     logger.info(f"[ReceptionistFlow] ✅ Booking workflow started")
                 except Exception as booking_init_error:
@@ -224,77 +217,72 @@ class ReceptionistFlow:
             # 🔥 PROCESS BOOKING WORKFLOW IF ACTIVE
             if self.booking_manager:
                 logger.info(f"[ReceptionistFlow] 📋 In booking workflow")
-                from ..services.booking_workflow_orchestrator import BookingWorkflowOrchestrator
-                from ..services.booking_state_manager import BookingPhase
                 
                 try:
-                    # Process caller response for booking
-                    success, field_name, field_data = BookingWorkflowOrchestrator.process_caller_response(
-                        manager=self.booking_manager,
-                        caller_response=response_text
-                    )
+                    # Get next field to collect
+                    next_field = BookingWorkflowService.get_next_missing_field(self.booking_manager)
                     
-                    logger.info(f"[ReceptionistFlow] � Processed: {field_name} = success:{success}")
-                    
-                    # Check if booking is complete
-                    if self.booking_manager.state.phase == BookingPhase.CONFIRMATION:
+                    if not next_field:
                         logger.info(f"[ReceptionistFlow] ✅ All booking details collected - confirming")
                         
-                        # Persist booking to database
-                        db_success, booking_ref, details = BookingWorkflowOrchestrator.confirm_and_persist_booking(
-                            self.booking_manager
+                        # Validate booking details
+                        is_valid, error_msg = BookingWorkflowService.validate_booking_details(self.booking_manager)
+                        
+                        if not is_valid:
+                            error_response = f"There's an issue with your booking: {error_msg}. Let's try again."
+                            logger.error(f"[ReceptionistFlow] ❌ Booking validation failed: {error_msg}")
+                            self.booking_manager = None
+                            await self._synthesize_and_send(error_response, "booking_error")
+                            return error_response
+                        
+                        # Generate confirmation message (multilingual)
+                        confirmation = BookingWorkflowService.generate_confirmation_summary(
+                            self.booking_manager, 
+                            language=self.language
                         )
                         
-                        if db_success:
-                            logger.info(f"[ReceptionistFlow] 💾 Booking saved: {booking_ref}")
-                            
-                            # Generate confirmation message (multilingual)
-                            confirmation = BookingWorkflowOrchestrator.generate_confirmation_message(
-                                self.booking_manager, details
-                            )
-                            
-                            logger.info(f"[ReceptionistFlow] ✅ Booking confirmed with reference: {booking_ref}")
-                            
-                            # Log to audit
-                            from ..services.call_audit_logger import CallAuditLogger
-                            CallAuditLogger.log_booking_confirmed(
-                                call_id=self.booking_manager.state.call_id,
-                                tenant_id=self.booking_manager.state.tenant_id,
-                                booking_ref=booking_ref,
-                                patient_name=self.booking_manager.state.patient_name,
-                                service_name=self.booking_manager.state.selected_service_name,
-                                booking_id=details.get('booking_id'),
-                            )
-                            
-                            # Add to conversation history
-                            self.context.conversation_history.append({
-                                "turn": self.context.turn_count,
-                                "speaker": "assistant",
-                                "text": confirmation
-                            })
-                            self.context.full_conversation_text += f"Assistant: {confirmation}\n"
-                            
-                            # Clear booking manager
-                            self.booking_manager = None
-                            
-                            # Play confirmation
-                            logger.info(f"[ReceptionistFlow] 🎙️ Playing booking confirmation")
-                            await self._synthesize_and_send(confirmation, "booking_confirmation")
-                            logger.info(f"[ReceptionistFlow] ✅ Booking flow complete")
-                            
-                            return confirmation
-                        else:
-                            error_msg = "I'm sorry, there was an error completing your booking. Please try again."
-                            logger.error(f"[ReceptionistFlow] ❌ Booking persistence failed")
-                            self.booking_manager = None
-                            await self._synthesize_and_send(error_msg, "booking_error")
-                            return error_msg
+                        logger.info(f"[ReceptionistFlow] ✅ Booking ready for confirmation")
+                        
+                        # Add to conversation history
+                        self.context.conversation_history.append({
+                            "turn": self.context.turn_count,
+                            "speaker": "assistant",
+                            "text": confirmation
+                        })
+                        self.context.full_conversation_text += f"Assistant: {confirmation}\n"
+                        
+                        # Clear booking manager
+                        self.booking_manager = None
+                        
+                        # Play confirmation
+                        logger.info(f"[ReceptionistFlow] 🎙️ Playing booking confirmation")
+                        await self._synthesize_and_send(confirmation, "booking_confirmation")
+                        logger.info(f"[ReceptionistFlow] ✅ Booking flow complete")
+                        
+                        return confirmation
                     
-                    # Still collecting details - ask next question
-                    next_question = BookingWorkflowOrchestrator.get_next_question(self.booking_manager)
+                    # Parse caller response for current field
+                    parsed_value = BookingWorkflowService.parse_caller_response(
+                        response_text,
+                        next_field,
+                        language=self.language
+                    )
+                    
+                    if parsed_value:
+                        # Update booking state with parsed value
+                        setattr(self.booking_manager, next_field, parsed_value)
+                        logger.info(f"[ReceptionistFlow] 📝 Updated {next_field} = {parsed_value}")
+                    else:
+                        logger.warning(f"[ReceptionistFlow] ⚠️ Could not parse {next_field} from: {response_text}")
+                    
+                    # Ask next question
+                    next_question = BookingWorkflowService.get_field_prompt(
+                        next_field,
+                        language=self.language
+                    )
                     
                     if next_question:
-                        logger.info(f"[ReceptionistFlow] ❓ Next booking question")
+                        logger.info(f"[ReceptionistFlow] ❓ Next booking question for {next_field}")
                         self.context.conversation_history.append({
                             "turn": self.context.turn_count,
                             "speaker": "assistant",
@@ -344,115 +332,8 @@ class ReceptionistFlow:
             self.context.full_conversation_text += f"Assistant: {fallback}\n"
             return fallback
     
-    async def _detect_booking_intent(self, caller_text: str) -> bool:
-        """Detect if caller wants to book"""
-        try:
-            from ..services.multilingual_intent_engine import MultilingualIntentEngine, PrimaryIntent
-            
-            result = MultilingualIntentEngine.detect_intent(caller_text, language=self.language)
-            
-            if result.confidence >= 0.75 and result.primary_intent == PrimaryIntent.BOOKING_REQUEST:
-                logger.info(f"[ReceptionistFlow] 📅 Booking intent detected (confidence: {result.confidence:.2f})")
-                return True
-            
-            # Fallback: keyword matching
-            booking_keywords = ['book', 'booking', 'schedule', 'appointment', 'want to book', 'बुक', 'অ্যাপয়েন্টমেন্ট']
-            is_booking = any(kw in caller_text.lower() for kw in booking_keywords)
-            
-            if is_booking:
-                logger.info(f"[ReceptionistFlow] 📅 Booking intent (from keywords)")
-                return True
-            
-            return False
-        
-        except Exception as e:
-            logger.error(f"[ReceptionistFlow] Error detecting booking intent: {e}")
-            return False
-    
-    async def _generate_contextual_response(self, customer_input: str) -> Optional[str]:
-        """Generate natural response based on conversation state
-        
-        🔥 CRITICAL FIX: Now calls LLM ConversationManager instead of hardcoded responses
-        🔥 FLASK CONTEXT FIX: Wraps database access in app context for async calls
-        
-        Returns the most appropriate response without delays.
-        """
-        try:
-            # 🔥 IMPORT LLM MANAGER
-            from ..llm.orchestrator import ConversationManager
-            from ..models import CallLog
-            from ..app import app
-            
-            # 🔥 FIX: Create Flask app context for database access
-            # This is needed because we're in an async context outside of normal request handling
-            with app.app_context():
-                # Get tenant_id from call log
-                call_log = CallLog.query.filter_by(call_id=self.call_id).first()
-                if not call_log:
-                    logger.error(f"[ReceptionistFlow] ❌ Call log not found for {self.call_id}")
-                    return "I'm having trouble processing that. Can you repeat?"
-                
-                tenant_id = call_log.tenant_id
-            
-                # Build conversation history from context (for multi-turn awareness)
-                # For now, start with empty history - will be built up over conversation
-                conversation_history = []
-                
-                # 🔥 CALL LLM TO GENERATE RESPONSE
-                # This replaces the old keyword-matching logic
-                ai_response, updated_history = ConversationManager.process_message(
-                    call_id=self.call_id,
-                    tenant_id=tenant_id,
-                    language=self.language,
-                    caller_text=customer_input,
-                    conversation_history=conversation_history
-                )
-                
-                logger.info(f"[ReceptionistFlow] 🤖 LLM Response Generated: '{ai_response[:60]}...'")
-                
-                return ai_response
-        
-        except Exception as e:
-            logger.error(f"[ReceptionistFlow] ❌ LLM processing error: {e}", exc_info=True)
-            
-            # 🔥 FIX: Use semantic search as fallback when LLM fails
-            # Try to find similar tests/packages instead of just asking to repeat
-            try:
-                from ..llm.orchestrator import SemanticSearchEngine
-                
-                logger.info(f"[ReceptionistFlow] 🔍 Trying semantic search for: '{customer_input}'")
-                
-                # Search for similar tests/packages
-                similar_tests = SemanticSearchEngine.search_similar_tests(customer_input, self.language, n_results=1)
-                similar_packages = SemanticSearchEngine.search_similar_packages(customer_input, self.language, n_results=1)
-                
-                if similar_tests or similar_packages:
-                    # Build response from semantic search results
-                    response = "I understood you're interested in "
-                    
-                    if similar_tests:
-                        test_name = similar_tests[0].get('name', 'a health test')
-                        response += f"{test_name}. "
-                    
-                    if similar_packages:
-                        package_name = similar_packages[0].get('name', 'a health package')
-                        response += f"We have {package_name} available. "
-                    
-                    response += "Would you like to know more details or proceed with booking?"
-                    logger.info(f"[ReceptionistFlow] ✅ Semantic search response: '{response}'")
-                    return response
-            except Exception as search_error:
-                logger.warning(f"[ReceptionistFlow] ⚠️ Semantic search also failed: {search_error}")
-            
-            # Fallback: Ask to repeat
-            fallback = "I didn't quite understand that. Could you please rephrase?"
-            logger.info(f"[ReceptionistFlow] Using fallback: '{fallback}'")
-            return fallback
-
-    
     def _get_opening_prompt(self) -> str:
         """Get natural opening prompt"""
-        import random
         prompts = self.flow_config['opening_prompts']
         return random.choice(prompts)
     
@@ -466,6 +347,47 @@ class ReceptionistFlow:
         if self.context.preferred_location:
             summary += f"Location: {self.context.preferred_location}, "
         return summary
+    
+    async def _generate_contextual_response(self, customer_input: str) -> Optional[str]:
+        """Generate natural response based on conversation state
+        
+        Returns the most appropriate response without delays.
+        """
+        try:
+            from ..llm.orchestrator import ConversationManager
+            from ..models import CallLog
+            from ..app import app
+            
+            with app.app_context():
+                # Get tenant_id from call log
+                call_log = CallLog.query.filter_by(call_id=self.call_id).first()
+                if not call_log:
+                    logger.error(f"[ReceptionistFlow] ❌ Call log not found for {self.call_id}")
+                    return "I'm having trouble processing that. Can you repeat?"
+                
+                tenant_id = call_log.tenant_id
+                
+                # Build conversation history from context
+                conversation_history = []
+                
+                # 🔥 CALL LLM TO GENERATE RESPONSE
+                ai_response, updated_history = ConversationManager.process_message(
+                    call_id=self.call_id,
+                    tenant_id=tenant_id,
+                    language=self.language,
+                    caller_text=customer_input,
+                    conversation_history=conversation_history
+                )
+                
+                logger.info(f"[ReceptionistFlow] 🤖 LLM Response: '{ai_response[:60]}...'")
+                
+                return ai_response
+        
+        except Exception as e:
+            logger.error(f"[ReceptionistFlow] ❌ LLM processing error: {e}", exc_info=True)
+            fallback = "I didn't quite understand that. Could you please rephrase?"
+            logger.info(f"[ReceptionistFlow] Using fallback: '{fallback}'")
+            return fallback
     
     async def _synthesize_and_send(self, text: str, purpose: str = "response"):
         """Synthesize text to speech and send to caller (non-blocking)
@@ -484,81 +406,49 @@ class ReceptionistFlow:
             logger.info(f"[ReceptionistFlow] 🎵 TTS: {purpose} ({len(text)} chars)")
             
             # ========== STEP 1: PAUSE LISTENING (gate audio input) ==========
-            # Import here to avoid circular imports
             from ..voice.audio_session import get_audio_session
             
             audio_session = await get_audio_session(self.call_id)
             if audio_session and not audio_session.audio_input_gated:
                 audio_session.gate_audio_input()
-                logger.info(f"[ReceptionistFlow] 🔇 Listening PAUSED - gating audio input during TTS")
+                logger.info(f"[ReceptionistFlow] 🔇 Listening PAUSED")
             
             # ========== STEP 2: SYNTHESIZE TTS ==========
-            # Use pre-cached DTMF prompts if available
-            # Otherwise, synthesize on-demand
             result = await self.tts_service.convert_response_to_speech(
                 call_id=self.call_id,
                 text=text,
                 language=self.language,
                 voice=self.voice_config['voice'],
-                timeout_seconds=15  # 15-second max (pre-cached preferred but allow time for API)
+                timeout_seconds=15
             )
             
             if result.get('success'):
                 audio_duration_ms = result.get('duration_ms', len(text) * 15)
-                logger.info(f"[ReceptionistFlow] ✅ Audio sent: {result.get('audio_size_bytes', 0)} bytes")
-                logger.info(f"[ReceptionistFlow] 📊 TTS Duration: {audio_duration_ms}ms")
+                logger.info(f"[ReceptionistFlow] ✅ Audio sent: {audio_duration_ms}ms")
                 
                 # ========== STEP 3: WAIT FOR TTS COMPLETION ==========
-                # Wait for audio duration + 200ms buffer
                 tts_wait_time = (audio_duration_ms / 1000.0) + 0.2
-                logger.info(f"[ReceptionistFlow] ⏳ Waiting {tts_wait_time:.2f}s for TTS to complete...")
+                logger.info(f"[ReceptionistFlow] ⏳ Waiting {tts_wait_time:.2f}s for TTS")
                 await asyncio.sleep(tts_wait_time)
                 
-                # ========== STEP 4: ADD NATURAL PAUSE (listening window) ==========
-                # Add timing delay based on response type (let caller acknowledge)
-                pause_duration = 0.0
-                
-                if purpose == "greeting":
-                    # After greeting, wait for customer acknowledgment
-                    pause_duration = self.timings['greeting_to_opening']
-                    logger.info(f"[ReceptionistFlow] ⏸️  Listening pause (greeting): {pause_duration}s for customer acknowledgment")
-                
-                elif purpose == "opening_prompt":
-                    # After opening, wait for response
-                    pause_duration = self.timings['between_prompts']
-                    logger.info(f"[ReceptionistFlow] ⏸️  Listening pause (opening): {pause_duration}s")
-                
-                elif purpose == "contextual":
-                    # After contextual response, quick pause before listening
-                    pause_duration = self.timings['thinking_pause']
-                    logger.info(f"[ReceptionistFlow] ⏸️  Listening pause (response): {pause_duration}s before resuming")
-                
-                else:
-                    # Default pause
-                    pause_duration = 0.3
-                    logger.info(f"[ReceptionistFlow] ⏸️  Listening pause (default): {pause_duration}s")
-                
+                # ========== STEP 4: ADD NATURAL PAUSE ==========
+                pause_duration = self.timings.get('thinking_pause', 0.2)
                 await asyncio.sleep(pause_duration)
                 
-                # ========== STEP 5: RESUME LISTENING (unlock audio input) ==========
+                # ========== STEP 5: RESUME LISTENING ==========
                 if audio_session:
                     audio_session.unlock_audio_input()
-                    logger.info(f"[ReceptionistFlow] 🔊 Listening RESUMED - audio input unblocked")
-                    logger.info(f"[ReceptionistFlow] ✅ Ready for customer response (listening window: {self.timings['listening_window_ms']}ms)")
+                    logger.info(f"[ReceptionistFlow] 🔊 Listening RESUMED")
             
             else:
                 logger.warning(f"[ReceptionistFlow] ⚠️ TTS failed: {result.get('error')}")
-                # Resume listening even if TTS failed
                 if audio_session:
                     audio_session.unlock_audio_input()
-                    logger.info(f"[ReceptionistFlow] 🔊 Listening RESUMED after TTS failure")
         
         except Exception as e:
             logger.error(f"[ReceptionistFlow] Error in TTS: {e}", exc_info=True)
-            # Resume listening on error
             if audio_session:
                 audio_session.unlock_audio_input()
-                logger.info(f"[ReceptionistFlow] 🔊 Listening RESUMED after error")
     
     def get_context_snapshot(self) -> Dict[str, Any]:
         """Get current conversation context for logging/debugging"""
@@ -571,24 +461,26 @@ class ReceptionistFlow:
 _active_conversations: Dict[str, ReceptionistFlow] = {}
 
 
-def get_receptionist_flow(call_id: str, language: str = "en") -> ReceptionistFlow:
+def get_receptionist_flow(call_id: str, language: str = "en", tenant_id: int = 1) -> ReceptionistFlow:
     """Get or create receptionist flow for a call
     
     Args:
         call_id: Unique call identifier
         language: Conversation language
+        tenant_id: Tenant ID
     
     Returns:
         ReceptionistFlow instance
     """
     if call_id not in _active_conversations:
-        _active_conversations[call_id] = ReceptionistFlow(call_id, language)
+        _active_conversations[call_id] = ReceptionistFlow(call_id, language, tenant_id)
+        logger.info(f"[ReceptionistFlow] 🆕 Created new flow for {call_id}")
     
     return _active_conversations[call_id]
 
 
-def cleanup_conversation(call_id: str):
-    """Clean up conversation after call ends"""
+def remove_receptionist_flow(call_id: str):
+    """Clean up receptionist flow after call ends"""
     if call_id in _active_conversations:
-        logger.info(f"[ReceptionistFlow] Cleaning up conversation for {call_id}")
         del _active_conversations[call_id]
+        logger.info(f"[ReceptionistFlow] 🗑️ Cleaned up flow for {call_id}")
