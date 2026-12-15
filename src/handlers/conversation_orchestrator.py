@@ -108,7 +108,27 @@ async def start_conversation_orchestrator(call_id: str, language: str = "en") ->
                 
                 # ========== STEP 2: TRANSCRIBE (ONCE) ==========
                 logger.info(f"[ConvOrch] 📝 Transcribing utterance...")
-                stt_result = await _transcribe_utterance(stt_manager, call_id, utterance_audio)
+                stt_result_tuple = await _transcribe_utterance(stt_manager, call_id, utterance_audio)
+                
+                # 🔥 NEW: Unpack result tuple (text, confidence, is_valid)
+                if stt_result_tuple:
+                    stt_result, stt_confidence, is_valid_transcription = stt_result_tuple
+                else:
+                    stt_result, stt_confidence, is_valid_transcription = "", 0.0, False
+                
+                # 🔥 NEW: Check if transcription passed validation
+                if not is_valid_transcription:
+                    logger.warning(f"[ConvOrch] ⚠️  Transcription validation failed")
+                    logger.warning(f"[ConvOrch]    ├─ Text: '{stt_result}'")
+                    logger.warning(f"[ConvOrch]    ├─ Confidence: {stt_confidence:.2f}")
+                    logger.warning(f"[ConvOrch]    ├─ Audio size: {len(utterance_audio)} bytes")
+                    logger.warning(f"[ConvOrch]    └─ Likely causes: Too short (<300ms), low confidence (<0.75), or background noise")
+                    
+                    await receptionist._synthesize_and_send(
+                        "I didn't catch that. Could you please speak a bit louder or repeat?",
+                        purpose="repeat_prompt"
+                    )
+                    continue
                 
                 if not stt_result or not stt_result.strip():
                     logger.warning(f"[ConvOrch] ⚠️  Empty transcription")
@@ -122,7 +142,7 @@ async def start_conversation_orchestrator(call_id: str, language: str = "en") ->
                     )
                     continue
                 
-                logger.info(f"[ConvOrch] ✅ Transcribed: '{stt_result[:100]}'")
+                logger.info(f"[ConvOrch] ✅ Transcribed: '{stt_result[:100]}' (confidence: {stt_confidence:.2f})")
                 
                 # ========== STEP 2.3: APPLY GUARDRAILS & CLARIFICATION ==========
                 logger.info(f"[ConvOrch] 🛡️ Applying conversation guardrails...")
@@ -130,26 +150,8 @@ async def start_conversation_orchestrator(call_id: str, language: str = "en") ->
                 
                 guardrails = get_conversation_guardrails(call_id)
                 
-                # Analyze query and check if clarification is needed BEFORE LLM processing
-                # This prevents wasted LLM calls and provides faster user feedback
-                stt_session = stt_manager.get_session(call_id) if hasattr(stt_manager, 'get_session') else None
-                stt_confidence = getattr(stt_session.audio_buffer, 'confidence', 1.0) if stt_session else 0.9
-                
-                try:
-                    # Check if audio quality is sufficient (low STT confidence = background noise)
-                    if stt_confidence < 0.65:
-                        logger.warning(f"[ConvOrch] ⚠️  STT confidence too low ({stt_confidence:.2f}), asking caller to repeat")
-                        await receptionist._synthesize_and_send(
-                            "I'm sorry, the audio quality is unclear. Could you please speak more clearly?",
-                            purpose="repeat_prompt"
-                        )
-                        continue
-                    
-                    # Apply guardrail checks
-                    logger.info(f"[ConvOrch] 📊 STT Confidence: {stt_confidence:.2f}")
-                    
-                except Exception as e:
-                    logger.warning(f"[ConvOrch] ⚠️  Error checking STT quality: {e}")
+                # 🔥 NEW: Log final confidence level
+                logger.info(f"[ConvOrch] 📊 STT Confidence: {stt_confidence:.2f} (minimum required: 0.75)")
                 
                 # ========== STEP 2.4: DETECT QUERY QUALIFICATION ==========
                 logger.info(f"[ConvOrch] ❓ Analyzing query for clarification needs...")
@@ -418,10 +420,30 @@ async def _wait_for_complete_utterance(call_id: str, stt_manager, min_speech_ms:
         return None
 
 
-async def _transcribe_utterance(stt_manager, call_id: str, audio_data: bytes) -> str:
-    """Transcribe complete utterance - called ONCE per utterance"""
+async def _transcribe_utterance(stt_manager, call_id: str, audio_data: bytes) -> tuple:
+    """
+    Transcribe complete utterance - called ONCE per utterance
+    
+    Returns:
+        tuple: (text: str, confidence: float, is_valid: bool)
+        - text: Transcribed text
+        - confidence: STT confidence (0.0-1.0)
+        - is_valid: Whether transcription passed all validation checks
+    """
     try:
         from ..stt.audio_buffer import AudioBuffer
+        
+        # Calculate audio duration (8kHz, 16-bit PCM = 2 bytes per sample)
+        sample_rate = 8000
+        audio_duration_ms = (len(audio_data) / 2) / (sample_rate / 1000)
+        logger.info(f"[ConvOrch] 📊 Audio duration: {audio_duration_ms:.0f}ms, size: {len(audio_data)} bytes")
+        
+        # 🔥 NEW: Reject very short audio (likely background noise, not actual speech)
+        # Background noise is typically <300ms, actual speech is usually >500ms
+        MIN_SPEECH_DURATION_MS = 300
+        if audio_duration_ms < MIN_SPEECH_DURATION_MS:
+            logger.warning(f"[ConvOrch] ❌ Audio too short ({audio_duration_ms:.0f}ms < {MIN_SPEECH_DURATION_MS}ms), rejecting as noise")
+            return "", 0.0, False
         
         # Create buffer with complete audio (no sample_rate param needed)
         buffer = AudioBuffer(buffer_size=max(32000, len(audio_data) + 1000))
@@ -460,24 +482,26 @@ async def _transcribe_utterance(stt_manager, call_id: str, audio_data: bytes) ->
                 )
                 logger.info(f"[ConvOrch] 🌍 Language auto-detected: {final_lang} (confidence: {lang_detection.confidence:.2f})")
             
-            return result.text
+            # 🔥 NEW: Return full result with confidence for validation
+            return result.text, result.confidence, True
         elif result and result.text:
             logger.warning(f"[ConvOrch] ⚠️ Low confidence: '{result.text}' (conf: {result.confidence:.2f})")
-            # 🔥 FIX: If confidence is below 0.6, ask caller to repeat
-            if result.confidence < 0.6:
-                logger.warning(f"[ConvOrch] ❌ Transcription confidence too low ({result.confidence:.2f}), should request repeat")
-                return None  # Return None to trigger repeat prompt
-            return result.text  # Return anyway if 0.6-0.8
+            # 🔥 FIX: If confidence is below 0.75 (75%), reject as likely background noise
+            MIN_CONFIDENCE = 0.75
+            if result.confidence < MIN_CONFIDENCE:
+                logger.warning(f"[ConvOrch] ❌ Confidence too low ({result.confidence:.2f} < {MIN_CONFIDENCE}), rejecting as background noise")
+                return result.text, result.confidence, False
+            return result.text, result.confidence, True  # Return with confidence for validation
         
         logger.warning(f"[ConvOrch] ⚠️ No transcription result")
-        return None
+        return "", 0.0, False
     
     except asyncio.TimeoutError:
         logger.warning("[ConvOrch] STT timeout (>10s)")
-        return None
+        return "", 0.0, False
     except Exception as e:
         logger.error(f"[ConvOrch] Transcription error: {e}", exc_info=True)
-        return None
+        return "", 0.0, False
 
 
 async def stop_conversation_orchestrator(call_id: str) -> None:
