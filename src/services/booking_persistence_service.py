@@ -5,6 +5,7 @@ Handles race conditions and rollback on errors
 """
 
 import logging
+import uuid
 from typing import Tuple, Optional, Dict, Any
 from datetime import datetime
 
@@ -70,12 +71,28 @@ class BookingPersistenceService:
         """
         Persist complete booking with patient registration if needed
         
-        This is an atomic operation:
-        1. Create/verify patient record
-        2. Create booking record
-        3. Create booking item (test or package)
-        4. Reserve slot
-        5. Commit transaction
+        🔥 ATOMIC TRANSACTION FLOW:
+        ┌─ STEP 1: Patient Record
+        │  ├─ If patient_id provided: verify exists
+        │  └─ Else: Check if exists by phone, create if not
+        │
+        ├─ STEP 2: Validate Slot  
+        │  ├─ Verify slot exists
+        │  ├─ Check capacity (race condition check)
+        │  └─ Reserve slot (increment booked)
+        │
+        ├─ STEP 3: Create Booking
+        │  ├─ Generate unique booking_ref
+        │  └─ Create Booking record (status=confirmed)
+        │
+        ├─ STEP 4: Create Booking Items
+        │  └─ Link test/package to booking
+        │
+        ├─ STEP 5: Update Call Log
+        │  └─ Link booking to call
+        │
+        └─ STEP 6: COMMIT
+           └─ All-or-nothing transaction
         
         Args:
             tenant_id: Tenant ID
@@ -97,202 +114,256 @@ class BookingPersistenceService:
         Returns:
             BookingPersistenceResult with booking_id and booking_ref
         """
+        from ..models import db, Patient, Booking, BookingItem, Test, Package, Slot, CallLog
+        from ..app import app as flask_app
         
         transaction_id = f"TXN_{datetime.now().timestamp()}"
-        logger.info(f"[BookingPersist] Starting booking transaction: {transaction_id}")
+        logger.info(f"[BookingPersist] 💾 Starting booking transaction: {transaction_id}")
+        logger.info(f"[BookingPersist]    Call ID: {call_id}")
+        logger.info(f"[BookingPersist]    Tenant: {tenant_id}")
+        logger.info(f"[BookingPersist]    Patient: {patient_name} (ID: {patient_id})")
+        logger.info(f"[BookingPersist]    Service: {service_name} ({service_type})")
         
-        try:
-            # ========== STEP 1: Patient Record ==========
-            logger.info(f"[BookingPersist] Step 1: Patient record")
-            
-            if patient_id:
-                # Use existing patient
-                patient = Patient.query.get(patient_id)
-                if not patient:
-                    return BookingPersistenceResult(
-                        success=False,
-                        error="Patient not found"
-                    )
-                logger.info(f"[BookingPersist]   Using existing patient: {patient_id}")
-            else:
-                # Create new patient
-                # Check if already exists by phone
-                from .patient_lookup_service import PatientLookupService
-                existing = PatientLookupService.lookup_by_phone(patient_phone, tenant_id)
+        with flask_app.app_context():
+            try:
+                # ========== STEP 1: Patient Record ==========
+                logger.info(f"[BookingPersist] 👤 STEP 1: Patient record")
                 
-                if existing.found:
-                    patient_id = existing.patient_id
+                if patient_id:
+                    # Use existing patient
                     patient = Patient.query.get(patient_id)
-                    logger.info(f"[BookingPersist]   Patient already exists: {patient_id}")
-                else:
-                    # Create new
-                    success, new_patient_id, error = PatientLookupService.create_new_patient(
-                        tenant_id=tenant_id,
-                        caller_number=patient_phone,
-                        name=patient_name,
-                        age=patient_age,
-                        gender=patient_gender,
-                    )
-                    
-                    if not success:
+                    if not patient:
+                        logger.error(f"[BookingPersist]    ❌ Patient not found: {patient_id}")
                         return BookingPersistenceResult(
                             success=False,
-                            error=f"Failed to create patient: {error}"
+                            error="Patient not found"
+                        )
+                    logger.info(f"[BookingPersist]    ✅ Using existing patient: {patient_id}")
+                else:
+                    # Create new patient
+                    # Check if already exists by phone
+                    from .patient_lookup_service import PatientLookupService
+                    
+                    logger.info(f"[BookingPersist]    🔍 Looking up patient by phone: {patient_phone}")
+                    existing = PatientLookupService.lookup_by_phone(patient_phone, tenant_id)
+                    
+                    if existing.found:
+                        patient_id = existing.patient_id
+                        patient = Patient.query.get(patient_id)
+                        logger.info(f"[BookingPersist]    ✅ Patient already exists: {patient_id}")
+                    else:
+                        # Create new
+                        logger.info(f"[BookingPersist]    🆕 Creating new patient")
+                        logger.info(f"[BookingPersist]       Name: {patient_name}")
+                        logger.info(f"[BookingPersist]       Age: {patient_age}")
+                        logger.info(f"[BookingPersist]       Gender: {patient_gender}")
+                        
+                        success, new_patient_id, error = PatientLookupService.create_new_patient(
+                            tenant_id=tenant_id,
+                            caller_number=patient_phone,
+                            name=patient_name,
+                            age=patient_age,
+                            gender=patient_gender,
+                        )
+                        
+                        if not success:
+                            logger.error(f"[BookingPersist]    ❌ Patient creation failed: {error}")
+                            return BookingPersistenceResult(
+                                success=False,
+                                error=f"Failed to create patient: {error}"
+                            )
+                        
+                        patient_id = new_patient_id
+                        patient = Patient.query.get(patient_id)
+                        logger.info(f"[BookingPersist]    ✅ Patient created: {patient_id}")
+                
+                # ========== STEP 2: Validate Slot Availability ==========
+                logger.info(f"[BookingPersist] 🔒 STEP 2: Validate slot")
+                
+                if not slot_id:
+                    logger.error(f"[BookingPersist]    ❌ Slot ID not provided")
+                    return BookingPersistenceResult(
+                        success=False,
+                        error="Slot not selected"
+                    )
+                
+                slot = Slot.query.filter_by(id=slot_id, tenant_id=tenant_id).first()
+                if not slot:
+                    logger.error(f"[BookingPersist]    ❌ Slot not found: {slot_id}")
+                    return BookingPersistenceResult(
+                        success=False,
+                        error="Slot not found"
+                    )
+                
+                # Check capacity (race condition check)
+                available = slot.capacity - slot.booked
+                if available <= 0:
+                    logger.warning(f"[BookingPersist]    ❌ Slot full (race condition): {slot_id}")
+                    logger.warning(f"[BookingPersist]       Capacity: {slot.capacity}, Booked: {slot.booked}")
+                    return BookingPersistenceResult(
+                        success=False,
+                        error="Slot is now full. Please select another time.",
+                        details={'retry_allowed': True}
+                    )
+                
+                logger.info(f"[BookingPersist]    ✅ Slot available: {available}/{slot.capacity}")
+                logger.info(f"[BookingPersist]       Date: {slot.date}, Time: {slot.start}-{slot.end}")
+                
+                # ========== STEP 3: Create Booking Record ==========
+                logger.info(f"[BookingPersist] 📝 STEP 3: Create booking record")
+                
+                # Generate booking reference
+                booking_ref = f"APL-{tenant_id}-{uuid.uuid4().hex[:8].upper()}"
+                
+                # Calculate total amount
+                total_amount = service_price or 0
+                
+                booking = Booking(
+                    booking_ref=booking_ref,
+                    tenant_id=tenant_id,
+                    patient_id=patient_id,
+                    call_id=call_id,
+                    mode=collection_mode,
+                    address=collection_address or '',
+                    pin=collection_pin or '',
+                    slot_id=slot_id,
+                    total=total_amount,
+                    status='confirmed',  # Marked confirmed immediately
+                    created_at=datetime.utcnow(),
+                )
+                
+                db.session.add(booking)
+                db.session.flush()  # Get booking.id without committing
+                
+                logger.info(f"[BookingPersist]    ✅ Booking created: {booking_ref} (ID: {booking.id})")
+                
+                # ========== STEP 4: Create Booking Items ==========
+                logger.info(f"[BookingPersist] 📦 STEP 4: Create booking items")
+                
+                if service_type == 'test' and service_id:
+                    # Verify test exists
+                    test = Test.query.filter_by(id=service_id, tenant_id=tenant_id).first()
+                    if not test:
+                        logger.error(f"[BookingPersist]    ❌ Test not found: {service_id}")
+                        db.session.rollback()
+                        return BookingPersistenceResult(
+                            success=False,
+                            error=f"Test not found: {service_id}"
                         )
                     
-                    patient_id = new_patient_id
-                    patient = Patient.query.get(patient_id)
-                    logger.info(f"[BookingPersist]   Created new patient: {patient_id}")
+                    booking_item = BookingItem(
+                        booking_id=booking.id,
+                        test_id=service_id,
+                        package_id=None,
+                        price=service_price or 0,
+                        created_at=datetime.utcnow(),
+                    )
+                    logger.info(f"[BookingPersist]    ✅ Test item added: {test.name_en} (₹{service_price})")
+                    
+                elif service_type == 'package' and service_id:
+                    # Verify package exists
+                    package = Package.query.filter_by(id=service_id, tenant_id=tenant_id).first()
+                    if not package:
+                        logger.error(f"[BookingPersist]    ❌ Package not found: {service_id}")
+                        db.session.rollback()
+                        return BookingPersistenceResult(
+                            success=False,
+                            error=f"Package not found: {service_id}"
+                        )
+                    
+                    booking_item = BookingItem(
+                        booking_id=booking.id,
+                        test_id=None,
+                        package_id=service_id,
+                        price=service_price or 0,
+                        created_at=datetime.utcnow(),
+                    )
+                    logger.info(f"[BookingPersist]    ✅ Package item added: {package.name_en} (₹{service_price})")
+                    
+                else:
+                    logger.error(f"[BookingPersist]    ❌ Invalid service type: {service_type}/{service_id}")
+                    db.session.rollback()
+                    return BookingPersistenceResult(
+                        success=False,
+                        error=f"Invalid service specification"
+                    )
+                
+                db.session.add(booking_item)
+                
+                # ========== STEP 5: Reserve Slot ==========
+                logger.info(f"[BookingPersist] 🔐 STEP 5: Reserve slot")
+                
+                slot.booked += 1
+                
+                logger.info(f"[BookingPersist]    ✅ Slot reserved: booked={slot.booked}/{slot.capacity}")
+                
+                # ========== STEP 6: Update Call Log ==========
+                logger.info(f"[BookingPersist] 📞 STEP 6: Update call log")
+                
+                call_log = CallLog.query.filter_by(call_id=call_id).first()
+                if call_log:
+                    call_log.booking_id = booking.id
+                    call_log.patient_id = patient_id
+                    logger.info(f"[BookingPersist]    ✅ Call log linked to booking")
+                else:
+                    logger.warning(f"[BookingPersist]    ⚠️  Call log not found: {call_id}")
+                
+                # ========== STEP 7: Commit Transaction ==========
+                logger.info(f"[BookingPersist] 💾 STEP 7: Commit transaction (ATOMIC)")
+                
+                db.session.commit()
+                
+                logger.info(f"[BookingPersist] ✅✅✅ BOOKING PERSISTED SUCCESSFULLY")
+                logger.info(f"[BookingPersist]    ├─ Booking ID: {booking.id}")
+                logger.info(f"[BookingPersist]    ├─ Reference: {booking_ref}")
+                logger.info(f"[BookingPersist]    ├─ Patient: {patient_id}")
+                logger.info(f"[BookingPersist]    ├─ Slot: {slot_id}")
+                logger.info(f"[BookingPersist]    └─ Total: ₹{total_amount}")
+                
+                return BookingPersistenceResult(
+                    success=True,
+                    booking_id=booking.id,
+                    booking_ref=booking_ref,
+                    details={
+                        'booking_id': booking.id,
+                        'patient_id': patient_id,
+                        'slot_id': slot_id,
+                        'service': {
+                            'type': service_type,
+                            'id': service_id,
+                            'name': service_name,
+                            'price': service_price,
+                        },
+                        'collection': {
+                            'mode': collection_mode,
+                            'address': collection_address,
+                            'pin': collection_pin,
+                        },
+                        'total_amount': total_amount,
+                        'slot_date': slot.date.isoformat(),
+                        'slot_time': slot.start.strftime('%H:%M'),
+                    }
+                )
             
-            # ========== STEP 2: Validate Slot Availability ==========
-            logger.info(f"[BookingPersist] Step 2: Validate slot")
-            
-            slot = Slot.query.get(slot_id)
-            if not slot:
+            except Exception as e:
+                # Rollback on any error
+                try:
+                    db.session.rollback()
+                except:
+                    pass
+                
+                error_msg = f"Booking persistence failed: {str(e)}"
+                logger.error(f"[BookingPersist] ❌ {error_msg}")
+                logger.error(f"[BookingPersist]    Transaction: {transaction_id}")
+                logger.error(f"[BookingPersist]    Exception type: {type(e).__name__}")
+                
+                import traceback
+                logger.error(f"[BookingPersist]    Traceback: {traceback.format_exc()}")
+                
                 return BookingPersistenceResult(
                     success=False,
-                    error="Slot not found"
+                    error=error_msg,
                 )
-            
-            # Check capacity (race condition check)
-            available = slot.capacity - slot.booked
-            if available <= 0:
-                logger.warning(f"[BookingPersist]   Slot full (race condition): {slot_id}")
-                return BookingPersistenceResult(
-                    success=False,
-                    error="Slot is now full. Please select another time.",
-                    details={'retry_allowed': True}
-                )
-            
-            logger.info(f"[BookingPersist]   Slot available: {available} capacity")
-            
-            # ========== STEP 3: Create Booking Record ==========
-            logger.info(f"[BookingPersist] Step 3: Create booking record")
-            
-            # Generate booking reference
-            booking_ref = generate_booking_reference(tenant_id)
-            
-            # Calculate total amount
-            total_amount = service_price or 0
-            
-            booking = Booking(
-                booking_ref=booking_ref,
-                tenant_id=tenant_id,
-                patient_id=patient_id,
-                call_id=call_id,
-                mode=collection_mode,
-                address=collection_address or '',
-                pin=collection_pin or '',
-                slot_id=slot_id,
-                total=total_amount,
-                status='confirmed',  # Marked confirmed immediately
-                created_at=datetime.utcnow(),
-            )
-            
-            db.session.add(booking)
-            db.session.flush()  # Get booking.id without committing
-            
-            logger.info(f"[BookingPersist]   Booking created (not committed): {booking_ref}")
-            
-            # ========== STEP 4: Create Booking Items ==========
-            logger.info(f"[BookingPersist] Step 4: Create booking items")
-            
-            if service_type == 'test' and service_id:
-                # Verify test exists
-                test = Test.query.get(service_id)
-                if not test:
-                    raise ValueError(f"Test not found: {service_id}")
-                
-                booking_item = BookingItem(
-                    booking_id=booking.id,
-                    test_id=service_id,
-                    package_id=None,
-                    price=service_price or 0,
-                    created_at=datetime.utcnow(),
-                )
-            elif service_type == 'package' and service_id:
-                # Verify package exists
-                package = Package.query.get(service_id)
-                if not package:
-                    raise ValueError(f"Package not found: {service_id}")
-                
-                booking_item = BookingItem(
-                    booking_id=booking.id,
-                    test_id=None,
-                    package_id=service_id,
-                    price=service_price or 0,
-                    created_at=datetime.utcnow(),
-                )
-            else:
-                raise ValueError(f"Invalid service: {service_type}/{service_id}")
-            
-            db.session.add(booking_item)
-            
-            logger.info(f"[BookingPersist]   Booking item created: {service_type} {service_id}")
-            
-            # ========== STEP 5: Reserve Slot ==========
-            logger.info(f"[BookingPersist] Step 5: Reserve slot")
-            
-            slot.booked += 1
-            
-            logger.info(f"[BookingPersist]   Slot reserved: booked count now {slot.booked}")
-            
-            # ========== STEP 6: Update Call Log ==========
-            logger.info(f"[BookingPersist] Step 6: Update call log")
-            
-            call_log = CallLog.query.filter_by(call_id=call_id).first()
-            if call_log:
-                call_log.booking_id = booking.id
-                call_log.patient_id = patient_id
-                logger.info(f"[BookingPersist]   Call log updated with booking")
-            
-            # ========== STEP 7: Commit Transaction ==========
-            logger.info(f"[BookingPersist] Step 7: Commit transaction")
-            
-            db.session.commit()
-            
-            logger.info(f"[BookingPersist] ✅ Booking persisted successfully")
-            logger.info(f"[BookingPersist]   Booking ID: {booking.id}")
-            logger.info(f"[BookingPersist]   Reference: {booking_ref}")
-            logger.info(f"[BookingPersist]   Patient: {patient_id}")
-            logger.info(f"[BookingPersist]   Slot: {slot_id}")
-            logger.info(f"[BookingPersist]   Total: {total_amount}")
-            
-            return BookingPersistenceResult(
-                success=True,
-                booking_id=booking.id,
-                booking_ref=booking_ref,
-                details={
-                    'patient_id': patient_id,
-                    'slot_id': slot_id,
-                    'service': {
-                        'type': service_type,
-                        'id': service_id,
-                        'name': service_name,
-                        'price': service_price,
-                    },
-                    'collection': {
-                        'mode': collection_mode,
-                        'address': collection_address,
-                        'pin': collection_pin,
-                    },
-                    'total_amount': total_amount,
-                    'slot_date': slot.date.isoformat(),
-                    'slot_time': slot.start.strftime('%H:%M'),
-                }
-            )
-        
-        except Exception as e:
-            # Rollback on any error
-            db.session.rollback()
-            error_msg = f"Booking persistence failed: {str(e)}"
-            logger.error(f"[BookingPersist] ❌ {error_msg}")
-            logger.error(f"[BookingPersist]   Transaction: {transaction_id}")
-            
-            return BookingPersistenceResult(
-                success=False,
-                error=error_msg,
-            )
     
     @staticmethod
     def update_booking_status(booking_id: int, new_status: str) -> Tuple[bool, Optional[str]]:
