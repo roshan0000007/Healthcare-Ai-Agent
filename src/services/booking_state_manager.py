@@ -367,22 +367,20 @@ class BookingStateManager:
                     
                     # Get top 5 popular tests
                     popular_tests = db.session.query(Test).filter_by(
-                        tenant_id=self.state.tenant_id,
-                        is_active=True
+                        tenant_id=self.state.tenant_id
                     ).limit(5).all()
                     
                     suggestions = []
                     for test in popular_tests:
                         suggestions.append({
                             'type': 'test',
-                            'name': test.name,
+                            'name': test.name_en,
                             'price': test.price
                         })
                     
                     # Get top 3 popular packages
                     popular_packages = db.session.query(Package).filter_by(
-                        tenant_id=self.state.tenant_id,
-                        is_active=True
+                        tenant_id=self.state.tenant_id
                     ).limit(3).all()
                     
                     for pkg in popular_packages:
