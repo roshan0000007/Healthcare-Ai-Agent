@@ -122,86 +122,106 @@ class ReceptionistFlow:
     
     async def _detect_booking_intent(self, caller_text: str) -> bool:
         """
-        🔥 UPDATED: Distinguish between booking action vs information inquiry
+        Detect if caller wants to book (not just asking for info)
         
-        Booking Intent: "I want to book", "Schedule me", "Book a test", "I want packet one"
-        Information Intent: "Tell me about", "What tests", "Show me packages"
-        
-        Args:
-            caller_text: Caller's speech transcribed
+        🔥 PHASE 2 FIX: Use multilingual intent engine for deterministic detection
         
         Returns:
-            True if booking intent detected (not just mentioning services)
+            True if booking intent detected
         """
-        text_lower = caller_text.lower()
-        
-        # 🔥 ACTION VERBS = BOOKING INTENT
-        booking_action_verbs = [
-            'book', 'booking', 'schedule', 'appointment', 'want to',
-            'book me', 'book a', 'schedule a', 'schedule me',
-            'want packet', 'packet', 'want plan', 'plan',
-            'बुक', 'अपॉइंटमेंट लगवान', 'शेड्यूल',  # Hindi
-            'বুক', 'অ্যাপয়েন্টমেন্ট', 'সিডিউল',  # Bengali
-        ]
-        
-        # 🔥 INFORMATION REQUEST VERBS = NOT BOOKING (even if mentions services)
-        information_verbs = [
-            'tell me', 'show me', 'what', 'which', 'how much', 'cost', 'price',
-            'information', 'details', 'about', 'explain', 'describe', 'list',
-            'available', 'do you offer', 'do you have', 'can you tell',
-            'बताओ', 'दिखाओ', 'क्या है', 'कीमत', 'खर्च', 'विवरण', 'जानकारी',  # Hindi
-            'বলো', 'দেখাও', 'কী', 'দাম', 'খরচ', 'বিস্তারিত', 'তথ্য',  # Bengali
-        ]
-        
-        # Check for information request verbs FIRST (higher priority to avoid booking)
-        for info_verb in information_verbs:
-            if info_verb in text_lower:
-                logger.info(f"[ReceptionistFlow] 💬 Information query detected (not booking): '{info_verb}'")
-                return False  # This is information request, not booking
-        
-        # Check for booking action verbs
-        for booking_verb in booking_action_verbs:
-            if booking_verb in text_lower:
-                logger.info(f"[ReceptionistFlow] 📝 Booking intent detected: '{booking_verb}'")
+        try:
+            # 🔥 NEW: Use multilingual intent engine first
+            from src.services.multilingual_intent_engine import MultilingualIntentEngine, PrimaryIntent
+            
+            result = MultilingualIntentEngine.detect_intent(
+                caller_text,
+                language=self.language
+            )
+            
+            # If confidence is high enough, trust the engine
+            if result.confidence >= 0.75:
+                if result.primary_intent == PrimaryIntent.BOOKING_REQUEST:
+                    logger.info(f"[ReceptionistFlow] 📅 BOOKING INTENT (from intent engine, confidence: {result.confidence:.2f})")
+                    return True
+                else:
+                    logger.info(f"[ReceptionistFlow] 💬 NOT BOOKING: {result.primary_intent.value} (confidence: {result.confidence:.2f})")
+                    return False
+            
+            # 🔥 FALLBACK: Use keyword-based detection for lower confidence
+            logger.info(f"[ReceptionistFlow] ⚠️ Intent confidence low ({result.confidence:.2f}), using keyword detection")
+            text_lower = caller_text.lower()
+            
+            # 🔥 ACTION VERBS = BOOKING INTENT
+            booking_action_verbs = [
+                'book', 'booking', 'schedule', 'appointment', 'want to',
+                'book me', 'book a', 'schedule a', 'schedule me',
+                'want packet', 'packet', 'want plan', 'plan',
+                'बुक', 'अपॉइंटमेंट लगवान', 'शेड्यूल',  # Hindi
+                'বুক', 'অ্যাপয়েন্টমেন্ট', 'সিডিউল',  # Bengali
+            ]
+            
+            # 🔥 INFORMATION REQUEST VERBS = NOT BOOKING (even if mentions services)
+            information_verbs = [
+                'tell me', 'show me', 'what', 'which', 'how much', 'cost', 'price',
+                'information', 'details', 'about', 'explain', 'describe', 'list',
+                'available', 'do you offer', 'do you have', 'can you tell',
+                'बताओ', 'दिखाओ', 'क्या है', 'कीमत', 'खर्च', 'विवरण', 'जानकारी',  # Hindi
+                'বলো', 'দেখাও', 'কী', 'দাম', 'খরচ', 'বিস্তারিত', 'তথ্য',  # Bengali
+            ]
+            
+            # Check for information request verbs FIRST (higher priority to avoid booking)
+            for info_verb in information_verbs:
+                if info_verb in text_lower:
+                    logger.info(f"[ReceptionistFlow] 💬 Information query detected (not booking): '{info_verb}'")
+                    return False  # This is information request, not booking
+            
+            # Check for booking action verbs
+            for booking_verb in booking_action_verbs:
+                if booking_verb in text_lower:
+                    logger.info(f"[ReceptionistFlow] 📝 Booking intent detected: '{booking_verb}'")
+                    return True
+            
+            # If no clear verb, check for "test" / "package" but NOT as a standalone inquiry
+            service_keywords = [
+                'test', 'blood', 'scan', 'xray', 'x-ray', 'ultrasound',
+                'package', 'checkup', 'health checkup', 'wellness',
+                'टेस्ट', 'खून', 'स्कैन',  # Hindi
+                'পরীক্ষা', 'রক্ত', 'স্ক্যান',  # Bengali
+            ]
+            
+            has_service_keyword = any(keyword in text_lower for keyword in service_keywords)
+            
+            # Booking intent indicators
+            booking_context = [
+                'need', 'want', 'require', 'get', 'do', 'take',
+                'चाहता', 'चाहती', 'चाहिए', 'लेना', 'करना',  # Hindi
+                'চাই', 'দরকার', 'নিতে', 'করতে',  # Bengali
+            ]
+            
+            has_booking_context = any(context in text_lower for context in booking_context)
+            
+            # Only if BOTH service keyword AND booking context present
+            if has_service_keyword and has_booking_context:
+                logger.info(f"[ReceptionistFlow] 📝 Booking context + service: booking intent")
                 return True
-        
-        # If no clear verb, check for "test" / "package" but NOT as a standalone inquiry
-        # e.g., "I need a test" (booking) vs "Tell me about tests" (would already be caught above)
-        service_keywords = [
-            'test', 'blood', 'scan', 'xray', 'x-ray', 'ultrasound',
-            'package', 'checkup', 'health checkup', 'wellness',
-            'टेस्ट', 'खून', 'स्कैन',  # Hindi
-            'পরীক্ষা', 'রক্ত', 'স্ক্যান',  # Bengali
-        ]
-        
-        has_service_keyword = any(keyword in text_lower for keyword in service_keywords)
-        
-        # Booking intent indicators (even without service keyword)
-        booking_context = [
-            'need', 'want', 'require', 'get', 'do', 'take',
-            'चाहता', 'चाहती', 'चाहिए', 'लेना', 'करना',  # Hindi
-            'চাই', 'দরকার', 'নিতে', 'করতে',  # Bengali
-        ]
-        
-        has_booking_context = any(context in text_lower for context in booking_context)
-        
-        # Only if BOTH service keyword AND booking context present
-        if has_service_keyword and has_booking_context:
-            logger.info(f"[ReceptionistFlow] 📝 Booking context + service: booking intent")
-            return True
-        
-        # Service keyword alone without booking context = information inquiry
-        if has_service_keyword:
-            logger.info(f"[ReceptionistFlow] 💬 Service keyword alone = information inquiry")
+            
+            # Service keyword alone without booking context = information inquiry
+            if has_service_keyword:
+                logger.info(f"[ReceptionistFlow] 💬 Service keyword alone = information inquiry")
+                return False
+            
+            # 🔥 NEW: Check if "want" appears with any context - more likely booking
+            if has_booking_context and not any(verb in text_lower for verb in information_verbs):
+                logger.info(f"[ReceptionistFlow] 📝 Booking context without info verbs: booking intent")
+                return True
+            
+            logger.info(f"[ReceptionistFlow] ❓ No clear booking or info intent detected")
             return False
         
-        # 🔥 NEW: Check if "want" appears with any context - more likely booking
-        if has_booking_context and not any(verb in text_lower for verb in information_verbs):
-            logger.info(f"[ReceptionistFlow] 📝 Booking context without info verbs: booking intent")
-            return True
-        
-        logger.info(f"[ReceptionistFlow] ❓ No clear booking or info intent detected")
-        return False
+        except Exception as e:
+            logger.error(f"[ReceptionistFlow] Error detecting booking intent: {e}", exc_info=True)
+            # Fallback to simple keyword matching
+            return 'book' in caller_text.lower() or 'appointment' in caller_text.lower()
     
     async def start_conversation(self) -> Optional[str]:
         """Start conversation with opening greeting (non-blocking)

@@ -129,8 +129,10 @@ class BookingWorkflowOrchestrator:
         Returns:
             Tuple: (success, field_extracted, field_data)
         """
+        from ..app import app
         
-        try:
+        # 🔥 CRITICAL: Wrap with Flask app context for all database operations
+        with app.app_context():
             # 🔥 FIX: Check for farewell intent FIRST
             farewell_keywords = {
                 'en': ['bye', 'goodbye', 'exit', 'quit', 'cancel', 'nevermind', 'forget it', 'later'],
@@ -351,9 +353,12 @@ class BookingWorkflowOrchestrator:
         Returns:
             Tuple: (success, booking_ref, booking_details)
         """
+        from ..app import app
         
-        try:
-            logger.info(f"[BookingOrch] 💾 Persisting booking to database")
+        # 🔥 CRITICAL: Wrap with Flask app context for all database operations
+        with app.app_context():
+            try:
+                logger.info(f"[BookingOrch] 💾 Persisting booking to database")
             
             # Validate all required fields
             if not manager.mark_complete():

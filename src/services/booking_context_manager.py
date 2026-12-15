@@ -205,198 +205,201 @@ TONE: Professional, warm. E.g., "Let me confirm your booking details..."
         Returns:
             Extracted value, or None if extraction failed
         """
+        from ..app import app
         
-        try:
-            next_field = booking_manager.get_next_field_to_collect()
-            if not next_field:
+        # 🔥 CRITICAL: Wrap with Flask app context for all database operations
+        with app.app_context():
+            try:
+                next_field = booking_manager.get_next_field_to_collect()
+                if not next_field:
+                    return None
+                
+                caller_lower = caller_response.lower().strip()
+                
+                logger.info(f"[BookingExtract] Extracting field '{next_field}' from: '{caller_response}'")
+                
+                # Field-specific extraction logic
+                if next_field == 'patient_name':
+                    # 🔥 PHASE 6 FIX: Validate name more rigorously
+                    # - Reject sentences, phrases, numbers, special characters
+                    # - Only accept proper names (letters, spaces, hyphens, apostrophes)
+                    
+                    name = caller_response.strip()
+                    
+                    # Check length
+                    if len(name) < 2:
+                        logger.warning(f"[BookingExtract] ❌ Name too short: '{name}'")
+                        return None
+                    
+                    if len(name) > 100:
+                        logger.warning(f"[BookingExtract] ❌ Name too long: '{name}'")
+                        return None
+                    
+                    # Reject if contains numbers (names like "123abc" are invalid)
+                    if any(char.isdigit() for char in name):
+                        logger.warning(f"[BookingExtract] ❌ Name contains numbers: '{name}'")
+                        return None
+                    
+                    # Reject if contains special characters except space, hyphen, apostrophe
+                    import re
+                    invalid_chars = re.findall(r'[^a-zA-Z\s\-\'\u0900-\u097F\u0980-\u09FF\u0400-\u04FF]', name)
+                    if invalid_chars:
+                        logger.warning(f"[BookingExtract] ❌ Name contains invalid characters: {set(invalid_chars)}")
+                        return None
+                
+                    # Reject common sentence patterns (verb phrases, questions, statements)
+                    sentence_indicators = [
+                        'my name is',
+                        'name is',
+                        'called',
+                        'phone',
+                        'book',
+                        'appointment',
+                        'test',
+                        'thank',
+                        'please',
+                        'hello',
+                        'yes',
+                        'no',
+                        'want',
+                        'need',
+                        'can',
+                        'could',
+                        'would',
+                        'like',
+                        'is',
+                        'am',
+                        'are',
+                    ]
+                    name_lower = name.lower()
+                    if any(phrase in name_lower for phrase in sentence_indicators):
+                        logger.warning(f"[BookingExtract] ❌ Name looks like a sentence: '{name}'")
+                        return None
+                    
+                    # Must have at least 2 words or be a known single name
+                    word_count = len(name.split())
+                    if word_count < 2 and len(name) < 4:
+                        # Single short name (less than 4 chars) is probably not valid
+                        # Examples: "Jo", "Al" - probably abbreviations
+                        logger.warning(f"[BookingExtract] ❌ Name too short and no second name: '{name}'")
+                        return None
+                    
+                    # Reject if too many words (more than 4 is unusual for a name)
+                    if word_count > 4:
+                        logger.warning(f"[BookingExtract] ❌ Name has too many words ({word_count}): '{name}'")
+                        return None
+                    
+                    logger.info(f"[BookingExtract] ✅ Extracted name: {name}")
+                    return name
+            
+                elif next_field == 'patient_age':
+                    # Extract number
+                    import re
+                    age_match = re.search(r'\d+', caller_response)
+                    if age_match:
+                        age = int(age_match.group())
+                        if 1 <= age <= 120:
+                            logger.info(f"[BookingExtract] Extracted age: {age}")
+                            return age
+            
+                elif next_field == 'patient_gender':
+                    # Match M/F/O
+                    if any(word in caller_lower for word in ['male', 'man', 'boy', 'मर्द', 'পুরুষ']):
+                        logger.info(f"[BookingExtract] Extracted gender: M")
+                        return 'M'
+                    elif any(word in caller_lower for word in ['female', 'woman', 'girl', 'महिला', 'মহিলা']):
+                        logger.info(f"[BookingExtract] Extracted gender: F")
+                        return 'F'
+                    else:
+                        logger.info(f"[BookingExtract] Extracted gender: O (other)")
+                        return 'O'
+            
+                elif next_field == 'selected_service':
+                    # This should be matched by TestPackageMatchingService
+                    # Extract will be done separately and provided to collect_response
+                    from .test_package_matching_service import TestPackageMatchingService
+                    
+                    service_match = TestPackageMatchingService.match_service(
+                        caller_response, booking_manager.state.tenant_id, language
+                    )
+                    
+                    if service_match:
+                        logger.info(f"[BookingExtract] ✅ Extracted service: {service_match.service_type} {service_match.service_id}")
+                        return {
+                            'type': service_match.service_type,
+                            'id': service_match.service_id,
+                            'name': service_match.name,
+                            'price': service_match.price,
+                        }
+                    else:
+                        # 🔥 PHASE 12 FIX: Service not matched - check if caller is describing intent
+                        # E.g., "I want to book a" = incomplete utterance
+                        # Provide helpful suggestion instead of just rejecting
+                        logger.warning(f"[BookingExtract] ⚠️  Service not matched: '{caller_response}'")
+                        logger.warning(f"[BookingExtract]    This might be incomplete - caller may need service suggestions")
+                        return None
+            
+                elif next_field == 'preferred_date':
+                    # Parse date expression
+                    from .slot_query_service import SlotQueryService
+                    
+                    parsed_date = SlotQueryService.parse_date_expression(
+                        caller_response, language
+                    )
+                    
+                    if parsed_date:
+                        logger.info(f"[BookingExtract] Extracted date: {parsed_date}")
+                        return parsed_date
+            
+                elif next_field == 'preferred_time':
+                    # Extract time HH:MM
+                    import re
+                    time_match = re.search(r'(\d{1,2}):?(\d{2})?', caller_response)
+                    if time_match:
+                        hour = int(time_match.group(1))
+                        minute = int(time_match.group(2) or 0)
+                        
+                        # Handle AM/PM
+                        if any(word in caller_lower for word in ['pm', 'evening', 'afternoon']):
+                            if hour < 12:
+                                hour += 12
+                        
+                        if 0 <= hour <= 23 and 0 <= minute <= 59:
+                            time_str = f"{hour:02d}:{minute:02d}"
+                            logger.info(f"[BookingExtract] Extracted time: {time_str}")
+                            return time_str
+            
+                elif next_field == 'collection_mode':
+                    # Match home or center
+                    if any(word in caller_lower for word in ['home', 'घर', 'বাড়ি']):
+                        logger.info(f"[BookingExtract] Extracted collection_mode: home")
+                        return 'home'
+                    else:
+                        logger.info(f"[BookingExtract] Extracted collection_mode: center")
+                        return 'center'
+                
+                elif next_field == 'collection_address':
+                    # Use full response as address
+                    address = caller_response.strip()
+                    if len(address) > 5:
+                        logger.info(f"[BookingExtract] Extracted address: {address[:50]}...")
+                        return address
+                
+                elif next_field == 'collection_pin':
+                    # Extract 6-digit PIN
+                    import re
+                    pin_match = re.search(r'\d{6}', caller_response)
+                    if pin_match:
+                        pin = pin_match.group()
+                        logger.info(f"[BookingExtract] Extracted PIN: {pin}")
+                        return pin
+                
+                logger.warning(f"[BookingExtract] Could not extract {next_field} from: {caller_response}")
                 return None
             
-            caller_lower = caller_response.lower().strip()
-            
-            logger.info(f"[BookingExtract] Extracting field '{next_field}' from: '{caller_response}'")
-            
-            # Field-specific extraction logic
-            if next_field == 'patient_name':
-                # 🔥 PHASE 6 FIX: Validate name more rigorously
-                # - Reject sentences, phrases, numbers, special characters
-                # - Only accept proper names (letters, spaces, hyphens, apostrophes)
-                
-                name = caller_response.strip()
-                
-                # Check length
-                if len(name) < 2:
-                    logger.warning(f"[BookingExtract] ❌ Name too short: '{name}'")
-                    return None
-                
-                if len(name) > 100:
-                    logger.warning(f"[BookingExtract] ❌ Name too long: '{name}'")
-                    return None
-                
-                # Reject if contains numbers (names like "123abc" are invalid)
-                if any(char.isdigit() for char in name):
-                    logger.warning(f"[BookingExtract] ❌ Name contains numbers: '{name}'")
-                    return None
-                
-                # Reject if contains special characters except space, hyphen, apostrophe
-                import re
-                invalid_chars = re.findall(r'[^a-zA-Z\s\-\'\u0900-\u097F\u0980-\u09FF\u0400-\u04FF]', name)
-                if invalid_chars:
-                    logger.warning(f"[BookingExtract] ❌ Name contains invalid characters: {set(invalid_chars)}")
-                    return None
-                
-                # Reject common sentence patterns (verb phrases, questions, statements)
-                sentence_indicators = [
-                    'my name is',
-                    'name is',
-                    'called',
-                    'phone',
-                    'book',
-                    'appointment',
-                    'test',
-                    'thank',
-                    'please',
-                    'hello',
-                    'yes',
-                    'no',
-                    'want',
-                    'need',
-                    'can',
-                    'could',
-                    'would',
-                    'like',
-                    'is',
-                    'am',
-                    'are',
-                ]
-                name_lower = name.lower()
-                if any(phrase in name_lower for phrase in sentence_indicators):
-                    logger.warning(f"[BookingExtract] ❌ Name looks like a sentence: '{name}'")
-                    return None
-                
-                # Must have at least 2 words or be a known single name
-                word_count = len(name.split())
-                if word_count < 2 and len(name) < 4:
-                    # Single short name (less than 4 chars) is probably not valid
-                    # Examples: "Jo", "Al" - probably abbreviations
-                    logger.warning(f"[BookingExtract] ❌ Name too short and no second name: '{name}'")
-                    return None
-                
-                # Reject if too many words (more than 4 is unusual for a name)
-                if word_count > 4:
-                    logger.warning(f"[BookingExtract] ❌ Name has too many words ({word_count}): '{name}'")
-                    return None
-                
-                logger.info(f"[BookingExtract] ✅ Extracted name: {name}")
-                return name
-            
-            elif next_field == 'patient_age':
-                # Extract number
-                import re
-                age_match = re.search(r'\d+', caller_response)
-                if age_match:
-                    age = int(age_match.group())
-                    if 1 <= age <= 120:
-                        logger.info(f"[BookingExtract] Extracted age: {age}")
-                        return age
-            
-            elif next_field == 'patient_gender':
-                # Match M/F/O
-                if any(word in caller_lower for word in ['male', 'man', 'boy', 'मर्द', 'পুরুষ']):
-                    logger.info(f"[BookingExtract] Extracted gender: M")
-                    return 'M'
-                elif any(word in caller_lower for word in ['female', 'woman', 'girl', 'महिला', 'মহিলা']):
-                    logger.info(f"[BookingExtract] Extracted gender: F")
-                    return 'F'
-                else:
-                    logger.info(f"[BookingExtract] Extracted gender: O (other)")
-                    return 'O'
-            
-            elif next_field == 'selected_service':
-                # This should be matched by TestPackageMatchingService
-                # Extract will be done separately and provided to collect_response
-                from .test_package_matching_service import get_test_package_matching_service
-                
-                service_match = get_test_package_matching_service().match_service(
-                    caller_response, booking_manager.state.tenant_id, language
-                )
-                
-                if service_match:
-                    logger.info(f"[BookingExtract] ✅ Extracted service: {service_match.service_type} {service_match.service_id}")
-                    return {
-                        'type': service_match.service_type,
-                        'id': service_match.service_id,
-                        'name': service_match.name,
-                        'price': service_match.price,
-                    }
-                else:
-                    # 🔥 PHASE 12 FIX: Service not matched - check if caller is describing intent
-                    # E.g., "I want to book a" = incomplete utterance
-                    # Provide helpful suggestion instead of just rejecting
-                    logger.warning(f"[BookingExtract] ⚠️  Service not matched: '{caller_response}'")
-                    logger.warning(f"[BookingExtract]    This might be incomplete - caller may need service suggestions")
-                    return None
-            
-            elif next_field == 'preferred_date':
-                # Parse date expression
-                from .slot_query_service import get_slot_query_service
-                
-                parsed_date = get_slot_query_service().parse_date_expression(
-                    caller_response, language
-                )
-                
-                if parsed_date:
-                    logger.info(f"[BookingExtract] Extracted date: {parsed_date}")
-                    return parsed_date
-            
-            elif next_field == 'preferred_time':
-                # Extract time HH:MM
-                import re
-                time_match = re.search(r'(\d{1,2}):?(\d{2})?', caller_response)
-                if time_match:
-                    hour = int(time_match.group(1))
-                    minute = int(time_match.group(2) or 0)
-                    
-                    # Handle AM/PM
-                    if any(word in caller_lower for word in ['pm', 'evening', 'afternoon']):
-                        if hour < 12:
-                            hour += 12
-                    
-                    if 0 <= hour <= 23 and 0 <= minute <= 59:
-                        time_str = f"{hour:02d}:{minute:02d}"
-                        logger.info(f"[BookingExtract] Extracted time: {time_str}")
-                        return time_str
-            
-            elif next_field == 'collection_mode':
-                # Match home or center
-                if any(word in caller_lower for word in ['home', 'घर', 'বাড়ি']):
-                    logger.info(f"[BookingExtract] Extracted collection_mode: home")
-                    return 'home'
-                else:
-                    logger.info(f"[BookingExtract] Extracted collection_mode: center")
-                    return 'center'
-            
-            elif next_field == 'collection_address':
-                # Use full response as address
-                address = caller_response.strip()
-                if len(address) > 5:
-                    logger.info(f"[BookingExtract] Extracted address: {address[:50]}...")
-                    return address
-            
-            elif next_field == 'collection_pin':
-                # Extract 6-digit PIN
-                import re
-                pin_match = re.search(r'\d{6}', caller_response)
-                if pin_match:
-                    pin = pin_match.group()
-                    logger.info(f"[BookingExtract] Extracted PIN: {pin}")
-                    return pin
-            
-            logger.warning(f"[BookingExtract] Could not extract {next_field} from: {caller_response}")
-            return None
-        
-        except Exception as e:
-            logger.error(f"[BookingExtract] Error extracting field: {e}")
-            return None
+            except Exception as e:
+                logger.error(f"[BookingExtract] Error extracting field: {e}")
+                return None
     
     @staticmethod
     def validate_field_value(field_name: str, value: Any) -> Tuple[bool, Optional[str]]:
