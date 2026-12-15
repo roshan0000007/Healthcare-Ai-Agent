@@ -8,7 +8,7 @@ The TTS module converts LLM-generated text responses to natural speech audio for
 - **Multi-Call Support**: Manage TTS for multiple concurrent calls
 - **Multiple Providers**: Sarvam (primary), Google, AWS, Azure (extensible)
 - **Multilingual**: Support for multiple Indian languages
-- **Voice Selection**: Choose from multiple voices (Priya, Arjun, etc.)
+- **Voice Selection**: Choose from multiple voices (shubh, Arjun, etc.)
 - **Audio Output**: Manage streaming audio and buffers
 - **Quality Control**: Confidence scoring, error handling
 
@@ -51,7 +51,7 @@ from src.tts import TTSConfig, TTSProvider, TTSVoice
 
 config = TTSConfig(
     provider=TTSProvider.SARVAM,
-    voice=TTSVoice.PRIYA,
+    voice=TTSVoice.shubh,
     language='en',
     sample_rate=16000,
     speaking_rate=0.95,  # Slower delivery for clarity (0.5-2.0)
@@ -62,7 +62,7 @@ config = TTSConfig(
 
 **Key Settings**:
 - `provider`: Which TTS provider to use
-- `voice`: Voice name (Priya, Arjun, Anjali, etc.)
+- `voice`: Voice name (shubh, Arjun, Anjali, etc.)
 - `language`: Language code (en, hi, bn, etc.)
 - `sample_rate`: Audio sample rate (Hz)
 - `speaking_rate`: Speed of speech (0.5-2.0, default 0.95 for clarity)
@@ -98,7 +98,7 @@ Processes text with different providers:
 from src.tts import TTSProcessor
 
 processor = TTSProcessor(config)
-result = await processor.synthesize("Hello, how can I help?", language='en', voice='priya')
+result = await processor.synthesize("Hello, how can I help?", language='en', voice='shubh')
 
 # Result contains:
 # - audio_data: WAV audio bytes
@@ -124,7 +124,7 @@ from src.tts import TTSManager
 manager = TTSManager(config)
 
 # Create session
-session = manager.create_session(call_id='call-123', language='en', voice='priya')
+session = manager.create_session(call_id='call-123', language='en', voice='shubh')
 
 # Synthesize response
 result = await manager.synthesize_response(call_id, "Thank you for calling")
@@ -230,7 +230,7 @@ class CallHandler:
 TTS_PROVIDER=sarvam
 SARVAM_API_KEY=sk_xxx
 SARVAM_TTS_MODEL=bulbul:v3
-SARVAM_DEFAULT_VOICE=priya
+SARVAM_DEFAULT_VOICE=shubh
 TTS_SAMPLE_RATE=16000
 TTS_SPEAKING_RATE=0.95       # Slower for clarity (0.5-2.0)
 TTS_PITCH=0.0                # Natural pitch (-0.5 to 0.5) ⚠️ CRITICAL: Sarvam rejects values outside this range!
@@ -332,7 +332,7 @@ Stream to RTP → Caller Hears: "Thank you, I've booked your appointment"
 
 | Voice | Gender | Tone | Best For |
 |-------|--------|------|----------|
-| Priya | Female | Friendly, Natural | General purpose (default) |
+| shubh | Female | Friendly, Natural | General purpose (default) |
 | Arjun | Male | Professional | Business, formal |
 | Anjali | Female | Calm | Support, care |
 | Vikram | Male | Energetic | Sales, promotions |

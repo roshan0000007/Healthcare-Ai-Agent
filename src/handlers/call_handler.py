@@ -592,7 +592,7 @@ class CallHandler:
                             selected_package=context.selected_package,
                             total_turns=context.turn_count,
                             total_customer_messages=len([t for t in context.conversation_history if t.get("speaker") == "customer"]),
-                            total_priya_messages=len([t for t in context.conversation_history if t.get("speaker") == "assistant"]),
+                            total_shubh_messages=len([t for t in context.conversation_history if t.get("speaker") == "assistant"]),
                         )
                         
                         if result:

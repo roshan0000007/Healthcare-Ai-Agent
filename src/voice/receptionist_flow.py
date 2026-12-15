@@ -1,6 +1,6 @@
 """
 🎙️ RECEPTIONIST CONVERSATION FLOW ORCHESTRATOR
-Manages smooth, zero-delay conversations in female voice (Priya)
+Manages smooth, zero-delay conversations in female voice (shubh)
 No awkward pauses, natural transitions, progressive information gathering
 """
 
