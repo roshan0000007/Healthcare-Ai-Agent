@@ -560,11 +560,13 @@ Instructions:
                             )
                         
                         # 🔥 CRITICAL FIX: Play retry message audio
+                        logger.info(f"[ReceptionistFlow] 🎙️ BOOKING_RESPONSE: Starting TTS synthesis for retry")
+                        logger.info(f"[ReceptionistFlow]    Response Text: '{response[:100]}'")
                         try:
                             await self._synthesize_and_send(response, "booking_retry")
-                            logger.info(f"[ReceptionistFlow] ✅ Booking retry TTS complete")
+                            logger.info(f"[ReceptionistFlow] ✅ BOOKING_RESPONSE: Retry message played successfully")
                         except Exception as retry_tts_error:
-                            logger.error(f"[ReceptionistFlow] ❌ Error sending retry audio: {retry_tts_error}")
+                            logger.error(f"[ReceptionistFlow] ❌ BOOKING_RESPONSE: Retry TTS FAILED: {retry_tts_error}")
                         
                         return response
                     
@@ -611,11 +613,13 @@ Instructions:
                             )
                         
                         # 🔥 CRITICAL FIX: Play extraction failure response audio
+                        logger.info(f"[ReceptionistFlow] 🎙️ BOOKING_RESPONSE: Starting TTS for extraction failure")
+                        logger.info(f"[ReceptionistFlow]    Response: '{response[:100]}'")
                         try:
                             await self._synthesize_and_send(response, "booking_extraction_failed")
-                            logger.info(f"[ReceptionistFlow] ✅ Extraction failure response TTS complete")
+                            logger.info(f"[ReceptionistFlow] ✅ BOOKING_RESPONSE: Extraction failure message played")
                         except Exception as extraction_tts_error:
-                            logger.error(f"[ReceptionistFlow] ❌ Error sending extraction failure audio: {extraction_tts_error}")
+                            logger.error(f"[ReceptionistFlow] ❌ BOOKING_RESPONSE: Extraction failure TTS FAILED: {extraction_tts_error}")
                         
                         return response
                     
@@ -658,11 +662,13 @@ Instructions:
                             self.booking_manager = None
                             
                             # 🔥 CRITICAL FIX: Play confirmation audio
+                            logger.info(f"[ReceptionistFlow] 🎙️ BOOKING_RESPONSE: Starting TTS for confirmation")
+                            logger.info(f"[ReceptionistFlow]    Confirmation: '{confirmation[:100]}'")
                             try:
                                 await self._synthesize_and_send(confirmation, "booking_confirmation")
-                                logger.info(f"[ReceptionistFlow] ✅ Booking confirmation TTS complete")
+                                logger.info(f"[ReceptionistFlow] ✅ BOOKING_RESPONSE: Confirmation played successfully")
                             except Exception as confirmation_tts_error:
-                                logger.error(f"[ReceptionistFlow] ❌ Error sending confirmation audio: {confirmation_tts_error}")
+                                logger.error(f"[ReceptionistFlow] ❌ BOOKING_RESPONSE: Confirmation TTS FAILED: {confirmation_tts_error}")
                             
                             return confirmation
                         else:
@@ -677,12 +683,14 @@ Instructions:
                             })
                             self.context.full_conversation_text += f"Assistant: {error_msg}\n"
                             
+                            logger.info(f"[ReceptionistFlow] 🎙️ BOOKING_RESPONSE: Starting TTS for error message")
+                            logger.info(f"[ReceptionistFlow]    Error: '{error_msg[:100]}'")
                             # 🔥 CRITICAL FIX: Play error message audio
                             try:
                                 await self._synthesize_and_send(error_msg, "booking_error")
-                                logger.info(f"[ReceptionistFlow] ✅ Booking error message TTS complete")
+                                logger.info(f"[ReceptionistFlow] ✅ BOOKING_RESPONSE: Error message played successfully")
                             except Exception as error_tts_error:
-                                logger.error(f"[ReceptionistFlow] ❌ Error sending error message audio: {error_tts_error}")
+                                logger.error(f"[ReceptionistFlow] ❌ BOOKING_RESPONSE: Error message TTS FAILED: {error_tts_error}")
                             
                             return error_msg
                     
@@ -707,12 +715,25 @@ Instructions:
                         
                         # 🔥 CRITICAL FIX: PLAY AUDIO for booking workflow responses
                         # This was missing - booking responses were generated but not played!
-                        try:
-                            await self._synthesize_and_send(next_question, "booking_question")
-                            logger.info(f"[ReceptionistFlow] ✅ Booking question TTS complete")
-                        except Exception as booking_tts_error:
-                            logger.error(f"[ReceptionistFlow] ❌ Error sending booking question audio: {booking_tts_error}")
+                        logger.info(f"[ReceptionistFlow] 🎙️ BOOKING_RESPONSE: Starting TTS synthesis")
+                        logger.info(f"[ReceptionistFlow]    Call ID: {self.call_id}")
+                        logger.info(f"[ReceptionistFlow]    Language: {self.language}")
+                        logger.info(f"[ReceptionistFlow]    Response Text: '{next_question[:100]}'")
                         
+                        try:
+                            logger.info(f"[ReceptionistFlow] ⏳ BOOKING: Calling _synthesize_and_send with await...")
+                            await self._synthesize_and_send(next_question, "booking_question")
+                            logger.info(f"[ReceptionistFlow] ✅ BOOKING_RESPONSE: TTS synthesis and playback COMPLETE")
+                            logger.info(f"[ReceptionistFlow]    Status: Response played successfully")
+                            logger.info(f"[ReceptionistFlow]    Next: Listening resumed for caller response")
+                        except Exception as booking_tts_error:
+                            logger.error(f"[ReceptionistFlow] ❌ BOOKING_RESPONSE: TTS synthesis FAILED")
+                            logger.error(f"[ReceptionistFlow]    Error: {booking_tts_error}")
+                            logger.error(f"[ReceptionistFlow]    Type: {type(booking_tts_error).__name__}")
+                            import traceback
+                            logger.error(f"[ReceptionistFlow]    Traceback: {traceback.format_exc()}")
+                        
+                        logger.info(f"[ReceptionistFlow] 📋 Returning from booking workflow")
                         return next_question
                         
                 except Exception as booking_process_error:
@@ -812,9 +833,14 @@ Instructions:
                 if query_type == "package":
                     logger.info(f"[ReceptionistFlow] 📦 Building context for PACKAGE query")
                     
-                    # 1. Vector DB search for similar services/packages
+                    # 1. Vector DB search for similar services/packages (including Excel data)
                     vector_results = VectorDatabase.search_services(customer_input, language, n_results=3)
-                    logger.info(f"[ReceptionistFlow]    ├─ Vector DB found {len(vector_results)} similar packages")
+                    logger.info(f"[ReceptionistFlow] 🔍 VECTOR_DB_SEARCH: Packages/Services")
+                    logger.info(f"[ReceptionistFlow]    ├─ Query: '{customer_input}' (language={language})")
+                    logger.info(f"[ReceptionistFlow]    ├─ Found: {len(vector_results)} similar packages")
+                    for idx, result in enumerate(vector_results[:3], 1):
+                        logger.info(f"[ReceptionistFlow]    │  {idx}. {result.get('name', 'Unknown')} (score={result.get('score', 'N/A')}, source={result.get('source', 'unknown')})")
+                    logger.info(f"[ReceptionistFlow]    └─ Vector DB search complete")
                     
                     # 2. Fetch full package details from MySQL
                     packages_context = []
@@ -858,9 +884,14 @@ Instructions:
                 elif query_type == "test":
                     logger.info(f"[ReceptionistFlow] 🧪 Building context for TEST query")
                     
-                    # 1. Vector DB search for similar tests
+                    # 1. Vector DB search for similar tests (including Excel data)
                     vector_results = VectorDatabase.search_tests(customer_input, language, n_results=5)
-                    logger.info(f"[ReceptionistFlow]    ├─ Vector DB found {len(vector_results)} similar tests")
+                    logger.info(f"[ReceptionistFlow] 🔍 VECTOR_DB_SEARCH: Blood Tests")
+                    logger.info(f"[ReceptionistFlow]    ├─ Query: '{customer_input}' (language={language})")
+                    logger.info(f"[ReceptionistFlow]    ├─ Found: {len(vector_results)} similar tests")
+                    for idx, result in enumerate(vector_results[:5], 1):
+                        logger.info(f"[ReceptionistFlow]    │  {idx}. {result.get('name', 'Unknown')} (score={result.get('score', 'N/A')}, source={result.get('source', 'unknown')})")
+                    logger.info(f"[ReceptionistFlow]    └─ Vector DB search complete")
                     
                     # 2. Fetch full test details from MySQL
                     tests_context = []
@@ -895,6 +926,9 @@ Instructions:
                     
                     # Add FAQ context for preparation
                     faq_results = VectorDatabase.search_faq(customer_input, language, n_results=2)
+                    logger.info(f"[ReceptionistFlow] 🔍 VECTOR_DB_SEARCH: FAQs (Test context)")
+                    logger.info(f"[ReceptionistFlow]    ├─ Query: '{customer_input}' (language={language})")
+                    logger.info(f"[ReceptionistFlow]    ├─ Found: {len(faq_results)} relevant FAQs")
                     if faq_results:
                         test_text += "\n❓ PREPARATION INFO:\n"
                         for faq in faq_results:
@@ -1514,10 +1548,30 @@ Use real data provided above. Never make up information."""
             
             if audio_session:
                 await audio_session.unlock_audio_input_atomic()
+                
+                # 🔥 CRITICAL FIX: FLUSH BUFFERED AUDIO CAPTURED DURING PLAYBACK
+                # Audio that came in while gate was up must be discarded
+                # This prevents "background voice during response playback" from being transcribed
+                try:
+                    from ..stt.audio_buffer import get_audio_stream_buffer
+                    stream_buffer = get_audio_stream_buffer()
+                    buffer = stream_buffer.get_buffer(self.call_id)
+                    if buffer:
+                        frame_count_before = buffer.get_frame_count()
+                        buffer.clear()
+                        frame_count_after = buffer.get_frame_count()
+                        logger.info(f"[ReceptionistFlow] 🔄 STT BUFFER FLUSHED after TTS playback")
+                        logger.info(f"[ReceptionistFlow]    ├─ Buffered frames discarded: {frame_count_before}")
+                        logger.info(f"[ReceptionistFlow]    ├─ Buffer now clean: {frame_count_after == 0}")
+                        logger.info(f"[ReceptionistFlow]    └─ Reason: Prevent background audio from TTS playback being transcribed")
+                except Exception as buffer_flush_error:
+                    logger.warning(f"[ReceptionistFlow] ⚠️ Could not flush STT buffer: {buffer_flush_error}")
+                
                 pipeline_logger.end_stage(ResponsePipelineStage.LISTENING_RESUME)
                 logger.info(f"[ReceptionistFlow] 🔊 Audio input UNBLOCKED - listening RESUMED!")
-                logger.info(f"[ReceptionistFlow]    ✅ Caller can now speak or interrupt")
-                logger.info(f"[ReceptionistFlow]    ℹ️ STT window clean - no TTS audio captured")
+                logger.info(f"[ReceptionistFlow]    ├─ ✅ Caller can now speak or interrupt")
+                logger.info(f"[ReceptionistFlow]    ├─ ℹ️ STT window clean - no TTS audio captured")
+                logger.info(f"[ReceptionistFlow]    └─ ✅ Buffered frames cleared - only fresh caller speech accepted")
         
         except Exception as e:
             logger.error(f"[ReceptionistFlow] Error in TTS: {e}", exc_info=True)

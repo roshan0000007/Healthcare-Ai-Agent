@@ -337,12 +337,14 @@ class BookingStateManager:
         Get the prompt for the next field to collect
         
         🔥 PHASE 12 FIX: Add service suggestions when asking for service selection
+        🔥 DIAGNOSTIC: Returns prompt WITHOUT database suggestions (avoid blocking)
         
         Returns:
-            Dict with 'field', 'prompt', and optional 'suggestions', or None if all done
+            Dict with 'field' and 'prompt', or None if all done
         """
         field = self.get_next_field_to_collect()
         if not field:
+            logger.info(f"[BookingStateManager] No more fields to collect")
             return None
         
         prompt = self.FIELD_PROMPTS.get(field, {}).get(
@@ -350,60 +352,17 @@ class BookingStateManager:
             self.FIELD_PROMPTS[field].get('en')
         )
         
+        logger.info(f"[BookingStateManager] ✅ NEXT_QUESTION: field={field}, prompt='{prompt[:60]}...'")
+        
         result = {
             'field': field,
             'prompt': prompt,
             'language': self.state.language,
         }
         
-        # 🔥 PHASE 7 FIX: Wrap database queries with Flask app context
-        if field == 'selected_service':
-            # Get list of popular services to suggest
-            from ..app import app
-            
-            with app.app_context():
-                try:
-                    from ..models import db, Test, Package
-                    
-                    # Get top 5 popular tests
-                    popular_tests = db.session.query(Test).filter_by(
-                        tenant_id=self.state.tenant_id
-                    ).limit(5).all()
-                    
-                    suggestions = []
-                    for test in popular_tests:
-                        suggestions.append({
-                            'type': 'test',
-                            'name': test.name_en,
-                            'price': test.price
-                        })
-                    
-                    # Get top 3 popular packages
-                    popular_packages = db.session.query(Package).filter_by(
-                        tenant_id=self.state.tenant_id
-                    ).limit(3).all()
-                    
-                    for pkg in popular_packages:
-                        suggestions.append({
-                            'type': 'package',
-                            'name': pkg.name,
-                            'price': pkg.price
-                        })
-                    
-                    if suggestions:
-                        result['suggestions'] = suggestions
-                        # Add suggestion text to prompt
-                        service_names = [s['name'] for s in suggestions[:3]]
-                        if self.state.language == 'en':
-                            result['prompt_with_suggestions'] = f"{prompt} Popular options: {', '.join(service_names)}, and more."
-                        elif self.state.language == 'hi':
-                            result['prompt_with_suggestions'] = f"{prompt} लोकप्रिय विकल्प: {', '.join(service_names)} और अधिक।"
-                        else:
-                            result['prompt_with_suggestions'] = prompt
-                    
-                except Exception as e:
-                    logger.warning(f"[BookingStateManager] Could not load service suggestions: {e}")
-        
+        # 🔥 FIX: Return immediately without database queries
+        # Service suggestions will be added LATER if needed
+        # This prevents blocking and ensures prompt is returned instantly
         return result
     
     def advance_phase(self, new_phase: BookingPhase) -> None:
