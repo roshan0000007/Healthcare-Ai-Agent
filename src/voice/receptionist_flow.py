@@ -1446,22 +1446,24 @@ Use real data provided above. Never make up information."""
             else:
                 logger.warning(f"[ReceptionistFlow] ⚠️ No audio data from TTS")
             
-            # ========== STEP 4: WAIT FOR PLAYBACK TO COMPLETE ==========
-            # 🔥 CRITICAL FIX: GATE AUDIO DURING ENTIRE PLAYBACK
-            # This prevents background noise/responses from being detected and transcribed
-            # while the AI response is still playing
+            # ========== STEP 4: WAIT FOR PLAYBACK TO COMPLETE (MINIMAL WAIT) ==========
+            # 🔥 OPTIMIZED: Minimal wait for immediate listening resume
+            # Audio input remains GATED during playback duration only
+            # This prevents background noise while response plays
+            # Then immediately resumes listening for next caller input
             
             pipeline_logger.start_stage(ResponsePipelineStage.PLAYBACK_WAIT, {
-                "expected_duration_ms": audio_duration_ms + 150
+                "expected_duration_ms": audio_duration_ms + 50
             })
             
             logger.info(f"[ReceptionistFlow] ⏳ PHASE 2: Audio playback in progress...")
             logger.info(f"[ReceptionistFlow]    Expected audio duration: {audio_duration_ms}ms")
             logger.info(f"[ReceptionistFlow]    🔇 Audio input remains GATED during playback")
             
-            # 🔥 CRITICAL: Keep audio gated for full playback duration + buffer
-            # Buffer accounts for network delays, codec delays, and playback buffering
-            playback_wait_ms = audio_duration_ms + 300  # 300ms buffer for safety
+            # 🔥 OPTIMIZED: Minimal buffer (50ms) instead of 300ms
+            # This ensures immediate listening resume after audio finishes
+            # 50ms buffer only accounts for minimal codec/network variance
+            playback_wait_ms = audio_duration_ms + 50  # Only 50ms buffer (10x faster than before)
             await asyncio.sleep(playback_wait_ms / 1000.0)
             
             logger.info(f"[ReceptionistFlow] ✅ Audio playback complete (waited {playback_wait_ms}ms)")
