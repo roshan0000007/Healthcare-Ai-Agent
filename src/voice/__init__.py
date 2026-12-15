@@ -5,6 +5,7 @@ Handles DTMF prompts, language selection, and audio session management
 
 from .dtmf_prompts import (
     init_dtmf_prompts,
+    get_welcome_message_audio,
     get_language_selection_audio,
     get_greeting_audio,
     clear_dtmf_prompts_cache,
@@ -23,6 +24,7 @@ from .audio_session import (
 
 __all__ = [
     'init_dtmf_prompts',
+    'get_welcome_message_audio',
     'get_language_selection_audio',
     'get_greeting_audio',
     'clear_dtmf_prompts_cache',

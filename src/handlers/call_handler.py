@@ -451,73 +451,82 @@ class CallHandler:
                 # This allows system to be ready for DTMF input immediately after both messages
                 async def _play_welcome_and_dtmf_menu_async():
                     """
-                    🔥 NEW: Play welcome message, then DTMF language selection menu without blocking call initialization.
+                    🔥 ENHANCED: Play welcome message, then DTMF language selection menu without blocking call initialization.
                     
                     Sequence:
-                    1. Play "Welcome to Apollo Healthcare" (2-3 seconds)
-                    2. Wait for natural pause (500ms)
-                    3. Play "Please press 1 for English, 2 for Hindi, 3 for Bengali" (3-4 seconds)
+                    1. Play "Welcome to Apollo Healthcare. Please select your language." (3-4 seconds)
+                    2. Wait for audio playback + 1 second pause
+                    3. Play "Press 1 for English, 2 for Hindi, 3 for Bengali" (3-4 seconds)
                     4. System waits for DTMF digit to lock language
+                    
+                    🔥 CRITICAL: Sending audio sequentially with proper timing to prevent overlap
                     """
                     try:
                         log.info(f"[CallHandler] 👋 Welcome + DTMF playback starting...")
                         
+                        if not media_service:
+                            log.warning(f"[CallHandler] ⚠️ Media service not available, cannot play audio")
+                            return
+                        
+                        media_session = await media_service.get_session(call_id)
+                        if not media_session:
+                            log.warning(f"[CallHandler] ⚠️ Media session not found for call {call_id}")
+                            return
+                        
                         # 🔥 PHASE 1: Play welcome message first
                         welcome_audio = get_welcome_message_audio()
                         
-                        if welcome_audio:
-                            log.info(f"[CallHandler] 👋 Welcome message audio retrieved: {len(welcome_audio)} bytes")
-                            log.info(f"[CallHandler] 📡 Streaming welcome message to caller...")
-                            log.info(f"[CallHandler]    └─ Greeting: 'Welcome to Apollo Healthcare'")
+                        if welcome_audio and len(welcome_audio) > 0:
+                            log.info(f"[CallHandler] 👋 PHASE 1: Welcome message")
+                            log.info(f"[CallHandler]    ├─ Audio size: {len(welcome_audio)} bytes")
+                            log.info(f"[CallHandler]    ├─ Content: 'Welcome to Apollo Healthcare. Please select your language.'")
+                            log.info(f"[CallHandler]    └─ Status: Sending to caller...")
                             
-                            if media_service:
-                                media_session = await media_service.get_session(call_id)
-                                if media_session:
-                                    await media_session.send_audio_response(welcome_audio)
-                                    log.info(f"[CallHandler] ✅ Welcome message sent to caller")
-                                    
-                                    # Natural pause between welcome and DTMF menu (500ms)
-                                    await asyncio.sleep(0.5)
-                                    log.info(f"[CallHandler] ⏱️  Natural pause after welcome message (500ms)")
-                                else:
-                                    log.warning(f"[CallHandler] ⚠️ Media session not found for welcome message")
-                            else:
-                                log.warning(f"[CallHandler] ⚠️ Media service not available for welcome message")
+                            try:
+                                await media_session.send_audio_response(welcome_audio)
+                                log.info(f"[CallHandler] ✅ Welcome message sent successfully")
+                                
+                                # Calculate wait time: 1 second per ~8000 bytes for 8kHz µ-law
+                                welcome_duration_sec = max(len(welcome_audio) / 8000, 2.0)  # At least 2 seconds
+                                total_wait = welcome_duration_sec + 1.0  # Add 1 second pause
+                                log.info(f"[CallHandler] ⏱️  PHASE 1 WAIT: {total_wait:.1f}s (audio duration: {welcome_duration_sec:.1f}s + 1.0s pause)")
+                                await asyncio.sleep(total_wait)
+                                log.info(f"[CallHandler] ⏰ Welcome playback completed, proceeding to DTMF menu...")
+                                
+                            except Exception as e:
+                                log.error(f"[CallHandler] ❌ Error sending welcome message: {e}")
+                                log.warning(f"[CallHandler] ⚠️  Continuing with DTMF menu anyway...")
                         else:
-                            log.warning(f"[CallHandler] ⚠️ Welcome message audio not available, skipping")
+                            log.warning(f"[CallHandler] ⚠️ Welcome message audio not available or empty, skipping to DTMF menu...")
+                            await asyncio.sleep(0.5)  # Still add a small pause
                         
-                        # 🔥 PHASE 2: Play DTMF menu
-                        # Get pre-generated DTMF menu prompt from cache
+                        # 🔥 PHASE 2: Play DTMF menu instructions
                         dtmf_audio = get_language_selection_audio()
                         
-                        if not dtmf_audio:
-                            log.warning(f"[CallHandler] ⚠️ DTMF menu audio not available, skipping playback")
-                            return
-                        
-                        log.info(f"[CallHandler] 📢 DTMF menu audio retrieved: {len(dtmf_audio)} bytes")
-                        
-                        # Stream DTMF menu to caller via RTP (non-blocking send)
-                        if media_service:
-                            media_session = await media_service.get_session(call_id)
-                            if media_session:
-                                log.info(f"[CallHandler] 📡 Streaming DTMF menu to caller...")
-                                log.info(f"[CallHandler]    ├─ Prompt: 'Please press 1 for English, 2 for Hindi, 3 for Bengali'")
-                                log.info(f"[CallHandler]    ├─ Audio size: {len(dtmf_audio)} bytes")
-                                log.info(f"[CallHandler]    └─ System waiting for DTMF digit (1, 2, or 3)...")
-                                
+                        if dtmf_audio and len(dtmf_audio) > 0:
+                            log.info(f"[CallHandler] 📢 PHASE 2: DTMF menu instructions")
+                            log.info(f"[CallHandler]    ├─ Audio size: {len(dtmf_audio)} bytes")
+                            log.info(f"[CallHandler]    ├─ Content: 'Press 1 for English, Press 2 for Hindi, Press 3 for Bengali'")
+                            log.info(f"[CallHandler]    └─ Status: Sending to caller...")
+                            
+                            try:
                                 await media_session.send_audio_response(dtmf_audio)
+                                log.info(f"[CallHandler] ✅ DTMF menu sent successfully")
                                 
-                                log.info(f"[CallHandler] ✅ DTMF menu sent to caller")
-                                log.info(f"[CallHandler] ⏱️  Waiting for caller to press 1 (EN), 2 (HI), or 3 (BN)")
-                            else:
-                                log.warning(f"[CallHandler] ⚠️ Media session not found for DTMF menu")
+                                # Calculate duration for logging
+                                dtmf_duration_sec = max(len(dtmf_audio) / 8000, 2.0)
+                                log.info(f"[CallHandler] ⏱️  DTMF menu playing for ~{dtmf_duration_sec:.1f}s")
+                                log.info(f"[CallHandler] 👂 System ready: Waiting for caller DTMF input (1, 2, or 3)...")
+                                
+                            except Exception as e:
+                                log.error(f"[CallHandler] ❌ Error sending DTMF menu: {e}")
                         else:
-                            log.warning(f"[CallHandler] ⚠️ Media service not available for DTMF menu")
+                            log.warning(f"[CallHandler] ⚠️ DTMF menu audio not available or empty")
                             
                     except asyncio.TimeoutError:
                         log.warning(f"[CallHandler] ⚠️ DTMF menu playback timeout")
                     except Exception as e:
-                        log.error(f"[CallHandler] ❌ Error playing DTMF menu: {e}", exc_info=True)
+                        log.error(f"[CallHandler] ❌ Unexpected error playing DTMF menu: {e}", exc_info=True)
                 
                 # 🔥 CRITICAL: Use asyncio.create_task() for FIRE-AND-FORGET
                 # This returns immediately, system is READY FOR DTMF INPUT
