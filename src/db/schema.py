@@ -8,7 +8,7 @@ Defines all 14 database tables for AI Agent backend
 # ============================================================
 
 TENANT_SCHEMA = {
-    'table': 'tenant',
+    'table': 'tenants',
     'columns': [
         {'name': 'id', 'type': 'INTEGER', 'primary_key': True},
         {'name': 'name', 'type': 'VARCHAR(255)', 'nullable': False},
@@ -27,10 +27,10 @@ TENANT_SCHEMA = {
 }
 
 TEST_SCHEMA = {
-    'table': 'test',
+    'table': 'tests',
     'columns': [
         {'name': 'id', 'type': 'INTEGER', 'primary_key': True},
-        {'name': 'tenant_id', 'type': 'INTEGER', 'foreign_key': 'tenant.id'},
+        {'name': 'tenant_id', 'type': 'INTEGER', 'foreign_key': 'tenants.id'},
         {'name': 'code', 'type': 'VARCHAR(50)', 'nullable': False},
         {'name': 'name_en', 'type': 'VARCHAR(255)', 'nullable': False},
         {'name': 'name_hi', 'type': 'VARCHAR(255)'},
@@ -49,10 +49,10 @@ TEST_SCHEMA = {
 }
 
 TEST_ALIAS_SCHEMA = {
-    'table': 'test_alias',
+    'table': 'test_aliases',
     'columns': [
         {'name': 'id', 'type': 'INTEGER', 'primary_key': True},
-        {'name': 'test_id', 'type': 'INTEGER', 'foreign_key': 'test.id'},
+        {'name': 'test_id', 'type': 'INTEGER', 'foreign_key': 'tests.id'},
         {'name': 'alias_en', 'type': 'VARCHAR(255)'},
         {'name': 'alias_hi', 'type': 'VARCHAR(255)'},
         {'name': 'alias_bn', 'type': 'VARCHAR(255)'},
@@ -62,11 +62,11 @@ TEST_ALIAS_SCHEMA = {
 }
 
 TEST_RELATION_SCHEMA = {
-    'table': 'test_relation',
+    'table': 'test_relations',
     'columns': [
         {'name': 'id', 'type': 'INTEGER', 'primary_key': True},
-        {'name': 'test_id', 'type': 'INTEGER', 'foreign_key': 'test.id'},
-        {'name': 'related_test_id', 'type': 'INTEGER', 'foreign_key': 'test.id'},
+        {'name': 'test_id', 'type': 'INTEGER', 'foreign_key': 'tests.id'},
+        {'name': 'related_test_id', 'type': 'INTEGER', 'foreign_key': 'tests.id'},
         {'name': 'relation_type', 'type': 'VARCHAR(50)'},
         {'name': 'created_at', 'type': 'TIMESTAMP', 'default': 'CURRENT_TIMESTAMP'},
     ],
@@ -74,10 +74,10 @@ TEST_RELATION_SCHEMA = {
 }
 
 PACKAGE_SCHEMA = {
-    'table': 'package',
+    'table': 'packages',
     'columns': [
         {'name': 'id', 'type': 'INTEGER', 'primary_key': True},
-        {'name': 'tenant_id', 'type': 'INTEGER', 'foreign_key': 'tenant.id'},
+        {'name': 'tenant_id', 'type': 'INTEGER', 'foreign_key': 'tenants.id'},
         {'name': 'code', 'type': 'VARCHAR(50)', 'nullable': False},
         {'name': 'name_en', 'type': 'VARCHAR(255)', 'nullable': False},
         {'name': 'name_hi', 'type': 'VARCHAR(255)'},
@@ -89,6 +89,7 @@ PACKAGE_SCHEMA = {
         {'name': 'recommended_for_en', 'type': 'VARCHAR(255)'},
         {'name': 'recommended_for_hi', 'type': 'VARCHAR(255)'},
         {'name': 'recommended_for_bn', 'type': 'VARCHAR(255)'},
+        {'name': 'service_type', 'type': 'ENUM(\'pathology\',\'radiology\',\'imaging\',\'general_info\',\'other\')', 'default': '\'pathology\''},
         {'name': 'active', 'type': 'BOOLEAN', 'default': True},
         {'name': 'created_at', 'type': 'TIMESTAMP', 'default': 'CURRENT_TIMESTAMP'},
     ],
@@ -96,21 +97,21 @@ PACKAGE_SCHEMA = {
 }
 
 PACKAGE_ITEM_SCHEMA = {
-    'table': 'package_item',
+    'table': 'package_items',
     'columns': [
         {'name': 'id', 'type': 'INTEGER', 'primary_key': True},
-        {'name': 'package_id', 'type': 'INTEGER', 'foreign_key': 'package.id'},
-        {'name': 'test_id', 'type': 'INTEGER', 'foreign_key': 'test.id'},
+        {'name': 'package_id', 'type': 'INTEGER', 'foreign_key': 'packages.id'},
+        {'name': 'test_id', 'type': 'INTEGER', 'foreign_key': 'tests.id'},
         {'name': 'created_at', 'type': 'TIMESTAMP', 'default': 'CURRENT_TIMESTAMP'},
     ],
     'description': 'Tests included in each package'
 }
 
 SLOT_SCHEMA = {
-    'table': 'slot',
+    'table': 'slots',
     'columns': [
         {'name': 'id', 'type': 'INTEGER', 'primary_key': True},
-        {'name': 'tenant_id', 'type': 'INTEGER', 'foreign_key': 'tenant.id'},
+        {'name': 'tenant_id', 'type': 'INTEGER', 'foreign_key': 'tenants.id'},
         {'name': 'slot_date', 'type': 'DATE', 'nullable': False},
         {'name': 'slot_time', 'type': 'TIME', 'nullable': False},
         {'name': 'collection_type', 'type': 'VARCHAR(50)'},
@@ -123,7 +124,7 @@ SLOT_SCHEMA = {
 }
 
 PATIENT_SCHEMA = {
-    'table': 'patient',
+    'table': 'patients',
     'columns': [
         {'name': 'id', 'type': 'INTEGER', 'primary_key': True},
         {'name': 'phone', 'type': 'VARCHAR(20)', 'unique': True, 'nullable': False},
@@ -141,11 +142,11 @@ PATIENT_SCHEMA = {
 }
 
 CALL_LOG_SCHEMA = {
-    'table': 'call_log',
+    'table': 'call_logs',
     'columns': [
         {'name': 'id', 'type': 'INTEGER', 'primary_key': True},
         {'name': 'call_id', 'type': 'VARCHAR(100)', 'unique': True, 'nullable': False},
-        {'name': 'tenant_id', 'type': 'INTEGER', 'foreign_key': 'tenant.id'},
+        {'name': 'tenant_id', 'type': 'INTEGER', 'foreign_key': 'tenants.id'},
         {'name': 'phone', 'type': 'VARCHAR(20)'},
         {'name': 'language', 'type': 'VARCHAR(10)', 'default': 'en'},
         {'name': 'status', 'type': 'VARCHAR(20)', 'default': 'initiated'},
@@ -158,17 +159,17 @@ CALL_LOG_SCHEMA = {
 }
 
 BOOKING_SCHEMA = {
-    'table': 'booking',
+    'table': 'bookings',
     'columns': [
         {'name': 'id', 'type': 'INTEGER', 'primary_key': True},
         {'name': 'booking_ref', 'type': 'VARCHAR(50)', 'unique': True, 'nullable': False},
-        {'name': 'tenant_id', 'type': 'INTEGER', 'foreign_key': 'tenant.id'},
-        {'name': 'call_id', 'type': 'VARCHAR(100)', 'foreign_key': 'call_log.call_id'},
-        {'name': 'patient_id', 'type': 'INTEGER', 'foreign_key': 'patient.id'},
+        {'name': 'tenant_id', 'type': 'INTEGER', 'foreign_key': 'tenants.id'},
+        {'name': 'call_id', 'type': 'VARCHAR(100)', 'foreign_key': 'call_logs.call_id'},
+        {'name': 'patient_id', 'type': 'INTEGER', 'foreign_key': 'patients.id'},
         {'name': 'collection_mode', 'type': 'VARCHAR(20)', 'default': 'center'},
         {'name': 'collection_address', 'type': 'TEXT'},
         {'name': 'collection_pin', 'type': 'VARCHAR(10)'},
-        {'name': 'slot_id', 'type': 'INTEGER', 'foreign_key': 'slot.id'},
+        {'name': 'slot_id', 'type': 'INTEGER', 'foreign_key': 'slots.id'},
         {'name': 'total_amount', 'type': 'DECIMAL(10,2)'},
         {'name': 'status', 'type': 'VARCHAR(20)', 'default': 'confirmed'},
         {'name': 'created_at', 'type': 'TIMESTAMP', 'default': 'CURRENT_TIMESTAMP'},
@@ -178,12 +179,12 @@ BOOKING_SCHEMA = {
 }
 
 BOOKING_ITEM_SCHEMA = {
-    'table': 'booking_item',
+    'table': 'booking_items',
     'columns': [
         {'name': 'id', 'type': 'INTEGER', 'primary_key': True},
-        {'name': 'booking_id', 'type': 'INTEGER', 'foreign_key': 'booking.id'},
-        {'name': 'test_id', 'type': 'INTEGER', 'foreign_key': 'test.id'},
-        {'name': 'package_id', 'type': 'INTEGER', 'foreign_key': 'package.id'},
+        {'name': 'booking_id', 'type': 'INTEGER', 'foreign_key': 'bookings.id'},
+        {'name': 'test_id', 'type': 'INTEGER', 'foreign_key': 'tests.id'},
+        {'name': 'package_id', 'type': 'INTEGER', 'foreign_key': 'packages.id'},
         {'name': 'amount', 'type': 'DECIMAL(10,2)'},
         {'name': 'created_at', 'type': 'TIMESTAMP', 'default': 'CURRENT_TIMESTAMP'},
     ],
