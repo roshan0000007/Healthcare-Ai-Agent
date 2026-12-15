@@ -1368,22 +1368,24 @@ Use real data provided above. Never make up information."""
                 logger.warning(f"[ReceptionistFlow] ⚠️ No audio data from TTS")
             
             # ========== STEP 4: WAIT FOR PLAYBACK TO COMPLETE ==========
-            # 🔥 PHASE 2 FIX: This is CRITICAL - must wait for audio playback
-            # to complete before resuming listening to prevent next STT from
-            # capturing TTS audio during playback window
+            # 🔥 CRITICAL FIX: GATE AUDIO DURING ENTIRE PLAYBACK
+            # This prevents background noise/responses from being detected and transcribed
+            # while the AI response is still playing
             
             pipeline_logger.start_stage(ResponsePipelineStage.PLAYBACK_WAIT, {
                 "expected_duration_ms": audio_duration_ms + 150
             })
             
-            logger.info(f"[ReceptionistFlow] ⏳ PHASE 2: Waiting for audio playback to complete...")
+            logger.info(f"[ReceptionistFlow] ⏳ PHASE 2: Audio playback in progress...")
             logger.info(f"[ReceptionistFlow]    Expected audio duration: {audio_duration_ms}ms")
-            # ========== STEP 4: SKIP SLEEP — RESUME LISTENING IMMEDIATELY ==========
-            # 🔥 FIX E1 & E6: Remove all playback wait sleep
-            # Caller audio buffer will capture speech during TTS playback
-            # Process buffered audio AFTER playback completes (no extra wait)
-            # This eliminates dead air between response and next question
-            logger.info(f"[ReceptionistFlow] ✅ Audio transmitted (duration: {audio_duration_ms:.0f}ms)")
+            logger.info(f"[ReceptionistFlow]    🔇 Audio input remains GATED during playback")
+            
+            # 🔥 CRITICAL: Keep audio gated for full playback duration + buffer
+            # Buffer accounts for network delays, codec delays, and playback buffering
+            playback_wait_ms = audio_duration_ms + 300  # 300ms buffer for safety
+            await asyncio.sleep(playback_wait_ms / 1000.0)
+            
+            logger.info(f"[ReceptionistFlow] ✅ Audio playback complete (waited {playback_wait_ms}ms)")
             logger.info(f"[ReceptionistFlow]    No wait — resuming listening immediately")
             pipeline_logger.end_stage(ResponsePipelineStage.PLAYBACK_WAIT)
             logger.info(f"[ReceptionistFlow] ✅ Ready for next caller input (buffered audio during playback)")
