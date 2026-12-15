@@ -559,6 +559,13 @@ Instructions:
                                 self.booking_manager, self.redis_client
                             )
                         
+                        # 🔥 CRITICAL FIX: Play retry message audio
+                        try:
+                            await self._synthesize_and_send(response, "booking_retry")
+                            logger.info(f"[ReceptionistFlow] ✅ Booking retry TTS complete")
+                        except Exception as retry_tts_error:
+                            logger.error(f"[ReceptionistFlow] ❌ Error sending retry audio: {retry_tts_error}")
+                        
                         return response
                     
                     # 🔥 PHASE 4 FIX: Check if needs_suggestions flag is set
@@ -603,6 +610,13 @@ Instructions:
                                 self.booking_manager, self.redis_client
                             )
                         
+                        # 🔥 CRITICAL FIX: Play extraction failure response audio
+                        try:
+                            await self._synthesize_and_send(response, "booking_extraction_failed")
+                            logger.info(f"[ReceptionistFlow] ✅ Extraction failure response TTS complete")
+                        except Exception as extraction_tts_error:
+                            logger.error(f"[ReceptionistFlow] ❌ Error sending extraction failure audio: {extraction_tts_error}")
+                        
                         return response
                     
                     # Check if ready for confirmation
@@ -643,6 +657,13 @@ Instructions:
                             # Clear booking manager (booking complete)
                             self.booking_manager = None
                             
+                            # 🔥 CRITICAL FIX: Play confirmation audio
+                            try:
+                                await self._synthesize_and_send(confirmation, "booking_confirmation")
+                                logger.info(f"[ReceptionistFlow] ✅ Booking confirmation TTS complete")
+                            except Exception as confirmation_tts_error:
+                                logger.error(f"[ReceptionistFlow] ❌ Error sending confirmation audio: {confirmation_tts_error}")
+                            
                             return confirmation
                         else:
                             # Persistence failed
@@ -655,6 +676,13 @@ Instructions:
                                 "text": error_msg
                             })
                             self.context.full_conversation_text += f"Assistant: {error_msg}\n"
+                            
+                            # 🔥 CRITICAL FIX: Play error message audio
+                            try:
+                                await self._synthesize_and_send(error_msg, "booking_error")
+                                logger.info(f"[ReceptionistFlow] ✅ Booking error message TTS complete")
+                            except Exception as error_tts_error:
+                                logger.error(f"[ReceptionistFlow] ❌ Error sending error message audio: {error_tts_error}")
                             
                             return error_msg
                     
@@ -676,6 +704,14 @@ Instructions:
                             BookingWorkflowOrchestrator.save_session_state(
                                 self.booking_manager, self.redis_client
                             )
+                        
+                        # 🔥 CRITICAL FIX: PLAY AUDIO for booking workflow responses
+                        # This was missing - booking responses were generated but not played!
+                        try:
+                            await self._synthesize_and_send(next_question, "booking_question")
+                            logger.info(f"[ReceptionistFlow] ✅ Booking question TTS complete")
+                        except Exception as booking_tts_error:
+                            logger.error(f"[ReceptionistFlow] ❌ Error sending booking question audio: {booking_tts_error}")
                         
                         return next_question
                         
