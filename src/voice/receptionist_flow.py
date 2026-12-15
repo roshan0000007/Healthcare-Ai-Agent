@@ -912,8 +912,8 @@ Instructions:
                                 "code": test.code,
                                 "name": getattr(test, lang_key) or test.name_en,
                                 "price": float(test.price),
-                                "fasting_required": test.fasting_required,
-                                "fasting_hours": test.fasting_hours if test.fasting_required else 0,
+                                "fasting_required": test.fasting_hours > 0,
+                                "fasting_hours": test.fasting_hours,
                                 "preparation": prep_text,
                                 "home_collection": test.home_ok,
                             })
