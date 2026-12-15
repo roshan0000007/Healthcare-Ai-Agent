@@ -246,7 +246,7 @@ Detects emergency situations:
 from blood_test_agent_skill import BloodTestAgentSkill
 
 skill = BloodTestAgentSkill(
-    api_url='http://localhost:5000/api',
+    api_url='http://localhost:8118/api',
     timeout=30
 )
 ```

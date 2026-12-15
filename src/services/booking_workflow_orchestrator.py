@@ -1,56 +1,24 @@
 """
-⚠️  DEPRECATED MODULE - DO NOT USE
-
-Booking Workflow Orchestrator (OLD IMPLEMENTATION)
-
-This module is DEPRECATED and will be removed.
-Please use the new booking module instead:
-
-    from src.booking import BookingOrchestrator
-
-See PHASE12_CLEANUP_PLAN.md for migration guide.
-
----
-
-Old description:
+Booking Workflow Orchestrator
 Integrates all booking services into a unified workflow
 Manages the complete booking journey from intent detection to confirmation
 """
 
 import logging
 import json
-import warnings
 from typing import Optional, Dict, Any, Tuple
 from datetime import datetime
 
-# Issue deprecation warning
-warnings.warn(
-    "booking_workflow_orchestrator is DEPRECATED. "
-    "Use src.booking.BookingOrchestrator instead. "
-    "This module will be removed in the next release.",
-    DeprecationWarning,
-    stacklevel=2,
-)
+from ..models import db
+from .booking_state_manager import BookingStateManager, BookingPhase, BookingState
+from .patient_lookup_service import PatientLookupService
+from .test_package_matching_service import TestPackageMatchingService
+from .slot_query_service import SlotQueryService
+from .booking_persistence_service import BookingPersistenceService
+from .booking_confirmation_generator import BookingConfirmationGenerator
+from .booking_context_manager import BookingContextManager
 
 logger = logging.getLogger(__name__)
-logger.warning(
-    "DEPRECATED MODULE LOADED: src.services.booking_workflow_orchestrator. "
-    "Please migrate to src.booking.BookingOrchestrator. "
-    "See PHASE12_CLEANUP_PLAN.md for details."
-)
-
-# Keep old imports for now (backward compatibility)
-try:
-    from ..models import db
-    from .booking_state_manager import BookingStateManager, BookingPhase, BookingState
-    from .patient_lookup_service import PatientLookupService
-    from .test_package_matching_service import TestPackageMatchingService
-    from .slot_query_service import SlotQueryService
-    from .booking_persistence_service import BookingPersistenceService
-    from .booking_confirmation_generator import BookingConfirmationGenerator
-    from .booking_context_manager import BookingContextManager
-except ImportError:
-    logger.error("Could not import dependencies for deprecated booking module")
 
 
 class BookingWorkflowOrchestrator:

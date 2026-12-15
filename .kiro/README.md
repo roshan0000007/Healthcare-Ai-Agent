@@ -129,12 +129,12 @@ cd d:\Apollo Healthcare
 # 3. Start backend
 python app.py
 
-# Backend runs on: http://localhost:5000/api
+# Backend runs on: http://localhost:8118/api
 ```
 
 ### Configuration
 
-Backend URL in tools: `http://localhost:5000/api`
+Backend URL in tools: `http://localhost:8118/api`
 
 All tool calls automatically route to the backend.
 
@@ -374,7 +374,7 @@ Returns:
 ```bash
 cd d:\Apollo Healthcare
 python app.py
-# Backend on http://localhost:5000
+# Backend on http://localhost:8118
 ```
 
 ### 2. Activate in Kiro
@@ -409,7 +409,7 @@ python app.py
 - **Version:** 1.0.0
 - **Last Updated:** January 2024
 - **Status:** ✅ Production Ready
-- **Backend:** http://localhost:5000/api
+- **Backend:** http://localhost:8118/api
 - **Skills:** blood-test-agent
 - **Tools:** 11 available
 - **Languages:** 3 (EN, HI, BN)

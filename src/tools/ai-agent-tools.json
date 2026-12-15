@@ -411,7 +411,7 @@
     "configuration": "Tools for tenant and system configuration",
     "health": "Tools for system health monitoring"
   },
-  "baseUrl": "http://localhost:5000/api",
+  "baseUrl": "http://localhost:8118/api",
   "timeout": 30,
   "retryAttempts": 3,
   "cacheEnabled": true,
