@@ -130,7 +130,7 @@ class PromptCacheManager:
         Args:
             tenant_id: Tenant ID
             language: Language code (en, hi, bn)
-            voice: Voice name (priya, arjun)
+            voice: Voice name (shubh, arjun)
             phrase_key: Phrase key (opener, re_prompt, etc.)
 
         Returns:
@@ -246,7 +246,7 @@ class PromptCacheManager:
         Args:
             tenant_id: Tenant ID
             languages: Languages to cache (default: en, hi, bn)
-            voices: Voices to cache (default: priya)
+            voices: Voices to cache (default: shubh)
 
         Returns:
             Dictionary of cache_key → success
@@ -256,7 +256,7 @@ class PromptCacheManager:
             return {}
         
         languages = languages or ["en", "hi", "bn"]
-        voices = voices or ["priya"]
+        voices = voices or ["shubh"]
         
         results = {}
         

@@ -352,12 +352,12 @@ class ConversationHistory(db.Model):
     # Conversation Statistics
     total_turns = db.Column(db.Integer, default=0)  # Total conversation turns
     total_customer_messages = db.Column(db.Integer, default=0)  # Customer message count
-    total_priya_messages = db.Column(db.Integer, default=0)  # Agent message count
+    total_shubh_messages = db.Column(db.Integer, default=0)  # Agent message count
     
     # Action & Follow-up
     action_required = db.Column(db.String(100))  # Action needed (callback, escalate, etc.)
     transfer_timestamp = db.Column(db.DateTime)  # When call was transferred
-    speaker = db.Column(db.String(50))  # TTS voice used (Priya, Meera, Veer, etc.)
+    speaker = db.Column(db.String(50))  # TTS voice used (shubh, Meera, Veer, etc.)
     
     def to_dict(self):
         """Convert model to dictionary"""
@@ -389,7 +389,7 @@ class ConversationHistory(db.Model):
             'priority': self.priority,
             'total_turns': self.total_turns,
             'total_customer_messages': self.total_customer_messages,
-            'total_priya_messages': self.total_priya_messages,
+            'total_shubh_messages': self.total_shubh_messages,
             'dominant_sentiment': self.dominant_sentiment,
             'action_required': self.action_required,
             'transfer_timestamp': self.transfer_timestamp.isoformat() if self.transfer_timestamp else None,

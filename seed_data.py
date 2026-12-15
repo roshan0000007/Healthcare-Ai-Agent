@@ -256,7 +256,7 @@ TEST_RELATIONS = [
 # Demo Patients
 DEMO_PATIENTS = [
     {'uhid': 'APL001', 'name': 'Rajesh Kumar', 'mobile': '+919876543210', 'age': 45, 'gender': 'M'},
-    {'uhid': 'APL002', 'name': 'Priya Singh', 'mobile': '+919876543211', 'age': 35, 'gender': 'F'},
+    {'uhid': 'APL002', 'name': 'shubh Singh', 'mobile': '+919876543211', 'age': 35, 'gender': 'F'},
     {'uhid': 'APL003', 'name': 'Amit Patel', 'mobile': '+919876543212', 'age': 52, 'gender': 'M'},
     {'uhid': 'APL004', 'name': 'Sneha Sharma', 'mobile': '+919876543213', 'age': 28, 'gender': 'F'},
     {'uhid': 'APL005', 'name': 'Vikas Gupta', 'mobile': '+919876543214', 'age': 60, 'gender': 'M'},

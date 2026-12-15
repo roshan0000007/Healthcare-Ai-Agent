@@ -294,7 +294,7 @@ CREATE TABLE IF NOT EXISTS conversation_history (
   priority VARCHAR(20) COLLATE utf8mb4_unicode_ci,
   total_turns INT DEFAULT 0,
   total_customer_messages INT DEFAULT 0,
-  total_priya_messages INT DEFAULT 0,
+  total_shubh_messages INT DEFAULT 0,
   dominant_sentiment VARCHAR(50) COLLATE utf8mb4_unicode_ci,
   action_required VARCHAR(100) COLLATE utf8mb4_unicode_ci,
   transfer_timestamp DATETIME,

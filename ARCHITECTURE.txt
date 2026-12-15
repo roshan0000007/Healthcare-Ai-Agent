@@ -265,7 +265,7 @@ STEP 7: TTS Synthesis & RTP Transmission
 │
 ├─ Call Sarvam TTS:
 │  ├─ Language: "en" (from locked language)
-│  ├─ Voice: "priya" (female, receptionist)
+│  ├─ Voice: "shubh" (female, receptionist)
 │  ├─ Sample rate output: 16000 Hz
 │  └─ Expected return: WAV audio bytes
 │
@@ -956,7 +956,7 @@ STAGE 4: SARVAM TTS API CALL
 ├─ Request parameters:
 │  ├─ text: Prepared response text
 │  ├─ language: "en" (from locked language)
-│  ├─ voice: "priya" (female receptionist voice)
+│  ├─ voice: "shubh" (female receptionist voice)
 │  ├─ sample_rate: 16000 Hz (output)
 │  └─ format: "wav" (WAV container)
 │
@@ -1955,7 +1955,7 @@ RTP_END_PORT=40000
 [APIs]
 GROQ_API_KEY=gsk_... (from Groq console)
 SARVAM_API_KEY=... (from Sarvam console)
-SARVAM_DEFAULT_VOICE=priya
+SARVAM_DEFAULT_VOICE=shubh
 
 [Application]
 CLIENT_GREETING="Welcome to Apollo Healthcare..."

@@ -185,7 +185,7 @@ SARVAM_TTS_MODEL = os.getenv('SARVAM_TTS_MODEL', 'bulbul:v3')
 # Sarvam bulbul:v3 supports 16000 Hz (confirmed from docs)
 # Keep at 16000; single resampler in audio pipeline handles conversion to 8000
 SARVAM_TTS_SAMPLE_RATE = int(os.getenv('SARVAM_TTS_SAMPLE_RATE', 8000))
-SARVAM_DEFAULT_VOICE = os.getenv('SARVAM_DEFAULT_VOICE', 'priya')
+SARVAM_DEFAULT_VOICE = os.getenv('SARVAM_DEFAULT_VOICE', 'shubh')
 
 # ============================================================
 # THREAD WORKERS
@@ -219,7 +219,7 @@ CLIENT_CLOSING_MESSAGE = os.getenv('CLIENT_CLOSING_MESSAGE', 'Thank you for your
 # Professional healthcare receptionist dialogue with:
 # - Natural pauses for listening
 # - Smooth transitions between topics
-# - Warm, friendly tone in female voice (Priya)
+# - Warm, friendly tone in female voice (shubh)
 # - No awkward silence or delays
 # - Progressive information gathering
 # ============================================================
@@ -401,17 +401,17 @@ RECEPTIONIST_FLOW = {
 # ============================================================
 # 🎵 TTS VOICE SETTINGS FOR FEMALE RECEPTIONIST
 # ============================================================
-# Configured for Sarvam AI "Priya" - warm, professional female voice
+# Configured for Sarvam AI "shubh" - warm, professional female voice
 RECEPTIONIST_VOICE = {
     'en': {
-        'voice': 'priya',      # Warm, friendly female voice
+        'voice': 'shubh',      # Warm, friendly female voice
         'pitch': 0.1,          # Slight pitch up for friendliness (-0.5 to 0.5)
         'pace': 0.9,           # Natural speech speed (0.5-2.0, 0.9 = natural)
         'loudness': 1.0,       # Normal volume (0.1-2.5)
         'emotion': 'warm',     # Emotional tone
     },
     'hi': {
-        'voice': 'priya',      # Same warm voice in Hindi
+        'voice': 'shubh',      # Same warm voice in Hindi
         'pitch': 0.1,
         'pace': 0.9,
         'loudness': 1.0,

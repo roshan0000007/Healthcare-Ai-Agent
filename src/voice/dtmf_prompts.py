@@ -52,7 +52,7 @@ async def init_dtmf_prompts():
         
         # Create a temporary session for DTMF prompt generation
         tts_manager = tts_service.manager
-        session = tts_manager.create_session("dtmf_init", language="en", voice="priya")
+        session = tts_manager.create_session("dtmf_init", language="en", voice="shubh")
         
         try:
             # 🔥 REMOVED: Welcome message (not needed - only use CLIENT_GREETING)
@@ -66,7 +66,7 @@ async def init_dtmf_prompts():
                     call_id="dtmf_init",
                     text=lang_selection_text,
                     language="en",
-                    voice="priya",
+                    voice="shubh",
                     timeout_seconds=30
                 )
                 
@@ -120,7 +120,7 @@ async def init_dtmf_prompts():
                     call_id="dtmf_init",
                     text=greeting_en_text,
                     language="en",
-                    voice="priya",
+                    voice="shubh",
                     timeout_seconds=30
                 )
                 
@@ -173,7 +173,7 @@ async def init_dtmf_prompts():
                     call_id="dtmf_init",
                     text=greeting_hi_text,
                     language="hi",
-                    voice="priya",
+                    voice="shubh",
                     timeout_seconds=30
                 )
                 
@@ -226,7 +226,7 @@ async def init_dtmf_prompts():
                     call_id="dtmf_init",
                     text=greeting_bn_text,
                     language="bn",
-                    voice="priya",
+                    voice="shubh",
                     timeout_seconds=30
                 )
                 

@@ -42,7 +42,7 @@ class ConversationService:
         priority: str = None,
         total_turns: int = 0,
         total_customer_messages: int = 0,
-        total_priya_messages: int = 0,
+        total_shubh_messages: int = 0,
         dominant_sentiment: str = None,
         action_required: str = None,
         transfer_timestamp: datetime = None,
@@ -76,7 +76,7 @@ class ConversationService:
             priority: Priority level
             total_turns: Total conversation turns
             total_customer_messages: Customer message count
-            total_priya_messages: Agent message count
+            total_shubh_messages: Agent message count
             dominant_sentiment: Overall sentiment
             action_required: Action needed
             transfer_timestamp: When call was transferred
@@ -122,7 +122,7 @@ class ConversationService:
                 priority=priority,
                 total_turns=total_turns,
                 total_customer_messages=total_customer_messages,
-                total_priya_messages=total_priya_messages,
+                total_shubh_messages=total_shubh_messages,
                 dominant_sentiment=dominant_sentiment,
                 action_required=action_required,
                 transfer_timestamp=transfer_timestamp,

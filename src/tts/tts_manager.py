@@ -22,7 +22,7 @@ class CallTTSSession:
     
     call_id: str
     language: str = 'en'
-    voice: str = 'priya'
+    voice: str = 'shubh'
     created_at: datetime = field(default_factory=datetime.utcnow)
     
     # Audio buffer
@@ -165,7 +165,7 @@ class TTSManager:
             logger.warning(f"[TTSManager] No session found for {call_id}, creating new session")
             # Auto-create session if missing (can happen with async operations)
             language = language or "en"
-            voice = voice or "priya"
+            voice = voice or "shubh"
             session = self.create_session(call_id, language=language, voice=voice)
             
             if not session:

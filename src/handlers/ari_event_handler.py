@@ -459,7 +459,7 @@ async def handle_channel_dtmf_received(event: Dict[str, Any]) -> bool:
                 opener_audio = cache_manager.get_cached_audio(
                     tenant_id=tenant_id,
                     language=selected_language,
-                    voice="priya",
+                    voice="shubh",
                     phrase_key="opener"
                 )
                 

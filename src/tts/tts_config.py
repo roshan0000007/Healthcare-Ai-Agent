@@ -20,7 +20,7 @@ class TTSProvider(str, Enum):
 
 class TTSVoice(str, Enum):
     """Supported TTS voices (Sarvam)"""
-    PRIYA = "priya"           # Female, friendly, natural
+    shubh = "shubh"           # Female, friendly, natural
     ARJUN = "arjun"          # Male, professional
     ANJALI = "anjali"        # Female, calm
     VIKRAM = "vikram"        # Male, energetic
@@ -37,7 +37,7 @@ class TTSConfig:
     api_key: Optional[str] = None
     
     # Voice settings - Aggressive Natural Agent (Fast, Confident, Real)
-    voice: str = "priya"              # Female receptionist voice (friendly, professional)
+    voice: str = "shubh"              # Female receptionist voice (friendly, professional)
     language: str = "en"              # Language code
     speaking_rate: float = 1.3        # 🔥 30% faster for natural agent (1.3x speed) (0.5 to 2.0)
     pitch: float = 0.15               # 🔥 Higher pitch for energetic, confident tone (+15%) (range: -0.5 to 0.5)
@@ -89,15 +89,15 @@ class TTSConfig:
         if self.voice_mapping is None:
             # 🏥 Healthcare Receptionist Voice Mapping
             self.voice_mapping = {
-                'en': 'priya',    # English - warm, professional female
-                'hi': 'priya',    # Hindi - friendly, professional
-                'bn': 'priya',    # Bengali - warm, clear
-                'ta': 'priya',    # Tamil - friendly tone
-                'te': 'priya',    # Telugu - professional
-                'ml': 'priya',    # Malayalam - warm, natural
-                'kn': 'priya',    # Kannada - friendly
-                'mr': 'priya',    # Marathi - professional
-                'gu': 'priya',    # Gujarati - warm tone
+                'en': 'shubh',    # English - warm, professional female
+                'hi': 'shubh',    # Hindi - friendly, professional
+                'bn': 'shubh',    # Bengali - warm, clear
+                'ta': 'shubh',    # Tamil - friendly tone
+                'te': 'shubh',    # Telugu - professional
+                'ml': 'shubh',    # Malayalam - warm, natural
+                'kn': 'shubh',    # Kannada - friendly
+                'mr': 'shubh',    # Marathi - professional
+                'gu': 'shubh',    # Gujarati - warm tone
             }
         
         # Set API key from environment if not provided
@@ -155,7 +155,7 @@ def get_default_tts_config(provider: TTSProvider = None, language: str = 'en', v
     # Determine voice
     if voice is None:
         # Get voice from environment or use default
-        voice_env = os.getenv('SARVAM_DEFAULT_VOICE', 'priya')
+        voice_env = os.getenv('SARVAM_DEFAULT_VOICE', 'shubh')
         voice = voice_env
     
     # Read and validate pitch parameter
@@ -194,15 +194,15 @@ def get_voice_for_language(language: str) -> str:
         Voice name
     """
     voice_map = {
-        'en': 'priya',    # English
-        'hi': 'priya',    # Hindi  
-        'bn': 'priya',    # Bengali
-        'ta': 'priya',    # Tamil
-        'te': 'priya',    # Telugu
-        'ml': 'priya',    # Malayalam
-        'kn': 'priya',    # Kannada
-        'mr': 'priya',    # Marathi
-        'gu': 'priya',    # Gujarati
+        'en': 'shubh',    # English
+        'hi': 'shubh',    # Hindi  
+        'bn': 'shubh',    # Bengali
+        'ta': 'shubh',    # Tamil
+        'te': 'shubh',    # Telugu
+        'ml': 'shubh',    # Malayalam
+        'kn': 'shubh',    # Kannada
+        'mr': 'shubh',    # Marathi
+        'gu': 'shubh',    # Gujarati
     }
     
-    return voice_map.get(language.lower(), 'priya')
+    return voice_map.get(language.lower(), 'shubh')
