@@ -529,7 +529,35 @@ Instructions:
                             logger.info(f"[ReceptionistFlow] ✅ Call ended gracefully")
                             return msg
                         
-                        # 🔥 PHASE 16 FIX: Check if needs_suggestions flag is set
+                    # 🔥 PHASE 4 FIX: Check for slot availability retry (no slots on selected date)
+                    if field_data and field_data.get('needs_retry'):
+                        logger.warning(f"[ReceptionistFlow] ⚠️ Retry needed: {field_data.get('reason')}")
+                        
+                        if field_data.get('reason') == 'no_slots_available':
+                            # No slots on that date - ask for alternative
+                            message = field_data.get('message', 'Unfortunately no slots are available on that date.')
+                            response = f"{message} Could you please choose a different date?"
+                            logger.info(f"[ReceptionistFlow] 💡 Asking for alternative date: {response[:60]}...")
+                        else:
+                            # Generic retry
+                            response = f"I'm sorry, could you please provide a different answer? {field_data.get('message', '')}"
+                        
+                        self.context.conversation_history.append({
+                            "turn": self.context.turn_count,
+                            "speaker": "assistant",
+                            "text": response
+                        })
+                        self.context.full_conversation_text += f"Assistant: {response}\n"
+                        
+                        # Save state to Redis
+                        if self.redis_client:
+                            BookingWorkflowOrchestrator.save_session_state(
+                                self.booking_manager, self.redis_client
+                            )
+                        
+                        return response
+                    
+                    # 🔥 PHASE 4 FIX: Check if needs_suggestions flag is set
                         if field_data and field_data.get('needs_suggestions'):
                             logger.warning(f"[ReceptionistFlow] ⚠️ Booking intent detected but service not specific - providing suggestions")
                             from ..services.booking_context_manager import BookingContextManager
@@ -589,6 +617,17 @@ Instructions:
                             )
                             
                             logger.info(f"[ReceptionistFlow] ✅ Booking confirmed: {booking_ref}")
+                            
+                            # 🔥 PHASE 6 FIX: Log booking confirmation to audit logger
+                            from ..services.call_audit_logger import CallAuditLogger
+                            CallAuditLogger.log_booking_confirmed(
+                                call_id=self.booking_manager.state.call_id,
+                                tenant_id=self.booking_manager.state.tenant_id,
+                                booking_ref=booking_ref,
+                                patient_name=self.booking_manager.state.patient_name,
+                                service_name=self.booking_manager.state.selected_service_name,
+                                booking_id=details.get('booking_id'),
+                            )
                             
                             self.context.conversation_history.append({
                                 "turn": self.context.turn_count,

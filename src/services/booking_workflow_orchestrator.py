@@ -232,15 +232,58 @@ class BookingWorkflowOrchestrator:
                 
                 elif next_field == 'patient_gender':
                     manager.state.patient_gender = field_value
+                    # After all patient details collected, move to date selection
+                    manager.advance_phase(BookingPhase.DATE_SELECTION)
                 
                 elif next_field == 'preferred_date':
-                    # Date selected - prepare for time selection
+                    # Date selected - validate slots are available
                     manager.state.preferred_date = field_value
+                    
+                    # 🔥 PHASE 4 FIX: Validate available slots for this date
+                    slots_result = BookingWorkflowOrchestrator.get_available_slots_for_date(
+                        manager, field_value
+                    )
+                    
+                    if not slots_result.get('available'):
+                        logger.warning(f"[BookingOrch] ⚠️  No slots available on {field_value}")
+                        # Return flag to ask for different date
+                        return False, next_field, {
+                            'needs_retry': True,
+                            'reason': 'no_slots_available',
+                            'message': slots_result.get('message', 'No slots available for that date')
+                        }
+                    
+                    # Slots are available - store them and prepare for time selection
+                    manager.state.available_slots = slots_result.get('slots', [])
+                    logger.info(f"[BookingOrch] ✅ Slots available: {len(manager.state.available_slots)}")
                     manager.advance_phase(BookingPhase.TIME_SELECTION)
                 
                 elif next_field == 'preferred_time':
-                    # Time selected - ask collection mode
+                    # Time selected - validate it's one of the available slots
                     manager.state.preferred_time = field_value
+                    
+                    # 🔥 PHASE 4 FIX: Validate time matches available slots
+                    # Try to find a slot with this time
+                    matching_slot = None
+                    for slot in manager.state.available_slots:
+                        if slot.get('time') == field_value or field_value in str(slot.get('text', '')):
+                            matching_slot = slot
+                            break
+                    
+                    if not matching_slot and manager.state.available_slots:
+                        logger.warning(f"[BookingOrch] ⚠️  Time {field_value} not in available slots")
+                        # Return flag to ask for different time
+                        return False, next_field, {
+                            'needs_retry': True,
+                            'reason': 'invalid_time',
+                            'message': f'That time is not available. Please choose from the available options.'
+                        }
+                    
+                    # Store slot ID if matched
+                    if matching_slot:
+                        manager.state.slot_id = matching_slot.get('slot_id')
+                    
+                    logger.info(f"[BookingOrch] ✅ Time selected: {field_value}")
                     manager.advance_phase(BookingPhase.COLLECTION_MODE)
                 
                 elif next_field == 'collection_mode':
@@ -299,47 +342,51 @@ class BookingWorkflowOrchestrator:
         Returns:
             Dict with available slots
         """
+        from ..app import app
         
-        try:
-            slots = SlotQueryService.get_available_slots(
-                tenant_id=manager.state.tenant_id,
-                date=date_str,
-                collection_mode=manager.state.collection_mode,
-            )
-            
-            if not slots:
-                logger.warning(f"[BookingOrch] ❌ No slots available for {date_str}")
+        # 🔥 PHASE 4 FIX: Wrap with Flask app context for database queries
+        with app.app_context():
+            try:
+                slots = SlotQueryService.get_available_slots(
+                    tenant_id=manager.state.tenant_id,
+                    date=date_str,
+                    collection_mode=manager.state.collection_mode,
+                )
+                
+                if not slots:
+                    logger.warning(f"[BookingOrch] ❌ No slots available for {date_str}")
+                    return {
+                        'available': False,
+                        'date': date_str,
+                        'message': f"Sorry, no slots available on {date_str}. Please choose another date."
+                    }
+                
+                # Format slots naturally
+                formatted_slots = []
+                for slot in slots[:3]:  # Show top 3
+                    slot_text = SlotQueryService.format_slot_naturally(
+                        slot, manager.state.language
+                    )
+                    formatted_slots.append({
+                        'slot_id': slot.slot_id,
+                        'text': slot_text,
+                        'time': slot.time,
+                    })
+                
+                logger.info(f"[BookingOrch] ✅ Found {len(formatted_slots)} available slots")
+                
                 return {
-                    'available': False,
+                    'available': True,
                     'date': date_str,
-                    'message': f"Sorry, no slots available on {date_str}. Please choose another date."
+                    'slots': formatted_slots,
                 }
             
-            # Format slots naturally
-            formatted_slots = []
-            for slot in slots[:3]:  # Show top 3
-                slot_text = SlotQueryService.format_slot_naturally(
-                    slot, manager.state.language
-                )
-                formatted_slots.append({
-                    'slot_id': slot.slot_id,
-                    'text': slot_text,
-                })
-            
-            logger.info(f"[BookingOrch] ✅ Found {len(formatted_slots)} available slots")
-            
-            return {
-                'available': True,
-                'date': date_str,
-                'slots': formatted_slots,
-            }
-        
-        except Exception as e:
-            logger.error(f"[BookingOrch] Error getting slots: {e}")
-            return {
-                'available': False,
-                'error': str(e),
-            }
+            except Exception as e:
+                logger.error(f"[BookingOrch] Error getting slots: {e}")
+                return {
+                    'available': False,
+                    'error': str(e),
+                }
     
     @staticmethod
     def confirm_and_persist_booking(
