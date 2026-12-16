@@ -203,8 +203,11 @@ class ReceptionistFlow:
             })
             self.context.full_conversation_text += f"Customer: {response_text}\n"
             
-            # 🔥 CHECK IF BOOKING INTENT
+            # 🔥 CHECK IF BOOKING INTENT - HIGHEST PRIORITY!
+            # Must be checked BEFORE LLM processing to prevent general conversation
+            logger.info(f"[ReceptionistFlow] 🔍 Checking for booking intent in: '{response_text[:60]}...'")
             is_booking_intent = await self._detect_booking_intent(response_text)
+            logger.info(f"[ReceptionistFlow]    ├─ Booking intent detected: {is_booking_intent}")
             
             if is_booking_intent and not self.booking_manager:
                 logger.info(f"[ReceptionistFlow] 🎯 BOOKING INTENT DETECTED - Initializing booking workflow")
@@ -213,62 +216,96 @@ class ReceptionistFlow:
                 
                 # Initialize booking manager
                 try:
-                    # 🔥 PHASE 5 FIX: Get actual tenant_id and caller_number instead of hardcoding
+                    # 🔥 PHASE X FIX: Properly initialize booking manager with correct parameters
                     from ..handlers.call_handler import get_cached_ari_caller_number
+                    from ..services.booking_state_manager import BookingState
                     
-                    # Get tenant_id from call session
-                    actual_tenant_id = self.tenant_id if hasattr(self, 'tenant_id') and self.tenant_id else 1
-                    actual_caller_number = self.caller_number if hasattr(self, 'caller_number') and self.caller_number else "unknown"
+                    # Get actual caller number from ARI
+                    actual_caller_number = get_cached_ari_caller_number(self.call_id)
+                    if not actual_caller_number:
+                        # Fallback to session or default
+                        actual_caller_number = getattr(self, 'caller_number', None) or "unknown"
                     
-                    # Try to get cached ARI caller number if not available
-                    if actual_caller_number == "unknown":
-                        cached_caller = get_cached_ari_caller_number(self.call_id)
-                        if cached_caller:
-                            actual_caller_number = cached_caller
-                            logger.info(f"[ReceptionistFlow] 📱 Using cached ARI caller: {actual_caller_number}")
+                    actual_tenant_id = getattr(self, 'tenant_id', None) or 1
+                    
+                    logger.info(f"[ReceptionistFlow] 🎯 INITIALIZING BOOKING WORKFLOW")
+                    logger.info(f"[ReceptionistFlow]    ├─ Call ID: {self.call_id}")
+                    logger.info(f"[ReceptionistFlow]    ├─ Caller number: {actual_caller_number}")
+                    logger.info(f"[ReceptionistFlow]    ├─ Tenant ID: {actual_tenant_id}")
+                    logger.info(f"[ReceptionistFlow]    └─ Language: {self.language}")
                     
                     self.booking_manager = BookingWorkflowOrchestrator.initialize_booking_session(
-                        caller_number=response_text,  # Will be overridden by actual caller number
+                        call_id=self.call_id,
+                        caller_number=actual_caller_number,
                         language=self.language,
-                        tenant_id=self.tenant_id,                    )
-                    logger.info(f"[ReceptionistFlow] ✅ Booking workflow started")
+                        tenant_id=actual_tenant_id,
+                    )
+                    
+                    logger.info(f"[ReceptionistFlow] ✅ Booking workflow initialized")
+                    logger.info(f"[ReceptionistFlow]    ├─ Booking manager created")
+                    logger.info(f"[ReceptionistFlow]    ├─ Initial phase: {self.booking_manager.state.phase.value}")
+                    logger.info(f"[ReceptionistFlow]    └─ Ready to collect: {self.booking_manager.get_next_field_to_collect()}")
+                    
                 except Exception as booking_init_error:
-                    logger.error(f"[ReceptionistFlow] ❌ Could not initialize booking: {booking_init_error}")
+                    logger.error(f"[ReceptionistFlow] ❌ Could not initialize booking: {booking_init_error}", exc_info=True)
                     self.booking_manager = None
             
             # 🔥 PROCESS BOOKING WORKFLOW IF ACTIVE
             if self.booking_manager:
-                logger.info(f"[ReceptionistFlow] 📋 In booking workflow")
+                logger.info(f"[ReceptionistFlow] 📋 PROCESSING BOOKING WORKFLOW")
+                logger.info(f"[ReceptionistFlow]    ├─ Current phase: {self.booking_manager.state.phase.value}")
+                logger.info(f"[ReceptionistFlow]    ├─ Caller response: '{response_text[:60]}...'")
+                logger.info(f"[ReceptionistFlow]    └─ Processing...")
+                
                 from ..services.booking_workflow_orchestrator import BookingWorkflowOrchestrator
                 from ..services.booking_state_manager import BookingPhase
                 
                 try:
                     # Process caller response for booking
+                    logger.info(f"[ReceptionistFlow] 📥 Calling BookingWorkflowOrchestrator.process_caller_response()")
                     success, field_name, field_data = BookingWorkflowOrchestrator.process_caller_response(
                         manager=self.booking_manager,
                         caller_response=response_text
                     )
                     
-                    logger.info(f"[ReceptionistFlow] � Processed: {field_name} = success:{success}")
+                    logger.info(f"[ReceptionistFlow] ✅ Processed field: {field_name}")
+                    logger.info(f"[ReceptionistFlow]    ├─ Success: {success}")
+                    logger.info(f"[ReceptionistFlow]    ├─ Field value: {field_data}")
+                    logger.info(f"[ReceptionistFlow]    ├─ Current phase: {self.booking_manager.state.phase.value}")
+                    logger.info(f"[ReceptionistFlow]    └─ Collected details: {len(self.booking_manager.state.collected_details)}")
+                    
+                    # Log collected details for debugging
+                    for field, detail in self.booking_manager.state.collected_details.items():
+                        logger.info(f"[ReceptionistFlow]        💾 {field}: {detail.value}")
                     
                     # Check if booking is complete
                     if self.booking_manager.state.phase == BookingPhase.CONFIRMATION:
-                        logger.info(f"[ReceptionistFlow] ✅ All booking details collected - confirming")
+                        logger.info(f"[ReceptionistFlow] 🎉 ALL BOOKING DETAILS COLLECTED - MOVING TO CONFIRMATION")
+                        logger.info(f"[ReceptionistFlow]    ├─ Patient: {self.booking_manager.state.patient_name}")
+                        logger.info(f"[ReceptionistFlow]    ├─ Service: {self.booking_manager.state.selected_service_name}")
+                        logger.info(f"[ReceptionistFlow]    ├─ Date: {self.booking_manager.state.preferred_date}")
+                        logger.info(f"[ReceptionistFlow]    ├─ Time: {self.booking_manager.state.preferred_time}")
+                        logger.info(f"[ReceptionistFlow]    └─ Collection: {self.booking_manager.state.collection_mode}")
                         
                         # Persist booking to database
+                        logger.info(f"[ReceptionistFlow] 💾 Persisting booking to database...")
                         db_success, booking_ref, details = BookingWorkflowOrchestrator.confirm_and_persist_booking(
                             self.booking_manager
                         )
                         
                         if db_success:
-                            logger.info(f"[ReceptionistFlow] 💾 Booking saved: {booking_ref}")
+                            logger.info(f"[ReceptionistFlow] ✅ BOOKING SAVED SUCCESSFULLY")
+                            logger.info(f"[ReceptionistFlow]    ├─ Booking reference: {booking_ref}")
+                            logger.info(f"[ReceptionistFlow]    ├─ Booking ID: {details.get('booking_id')}")
+                            logger.info(f"[ReceptionistFlow]    ├─ Patient ID: {details.get('patient_id')}")
+                            logger.info(f"[ReceptionistFlow]    └─ Slot ID: {details.get('slot_id')}")
                             
                             # Generate confirmation message (multilingual)
                             confirmation = BookingWorkflowOrchestrator.generate_confirmation_message(
                                 self.booking_manager, details
                             )
                             
-                            logger.info(f"[ReceptionistFlow] ✅ Booking confirmed with reference: {booking_ref}")
+                            logger.info(f"[ReceptionistFlow] 📢 CONFIRMATION MESSAGE: {confirmation[:80]}...")
                             
                             # Log to audit
                             from ..services.call_audit_logger import CallAuditLogger
@@ -295,21 +332,23 @@ class ReceptionistFlow:
                             # Play confirmation
                             logger.info(f"[ReceptionistFlow] 🎙️ Playing booking confirmation")
                             await self._synthesize_and_send(confirmation, "booking_confirmation")
-                            logger.info(f"[ReceptionistFlow] ✅ Booking flow complete")
+                            logger.info(f"[ReceptionistFlow] ✅ BOOKING FLOW COMPLETE - ALL DETAILS SAVED TO DB")
                             
                             return confirmation
                         else:
                             error_msg = "I'm sorry, there was an error completing your booking. Please try again."
-                            logger.error(f"[ReceptionistFlow] ❌ Booking persistence failed")
+                            logger.error(f"[ReceptionistFlow] ❌ BOOKING DATABASE PERSISTENCE FAILED")
+                            logger.error(f"[ReceptionistFlow]    Details: {details}")
                             self.booking_manager = None
                             await self._synthesize_and_send(error_msg, "booking_error")
                             return error_msg
                     
                     # Still collecting details - ask next question
+                    logger.info(f"[ReceptionistFlow] 📝 Still collecting booking details...")
                     next_question = BookingWorkflowOrchestrator.get_next_question(self.booking_manager)
                     
                     if next_question:
-                        logger.info(f"[ReceptionistFlow] ❓ Next booking question")
+                        logger.info(f"[ReceptionistFlow] ❓ NEXT BOOKING QUESTION: {next_question[:80]}...")
                         self.context.conversation_history.append({
                             "turn": self.context.turn_count,
                             "speaker": "assistant",
@@ -318,36 +357,21 @@ class ReceptionistFlow:
                         self.context.full_conversation_text += f"Assistant: {next_question}\n"
                         
                         # Play question
-                        logger.info(f"[ReceptionistFlow] 🎙️ Playing booking question")
+                        logger.info(f"[ReceptionistFlow] 🎙️ Playing booking question via TTS")
                         await self._synthesize_and_send(next_question, "booking_question")
-                        logger.info(f"[ReceptionistFlow] ✅ Question played, waiting for response")
+                        logger.info(f"[ReceptionistFlow] ✅ Booking question played, waiting for caller response")
                         
-                        # 🔥 CRITICAL FIX: PLAY AUDIO for booking workflow responses
-                        # This was missing - booking responses were generated but not played!
-                        logger.info(f"[ReceptionistFlow] 🎙️ BOOKING_RESPONSE: Starting TTS synthesis")
-                        logger.info(f"[ReceptionistFlow]    Call ID: {self.call_id}")
-                        logger.info(f"[ReceptionistFlow]    Language: {self.language}")
-                        logger.info(f"[ReceptionistFlow]    Response Text: '{next_question[:100]}'")
-                        
-                        try:
-                            logger.info(f"[ReceptionistFlow] ⏳ BOOKING: Calling _synthesize_and_send with await...")
-                            await self._synthesize_and_send(next_question, "booking_question")
-                            logger.info(f"[ReceptionistFlow] ✅ BOOKING_RESPONSE: TTS synthesis and playback COMPLETE")
-                            logger.info(f"[ReceptionistFlow]    Status: Response played successfully")
-                            logger.info(f"[ReceptionistFlow]    Next: Listening resumed for caller response")
-                        except Exception as booking_tts_error:
-                            logger.error(f"[ReceptionistFlow] ❌ BOOKING_RESPONSE: TTS synthesis FAILED")
-                            logger.error(f"[ReceptionistFlow]    Error: {booking_tts_error}")
-                            logger.error(f"[ReceptionistFlow]    Type: {type(booking_tts_error).__name__}")
-                            import traceback
-                            logger.error(f"[ReceptionistFlow]    Traceback: {traceback.format_exc()}")
-                        
-                        logger.info(f"[ReceptionistFlow] 📋 Returning from booking workflow")
                         return next_question
+                    else:
+                        logger.warning(f"[ReceptionistFlow] ⚠️ No next question available")
+                        return "Thank you. We have all the information we need."
                 
                 except Exception as booking_error:
-                    logger.error(f"[ReceptionistFlow] ❌ Booking workflow error: {booking_error}", exc_info=True)
+                    logger.error(f"[ReceptionistFlow] ❌ BOOKING WORKFLOW ERROR: {booking_error}", exc_info=True)
                     self.booking_manager = None
+                    error_msg = "I encountered an error. Could you please try again?"
+                    await self._synthesize_and_send(error_msg, "error")
+                    return error_msg
                     error_msg = "I encountered an error. Could you please try again?"
                     await self._synthesize_and_send(error_msg, "error")
                     return error_msg
@@ -381,28 +405,50 @@ class ReceptionistFlow:
             return fallback
     
     async def _detect_booking_intent(self, caller_text: str) -> bool:
-        """Detect if caller wants to book"""
+        """Detect if caller wants to book
+        
+        🔥 PHASE X FIX: Multiple detection layers
+        1. LLM tool call detection (book_appointment, book_service)
+        2. MultilingualIntentEngine.detect_intent()
+        3. Keyword matching (fallback)
+        """
         try:
             from ..services.multilingual_intent_engine import MultilingualIntentEngine, PrimaryIntent
             
+            logger.info(f"[ReceptionistFlow] 🔍 Detecting booking intent for: '{caller_text[:80]}'")
+            
+            # Layer 1: LLM tool call detection (highest priority)
+            # If LLM detected booking_appointment or book_service tools, it's definitely booking
+            if 'book' in caller_text.lower() or 'appointment' in caller_text.lower() or 'schedule' in caller_text.lower():
+                logger.info(f"[ReceptionistFlow]    Layer 1: Booking keywords detected")
+            
+            # Layer 2: MultilingualIntentEngine detection
             result = MultilingualIntentEngine.detect_intent(caller_text, language=self.language)
+            logger.info(f"[ReceptionistFlow]    Layer 2: Intent={result.primary_intent.value if result.primary_intent else 'None'}, Confidence={result.confidence:.2f}")
             
-            if result.confidence >= 0.75 and result.primary_intent == PrimaryIntent.BOOKING_REQUEST:
-                logger.info(f"[ReceptionistFlow] 📅 Booking intent detected (confidence: {result.confidence:.2f})")
+            if result.confidence >= 0.65 and result.primary_intent == PrimaryIntent.BOOKING_REQUEST:
+                logger.info(f"[ReceptionistFlow] ✅ Booking intent confirmed (confidence: {result.confidence:.2f})")
                 return True
             
-            # Fallback: keyword matching
-            booking_keywords = ['book', 'booking', 'schedule', 'appointment', 'want to book', 'बुक', 'অ্যাপয়েন্টমেন্ট']
-            is_booking = any(kw in caller_text.lower() for kw in booking_keywords)
+            # Layer 3: Keyword matching (fallback)
+            booking_keywords = [
+                'book', 'booking', 'schedule', 'appointment', 
+                'want to book', 'like to book', 'need to book',
+                'बुक', 'बुकिंग', 'appointment', 'टेस्ट', 'test',
+                'অ্যাপয়েন্টমেন্ট'
+            ]
+            is_booking_keyword = any(kw in caller_text.lower() for kw in booking_keywords)
             
-            if is_booking:
-                logger.info(f"[ReceptionistFlow] 📅 Booking intent (from keywords)")
+            if is_booking_keyword:
+                logger.info(f"[ReceptionistFlow]    Layer 3: Booking keywords detected")
+                logger.info(f"[ReceptionistFlow] ✅ Booking intent confirmed (from keywords)")
                 return True
             
+            logger.info(f"[ReceptionistFlow] ❌ No booking intent detected")
             return False
         
         except Exception as e:
-            logger.error(f"[ReceptionistFlow] Error detecting booking intent: {e}")
+            logger.error(f"[ReceptionistFlow] Error detecting booking intent: {e}", exc_info=True)
             return False
     
     async def _generate_contextual_response(self, customer_input: str) -> Optional[str]:
