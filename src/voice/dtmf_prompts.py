@@ -15,7 +15,7 @@ import os
 from typing import Optional
 from io import BytesIO
 from src.tts import get_tts_service
-from src.config import SARVAM_DEFAULT_VOICE
+from src.config import SARVAM_DEFAULT_VOICE, CLIENT_GREETING
 
 logger = logging.getLogger(__name__)
 
@@ -112,6 +112,8 @@ async def init_dtmf_prompts():
                 _dtmf_prompts_cache['language_selection'] = await _generate_tone_prompt("lang_select")
             
             # 2. Generate greetings (using CLIENT_GREETING from .env)
+            logger.info("[DTMFPrompts] 🎙️ Generating English greeting...")
+            greeting_en_text = CLIENT_GREETING
             
             try:
                 result = await tts_service.convert_response_to_speech(
