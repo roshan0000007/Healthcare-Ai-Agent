@@ -94,10 +94,29 @@ class STTProcessor:
         try:
             await self.initialize()
             
-            # 🔥 NOISE CANCELLATION: Filter background noise before transcription
+            # 🔥 AUDIO PREPROCESSING: Filter silence, noise, boost medical terms
             logger.info(f"[STTProcessor] 📢 Original audio: {len(audio_data)} bytes @ 8kHz (from RTP)")
             
-            # 🔥 USE PRE-INITIALIZED PIPELINE (or create on-demand if not provided)
+            try:
+                from .stt_audio_filter import AudioFilter
+                import numpy as np
+                
+                # Convert bytes to numpy array (PCM16)
+                audio_array = np.frombuffer(audio_data, dtype=np.int16).astype(np.float32) / 32768.0
+                
+                # Preprocess audio (remove silence, noise, normalize)
+                logger.info("[STTProcessor] 🔧 Running audio preprocessing pipeline...")
+                preprocessed_audio = AudioFilter.preprocess_for_stt(audio_array, sr=8000)
+                
+                # Convert back to bytes
+                audio_data = (preprocessed_audio * 32768).astype(np.int16).tobytes()
+                logger.info(f"[STTProcessor] ✅ Audio preprocessed: {len(audio_data)} bytes (cleaned audio)")
+                
+            except Exception as e:
+                logger.warning(f"[STTProcessor] ⚠️ Audio preprocessing failed: {e}, continuing with original audio")
+            
+            # 🔥 NOISE CANCELLATION: Additional filtering via noise pipeline
+            logger.info(f"[STTProcessor] 📢 Processing audio for STT...")
             if self.noise_pipeline:
                 # Use singleton pipeline (cached, no overhead)
                 noise_pipeline = self.noise_pipeline
