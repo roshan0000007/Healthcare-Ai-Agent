@@ -36,6 +36,10 @@ class CallSTTSession:
     voice_detected: bool = False
     last_activity: datetime = field(default_factory=datetime.utcnow)
     
+    # Language management
+    preferred_language: Optional[str] = None
+    language_locked: bool = False
+    
     # Statistics
     total_frames: int = 0
     total_audio_duration_ms: float = 0.0
