@@ -133,136 +133,137 @@ class BookingWorkflowOrchestrator:
         
         # 🔥 CRITICAL: Wrap with Flask app context for all database operations
         with app.app_context():
-            # 🔥 FIX: Check for farewell intent FIRST
-            farewell_keywords = {
-                'en': ['bye', 'goodbye', 'exit', 'quit', 'cancel', 'nevermind', 'forget it', 'later'],
-                'hi': ['bye', 'अलविदा', 'बाय', 'निकलो', 'खत्म करो', 'भूल जाओ'],
-                'bn': ['bye', 'বাই', 'বিদায়', 'বাদ দিন', 'থেকে আসব']
-            }
-            
-            language = manager.state.language or 'en'
-            farewell_words = farewell_keywords.get(language, farewell_keywords['en'])
-            
-            response_lower = caller_response.lower().strip()
-            
-            for farewell_word in farewell_words:
-                if farewell_word.lower() in response_lower:
-                    logger.warning(f"[BookingOrch] 👋 FAREWELL DETECTED: '{caller_response}'")
-                    logger.warning(f"[BookingOrch]    Caller wants to exit booking flow")
-                    return False, "FAREWELL", {"reason": "caller_exit", "original_response": caller_response}
-            
-            next_field = manager.get_next_field_to_collect()
-            
-            if not next_field:
-                logger.info(f"[BookingOrch] ✅ All fields collected")
-                return True, None, None
-            
-            logger.info(f"[BookingOrch] 📝 Processing response for field: {next_field}")
-            logger.info(f"[BookingOrch]    Caller said: '{caller_response}'")
-            
-            # Extract field value
-            if llm_understanding and next_field in llm_understanding:
-                # Use LLM extraction if provided
-                field_value = llm_understanding.get(next_field)
-                logger.info(f"[BookingOrch]    Using LLM extraction: {field_value}")
-            else:
-                # 🔥 PHASE 16 FIX: Use context manager extraction
-                field_value = BookingContextManager.extract_field_from_response(
-                    manager, caller_response, manager.state.language
-                )
-            
-            # 🔥 PHASE 16 FIX: If service extraction failed, don't just return failure
-            # Instead, ask for confirmation or move to next field
-            if field_value is None and next_field == 'selected_service':
-                logger.warning(f"[BookingOrch] ⚠️  Service not extracted - checking for implied intent")
-                
-                # Check if caller is expressing BOOKING intent (even without specific service)
-                booking_keywords = {
-                    'en': ['book', 'appointment', 'schedule', 'test', 'check', 'want', 'need'],
-                    'hi': ['बुक', 'अपॉइंटमेंट', 'टेस्ट', 'चाहते', 'चाहती', 'करना', 'है'],
-                    'bn': ['বুক', 'অ্যাপয়েন্টমেন্ট', 'পরীক্ষা', 'চান', 'প্রয়োজন']
+            try:
+                # 🔥 FIX: Check for farewell intent FIRST
+                farewell_keywords = {
+                    'en': ['bye', 'goodbye', 'exit', 'quit', 'cancel', 'nevermind', 'forget it', 'later'],
+                    'hi': ['bye', 'अलविदा', 'बाय', 'निकलो', 'खत्म करो', 'भूल जाओ'],
+                    'bn': ['bye', 'বাই', 'বিদায়', 'বাদ দিন', 'থেকে আসব']
                 }
                 
-                keywords = booking_keywords.get(language, booking_keywords['en'])
-                caller_lower = caller_response.lower()
+                language = manager.state.language or 'en'
+                farewell_words = farewell_keywords.get(language, farewell_keywords['en'])
                 
-                # If booking intent detected, return a flag to ask for service suggestions again
-                if any(kw.lower() in caller_lower for kw in keywords):
-                    logger.info(f"[BookingOrch] 🎯 Booking intent detected, need service specification")
-                    # Return special flag to ask for service with options
-                    return False, next_field, {'needs_suggestions': True, 'reason': 'incomplete_service'}
+                response_lower = caller_response.lower().strip()
                 
-                logger.warning(f"[BookingOrch] ❌ Could not extract {next_field}")
-                return False, next_field, None
-            
-            if field_value is None:
-                logger.warning(f"[BookingOrch] ❌ Could not extract {next_field}")
-                return False, next_field, None
-            
-            # Validate field
-            is_valid, error = BookingContextManager.validate_field_value(next_field, field_value)
-            
-            if not is_valid:
-                logger.warning(f"[BookingOrch] ❌ Validation failed: {error}")
-                return False, next_field, {'error': error}
-            
-            # Store collected value
-            turn_number = manager.state.turn_number + 1
-            manager.collect_response(next_field, field_value, turn_number, confidence=0.95)
-            
-            logger.info(f"[BookingOrch] ✅ Collected {next_field} = {str(field_value)[:50]}")
-            
-            # 🔥 PHASE 16 FIX: Properly advance phases based on field collected
-            if next_field == 'patient_name' and manager.state.is_new_patient:
-                manager.state.patient_name = field_value
-            
-            elif next_field == 'selected_service' and isinstance(field_value, dict):
-                # Service selected - prepare for date/time collection
-                manager.state.selected_service_type = field_value.get('type')
-                manager.state.selected_service_id = field_value.get('id')
-                manager.state.selected_service_name = field_value.get('name')
-                manager.state.selected_service_price = field_value.get('price')
-                # For new patients, next is patient_name; for existing, next is date
-                if not manager.state.is_new_patient:
-                    manager.advance_phase(BookingPhase.DATE_SELECTION)
-            
-            elif next_field == 'patient_age':
-                manager.state.patient_age = field_value
-            
-            elif next_field == 'patient_gender':
-                manager.state.patient_gender = field_value
-            
-            elif next_field == 'preferred_date':
-                # Date selected - prepare for time selection
-                manager.state.preferred_date = field_value
-                manager.advance_phase(BookingPhase.TIME_SELECTION)
-            
-            elif next_field == 'preferred_time':
-                # Time selected - ask collection mode
-                manager.state.preferred_time = field_value
-                manager.advance_phase(BookingPhase.COLLECTION_MODE)
-            
-            elif next_field == 'collection_mode':
-                manager.state.collection_mode = field_value
-                if field_value == 'home':
-                    manager.advance_phase(BookingPhase.ADDRESS_COLLECTION)
+                for farewell_word in farewell_words:
+                    if farewell_word.lower() in response_lower:
+                        logger.warning(f"[BookingOrch] 👋 FAREWELL DETECTED: '{caller_response}'")
+                        logger.warning(f"[BookingOrch]    Caller wants to exit booking flow")
+                        return False, "FAREWELL", {"reason": "caller_exit", "original_response": caller_response}
+                
+                next_field = manager.get_next_field_to_collect()
+                
+                if not next_field:
+                    logger.info(f"[BookingOrch] ✅ All fields collected")
+                    return True, None, None
+                
+                logger.info(f"[BookingOrch] 📝 Processing response for field: {next_field}")
+                logger.info(f"[BookingOrch]    Caller said: '{caller_response}'")
+                
+                # Extract field value
+                if llm_understanding and next_field in llm_understanding:
+                    # Use LLM extraction if provided
+                    field_value = llm_understanding.get(next_field)
+                    logger.info(f"[BookingOrch]    Using LLM extraction: {field_value}")
                 else:
-                    # Center collection - ready for confirmation
+                    # 🔥 PHASE 16 FIX: Use context manager extraction
+                    field_value = BookingContextManager.extract_field_from_response(
+                        manager, caller_response, manager.state.language
+                    )
+                
+                # 🔥 PHASE 16 FIX: If service extraction failed, don't just return failure
+                # Instead, ask for confirmation or move to next field
+                if field_value is None and next_field == 'selected_service':
+                    logger.warning(f"[BookingOrch] ⚠️  Service not extracted - checking for implied intent")
+                    
+                    # Check if caller is expressing BOOKING intent (even without specific service)
+                    booking_keywords = {
+                        'en': ['book', 'appointment', 'schedule', 'test', 'check', 'want', 'need'],
+                        'hi': ['बुक', 'अपॉइंटमेंट', 'टेस्ट', 'चाहते', 'चाहती', 'करना', 'है'],
+                        'bn': ['বুক', 'অ্যাপয়েন্টমেন্ট', 'পরীক्षा', 'চান', 'প্রয়োজন']
+                    }
+                    
+                    keywords = booking_keywords.get(language, booking_keywords['en'])
+                    caller_lower = caller_response.lower()
+                    
+                    # If booking intent detected, return a flag to ask for service suggestions again
+                    if any(kw.lower() in caller_lower for kw in keywords):
+                        logger.info(f"[BookingOrch] 🎯 Booking intent detected, need service specification")
+                        # Return special flag to ask for service with options
+                        return False, next_field, {'needs_suggestions': True, 'reason': 'incomplete_service'}
+                    
+                    logger.warning(f"[BookingOrch] ❌ Could not extract {next_field}")
+                    return False, next_field, None
+                
+                if field_value is None:
+                    logger.warning(f"[BookingOrch] ❌ Could not extract {next_field}")
+                    return False, next_field, None
+                
+                # Validate field
+                is_valid, error = BookingContextManager.validate_field_value(next_field, field_value)
+                
+                if not is_valid:
+                    logger.warning(f"[BookingOrch] ❌ Validation failed: {error}")
+                    return False, next_field, {'error': error}
+                
+                # Store collected value
+                turn_number = manager.state.turn_number + 1
+                manager.collect_response(next_field, field_value, turn_number, confidence=0.95)
+                
+                logger.info(f"[BookingOrch] ✅ Collected {next_field} = {str(field_value)[:50]}")
+                
+                # 🔥 PHASE 16 FIX: Properly advance phases based on field collected
+                if next_field == 'patient_name' and manager.state.is_new_patient:
+                    manager.state.patient_name = field_value
+                
+                elif next_field == 'selected_service' and isinstance(field_value, dict):
+                    # Service selected - prepare for date/time collection
+                    manager.state.selected_service_type = field_value.get('type')
+                    manager.state.selected_service_id = field_value.get('id')
+                    manager.state.selected_service_name = field_value.get('name')
+                    manager.state.selected_service_price = field_value.get('price')
+                    # For new patients, next is patient_name; for existing, next is date
+                    if not manager.state.is_new_patient:
+                        manager.advance_phase(BookingPhase.DATE_SELECTION)
+                
+                elif next_field == 'patient_age':
+                    manager.state.patient_age = field_value
+                
+                elif next_field == 'patient_gender':
+                    manager.state.patient_gender = field_value
+                
+                elif next_field == 'preferred_date':
+                    # Date selected - prepare for time selection
+                    manager.state.preferred_date = field_value
+                    manager.advance_phase(BookingPhase.TIME_SELECTION)
+                
+                elif next_field == 'preferred_time':
+                    # Time selected - ask collection mode
+                    manager.state.preferred_time = field_value
+                    manager.advance_phase(BookingPhase.COLLECTION_MODE)
+                
+                elif next_field == 'collection_mode':
+                    manager.state.collection_mode = field_value
+                    if field_value == 'home':
+                        manager.advance_phase(BookingPhase.ADDRESS_COLLECTION)
+                    else:
+                        # Center collection - ready for confirmation
+                        manager.advance_phase(BookingPhase.CONFIRMATION)
+                
+                elif next_field == 'collection_address':
+                    manager.state.collection_address = field_value
+                
+                elif next_field == 'collection_pin':
+                    # All address details collected
+                    manager.state.collection_pin = field_value
                     manager.advance_phase(BookingPhase.CONFIRMATION)
+                
+                return True, next_field, {'field': next_field, 'value': field_value}
             
-            elif next_field == 'collection_address':
-                manager.state.collection_address = field_value
-            
-            elif next_field == 'collection_pin':
-                # All address details collected
-                manager.state.collection_pin = field_value
-                manager.advance_phase(BookingPhase.CONFIRMATION)
-            
-            return True, next_field, {'field': next_field, 'value': field_value}
-        
-        except Exception as e:
-            logger.error(f"[BookingOrch] Error processing response: {e}")
-            return False, None, {'error': str(e)}
+            except Exception as e:
+                logger.error(f"[BookingOrch] Error processing response: {e}")
+                return False, None, {'error': str(e)}
     
     @staticmethod
     def get_next_question(manager: BookingStateManager) -> Optional[str]:
@@ -359,70 +360,70 @@ class BookingWorkflowOrchestrator:
         with app.app_context():
             try:
                 logger.info(f"[BookingOrch] 💾 Persisting booking to database")
-            
-            # Validate all required fields
-            if not manager.mark_complete():
-                logger.error(f"[BookingOrch] ❌ Booking incomplete: missing {manager.state.missing_fields}")
-                return False, None, {'missing_fields': manager.state.missing_fields}
-            
-            # Create patient if new
-            if manager.state.is_new_patient and not manager.state.patient_id:
-                logger.info(f"[BookingOrch] 🆕 Creating new patient record")
                 
-                success, patient_id, error = PatientLookupService.create_new_patient(
+                # Validate all required fields
+                if not manager.mark_complete():
+                    logger.error(f"[BookingOrch] ❌ Booking incomplete: missing {manager.state.missing_fields}")
+                    return False, None, {'missing_fields': manager.state.missing_fields}
+                
+                # Create patient if new
+                if manager.state.is_new_patient and not manager.state.patient_id:
+                    logger.info(f"[BookingOrch] 🆕 Creating new patient record")
+                    
+                    success, patient_id, error = PatientLookupService.create_new_patient(
+                        tenant_id=manager.state.tenant_id,
+                        caller_number=manager.state.patient_phone,
+                        name=manager.state.patient_name,
+                        age=manager.state.patient_age,
+                        gender=manager.state.patient_gender,
+                    )
+                    
+                    if not success:
+                        logger.error(f"[BookingOrch] ❌ Patient creation failed: {error}")
+                        return False, None, {'error': f"Failed to register: {error}"}
+                    
+                    manager.state.patient_id = patient_id
+                    logger.info(f"[BookingOrch] ✅ Patient created: {patient_id}")
+                
+                # Persist booking (atomic transaction)
+                logger.info(f"[BookingOrch] 📝 Persisting booking transaction")
+                
+                result = BookingPersistenceService.persist_complete_booking(
                     tenant_id=manager.state.tenant_id,
-                    caller_number=manager.state.patient_phone,
-                    name=manager.state.patient_name,
-                    age=manager.state.patient_age,
-                    gender=manager.state.patient_gender,
+                    call_id=manager.state.call_id,
+                    patient_id=manager.state.patient_id,
+                    patient_name=manager.state.patient_name,
+                    patient_phone=manager.state.patient_phone,
+                    patient_age=manager.state.patient_age,
+                    patient_gender=manager.state.patient_gender,
+                    service_type=manager.state.selected_service_type,
+                    service_id=manager.state.selected_service_id,
+                    service_name=manager.state.selected_service_name,
+                    service_price=manager.state.selected_service_price,
+                    slot_id=manager.state.slot_id,
+                    collection_mode=manager.state.collection_mode,
+                    collection_address=manager.state.collection_address,
+                    collection_pin=manager.state.collection_pin,
                 )
                 
-                if not success:
-                    logger.error(f"[BookingOrch] ❌ Patient creation failed: {error}")
-                    return False, None, {'error': f"Failed to register: {error}"}
+                if not result.success:
+                    logger.error(f"[BookingOrch] ❌ Booking persistence failed: {result.error}")
+                    return False, None, {'error': result.error}
                 
-                manager.state.patient_id = patient_id
-                logger.info(f"[BookingOrch] ✅ Patient created: {patient_id}")
+                # Store booking reference and ID
+                manager.state.booking_ref = result.booking_ref
+                
+                logger.info(f"[BookingOrch] ✅ Booking persisted successfully")
+                logger.info(f"[BookingOrch]    ├─ Booking ID: {result.booking_id}")
+                logger.info(f"[BookingOrch]    └─ Reference: {result.booking_ref}")
+                
+                manager.advance_phase(BookingPhase.BOOKING_COMPLETE)
+                
+                return True, result.booking_ref, result.details
             
-            # Persist booking (atomic transaction)
-            logger.info(f"[BookingOrch] 📝 Persisting booking transaction")
-            
-            result = BookingPersistenceService.persist_complete_booking(
-                tenant_id=manager.state.tenant_id,
-                call_id=manager.state.call_id,
-                patient_id=manager.state.patient_id,
-                patient_name=manager.state.patient_name,
-                patient_phone=manager.state.patient_phone,
-                patient_age=manager.state.patient_age,
-                patient_gender=manager.state.patient_gender,
-                service_type=manager.state.selected_service_type,
-                service_id=manager.state.selected_service_id,
-                service_name=manager.state.selected_service_name,
-                service_price=manager.state.selected_service_price,
-                slot_id=manager.state.slot_id,
-                collection_mode=manager.state.collection_mode,
-                collection_address=manager.state.collection_address,
-                collection_pin=manager.state.collection_pin,
-            )
-            
-            if not result.success:
-                logger.error(f"[BookingOrch] ❌ Booking persistence failed: {result.error}")
-                return False, None, {'error': result.error}
-            
-            # Store booking reference and ID
-            manager.state.booking_ref = result.booking_ref
-            
-            logger.info(f"[BookingOrch] ✅ Booking persisted successfully")
-            logger.info(f"[BookingOrch]    ├─ Booking ID: {result.booking_id}")
-            logger.info(f"[BookingOrch]    └─ Reference: {result.booking_ref}")
-            
-            manager.advance_phase(BookingPhase.BOOKING_COMPLETE)
-            
-            return True, result.booking_ref, result.details
-        
-        except Exception as e:
-            logger.error(f"[BookingOrch] ❌ Error persisting booking: {e}")
-            return False, None, {'error': str(e)}
+            except Exception as e:
+                logger.error(f"[BookingOrch] ❌ Error persisting booking: {e}")
+                return False, None, {'error': str(e)}
     
     @staticmethod
     def generate_confirmation_message(
