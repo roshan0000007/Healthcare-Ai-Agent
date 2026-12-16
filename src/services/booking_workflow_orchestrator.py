@@ -77,11 +77,15 @@ class BookingWorkflowOrchestrator:
             # Create manager
             manager = BookingStateManager(booking_state)
             
-            # Immediately try patient lookup
+            # 🔥 PHASE 12 FIX: Always go to SERVICE_SELECTION first
+            # This ensures we ask "which service" before collecting patient details
+            # Then we can collect patient details during booking after service is selected
+            
+            # Try patient lookup but don't use it to skip service selection
             patient_lookup = PatientLookupService.lookup_by_phone(caller_number, tenant_id)
             
             if patient_lookup.found:
-                # Existing patient
+                # Existing patient - populate info but still ask for service first
                 logger.info(f"[BookingOrch] ✅ Existing patient found: {patient_lookup.name}")
                 manager.state.patient_id = patient_lookup.patient_id
                 manager.state.patient_name = patient_lookup.name
@@ -89,15 +93,18 @@ class BookingWorkflowOrchestrator:
                 manager.state.patient_age = patient_lookup.age
                 manager.state.patient_gender = patient_lookup.gender
                 manager.state.is_new_patient = False
-                manager.advance_phase(BookingPhase.SERVICE_SELECTION)
             else:
-                # New patient - need to collect details
-                logger.info(f"[BookingOrch] 🆕 New patient - will collect details")
+                # New patient - will collect details after service selection
+                logger.info(f"[BookingOrch] 🆕 New patient - will collect details after service")
                 manager.state.is_new_patient = True
                 manager.state.patient_phone = caller_number
-                manager.advance_phase(BookingPhase.PATIENT_DETAILS)
+            
+            # 🔥 PHASE 12 FIX: ALWAYS go to SERVICE_SELECTION first
+            manager.advance_phase(BookingPhase.SERVICE_SELECTION)
             
             logger.info(f"[BookingOrch] ✅ Session initialized, phase: {manager.state.phase.value}")
+            logger.info(f"[BookingOrch]    Is new patient: {manager.state.is_new_patient}")
+            logger.info(f"[BookingOrch]    Will collect: service, name (if new), age, gender, date, time")
             return manager
     
     @staticmethod

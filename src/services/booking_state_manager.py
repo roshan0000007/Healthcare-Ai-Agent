@@ -156,17 +156,18 @@ class BookingStateManager:
     5. Generate prompts for next turn
     """
     
-    # Field collection order (ask in this sequence)
+    # 🔥 PHASE 12 FIX: Reordered to ask SERVICE first, then patient details
+    # This ensures "which test?" comes before "what's your name?"
     FIELD_ORDER = [
-        'patient_name',       # "What's the patient's name?"
-        'patient_age',        # "What's their age?"
-        'patient_gender',     # "Male, female, or other?"
-        'selected_service',   # "Which test/package?"
-        'preferred_date',     # "What date?"
-        'preferred_time',     # "What time?"
-        'collection_mode',    # "Home or center?"
-        'collection_address', # "What's your address?" (if home)
-        'collection_pin',     # "PIN code?"
+        'selected_service',   # 1st: "Which test/package?" (BOOKING INTENT)
+        'patient_name',       # 2nd: "What's the patient's name?" (only if new patient)
+        'patient_age',        # 3rd: "What's their age?"
+        'patient_gender',     # 4th: "Male, female, or other?"
+        'preferred_date',     # 5th: "What date?"
+        'preferred_time',     # 6th: "What time?"
+        'collection_mode',    # 7th: "Home or center?"
+        'collection_address', # 8th: "What's your address?" (if home)
+        'collection_pin',     # 9th: "PIN code?"
     ]
     
     # Multilingual prompts for each field
@@ -286,10 +287,16 @@ class BookingStateManager:
         """
         Determine which field to collect next
         
+        🔥 PHASE 12 FIX: SERVICE_SELECTION is ALWAYS first, then patient details
+        
         Returns:
             Field name to collect, or None if all done
         """
-        # If new patient, need patient details first
+        # 🔥 PHASE 12 FIX: Service selection ALWAYS comes first
+        if not self.state.selected_service_id:
+            return 'selected_service'
+        
+        # After service selected, then collect patient details if new patient
         if self.state.is_new_patient:
             if not self.state.patient_name:
                 return 'patient_name'
@@ -297,10 +304,6 @@ class BookingStateManager:
                 return 'patient_age'
             elif not self.state.patient_gender:
                 return 'patient_gender'
-        
-        # Service selection
-        if not self.state.selected_service_id:
-            return 'selected_service'
         
         # Date and time
         if not self.state.preferred_date:
