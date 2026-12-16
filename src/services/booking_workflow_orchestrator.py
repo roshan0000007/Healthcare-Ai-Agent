@@ -395,6 +395,16 @@ class BookingWorkflowOrchestrator:
         """
         Persist complete booking to database
         
+        🔥 COMPLETE FLOW:
+        1. Validate all required fields collected
+        2. Create patient if new (with UHID)
+        3. Atomic booking transaction:
+           - Reserve slot (increment booked counter)
+           - Create booking record
+           - Create booking items
+           - Update call log
+        4. Return booking reference
+        
         Args:
             manager: BookingStateManager instance with all details collected
         
@@ -406,16 +416,31 @@ class BookingWorkflowOrchestrator:
         # 🔥 CRITICAL: Wrap with Flask app context for all database operations
         with app.app_context():
             try:
-                logger.info(f"[BookingOrch] 💾 Persisting booking to database")
+                logger.info(f"[BookingOrch] 💾 Starting booking confirmation and persistence")
+                logger.info(f"[BookingOrch]    Call ID: {manager.state.call_id}")
+                logger.info(f"[BookingOrch]    Patient: {manager.state.patient_name} (new: {manager.state.is_new_patient})")
+                logger.info(f"[BookingOrch]    Service: {manager.state.selected_service_name}")
+                logger.info(f"[BookingOrch]    Date: {manager.state.preferred_date}, Time: {manager.state.preferred_time}")
+                logger.info(f"[BookingOrch]    Slot ID: {manager.state.slot_id}")
                 
-                # Validate all required fields
+                # ===== STEP 1: Validate all required fields =====
+                logger.info(f"[BookingOrch] ✅ Step 1: Validating required fields")
                 if not manager.mark_complete():
                     logger.error(f"[BookingOrch] ❌ Booking incomplete: missing {manager.state.missing_fields}")
-                    return False, None, {'missing_fields': manager.state.missing_fields}
+                    missing_text = ", ".join(manager.state.missing_fields)
+                    return False, None, {'error': f"Missing fields: {missing_text}"}
                 
-                # Create patient if new
+                logger.info(f"[BookingOrch] ✅ All required fields present")
+                
+                # ===== STEP 2: Create patient if new =====
+                logger.info(f"[BookingOrch] ✅ Step 2: Patient creation/lookup")
+                
                 if manager.state.is_new_patient and not manager.state.patient_id:
-                    logger.info(f"[BookingOrch] 🆕 Creating new patient record")
+                    logger.info(f"[BookingOrch] 🆕 New patient detected - creating record")
+                    logger.info(f"[BookingOrch]    Name: {manager.state.patient_name}")
+                    logger.info(f"[BookingOrch]    Age: {manager.state.patient_age}")
+                    logger.info(f"[BookingOrch]    Gender: {manager.state.patient_gender}")
+                    logger.info(f"[BookingOrch]    Phone: {manager.state.patient_phone}")
                     
                     success, patient_id, error = PatientLookupService.create_new_patient(
                         tenant_id=manager.state.tenant_id,
@@ -427,13 +452,19 @@ class BookingWorkflowOrchestrator:
                     
                     if not success:
                         logger.error(f"[BookingOrch] ❌ Patient creation failed: {error}")
-                        return False, None, {'error': f"Failed to register: {error}"}
+                        return False, None, {'error': f"Patient registration failed: {error}"}
                     
                     manager.state.patient_id = patient_id
-                    logger.info(f"[BookingOrch] ✅ Patient created: {patient_id}")
+                    logger.info(f"[BookingOrch] ✅ Patient created successfully: ID {patient_id}")
                 
-                # Persist booking (atomic transaction)
-                logger.info(f"[BookingOrch] 📝 Persisting booking transaction")
+                elif manager.state.patient_id:
+                    logger.info(f"[BookingOrch] ✅ Using existing patient: ID {manager.state.patient_id}")
+                else:
+                    logger.error(f"[BookingOrch] ❌ No patient ID available")
+                    return False, None, {'error': "Patient information missing"}
+                
+                # ===== STEP 3: Persist booking (atomic transaction) =====
+                logger.info(f"[BookingOrch] ✅ Step 3: Persisting booking to database (ATOMIC)")
                 
                 result = BookingPersistenceService.persist_complete_booking(
                     tenant_id=manager.state.tenant_id,
@@ -443,7 +474,7 @@ class BookingWorkflowOrchestrator:
                     patient_phone=manager.state.patient_phone,
                     patient_age=manager.state.patient_age,
                     patient_gender=manager.state.patient_gender,
-                    service_type=manager.state.selected_service_type,
+                    service_type=manager.state.selected_service_type or 'test',
                     service_id=manager.state.selected_service_id,
                     service_name=manager.state.selected_service_name,
                     service_price=manager.state.selected_service_price,
@@ -454,23 +485,41 @@ class BookingWorkflowOrchestrator:
                 )
                 
                 if not result.success:
-                    logger.error(f"[BookingOrch] ❌ Booking persistence failed: {result.error}")
-                    return False, None, {'error': result.error}
+                    logger.error(f"[BookingOrch] ❌ Booking persistence failed")
+                    logger.error(f"[BookingOrch]    Error: {result.error}")
+                    return False, None, {'error': f"Booking failed: {result.error}"}
                 
                 # Store booking reference and ID
                 manager.state.booking_ref = result.booking_ref
                 
-                logger.info(f"[BookingOrch] ✅ Booking persisted successfully")
-                logger.info(f"[BookingOrch]    ├─ Booking ID: {result.booking_id}")
-                logger.info(f"[BookingOrch]    └─ Reference: {result.booking_ref}")
+                logger.info(f"[BookingOrch] ✅✅✅ BOOKING PERSISTED SUCCESSFULLY")
+                logger.info(f"[BookingOrch]    Booking ID: {result.booking_id}")
+                logger.info(f"[BookingOrch]    Reference: {result.booking_ref}")
+                logger.info(f"[BookingOrch]    Patient: {manager.state.patient_id}")
+                logger.info(f"[BookingOrch]    Slot: {manager.state.slot_id}")
+                logger.info(f"[BookingOrch]    Total: ₹{manager.state.selected_service_price}")
                 
                 manager.advance_phase(BookingPhase.BOOKING_COMPLETE)
                 
-                return True, result.booking_ref, result.details
+                # Return success with all details
+                return True, result.booking_ref, {
+                    'booking_id': result.booking_id,
+                    'booking_ref': result.booking_ref,
+                    'patient_id': manager.state.patient_id,
+                    'appointment_date': manager.state.preferred_date,
+                    'appointment_time': manager.state.preferred_time,
+                    'service': manager.state.selected_service_name,
+                    'collection_type': manager.state.collection_mode,
+                    'total_amount': manager.state.selected_service_price,
+                }
             
             except Exception as e:
-                logger.error(f"[BookingOrch] ❌ Error persisting booking: {e}")
-                return False, None, {'error': str(e)}
+                logger.error(f"[BookingOrch] ❌ Unexpected error during booking confirmation")
+                logger.error(f"[BookingOrch]    Exception: {str(e)}")
+                logger.error(f"[BookingOrch]    Type: {type(e).__name__}")
+                import traceback
+                logger.error(f"[BookingOrch]    Traceback: {traceback.format_exc()}")
+                return False, None, {'error': f"Booking error: {str(e)}"}
     
     @staticmethod
     def generate_confirmation_message(

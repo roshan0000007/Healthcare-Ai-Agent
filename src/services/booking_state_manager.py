@@ -382,6 +382,8 @@ class BookingStateManager:
         # Validate all required fields
         required_fields = [
             'patient_name',
+            'patient_age',
+            'patient_gender',
             'selected_service_id',
             'preferred_date',
             'preferred_time',
@@ -396,7 +398,7 @@ class BookingStateManager:
         missing = []
         for field in required_fields:
             value = getattr(self.state, field, None)
-            if not value and value != 0:
+            if value is None or (isinstance(value, str) and not value.strip()):
                 missing.append(field)
         
         if missing:
