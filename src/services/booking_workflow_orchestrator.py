@@ -1,0 +1,450 @@
+"""
+Booking Workflow Orchestrator
+Integrates all booking services into a unified workflow
+Manages the complete booking journey from intent detection to confirmation
+"""
+
+import logging
+import json
+from typing import Optional, Dict, Any, Tuple
+from datetime import datetime
+
+from ..models import db
+from .booking_state_manager import BookingStateManager, BookingPhase, BookingState
+from .patient_lookup_service import PatientLookupService
+from .test_package_matching_service import TestPackageMatchingService
+from .slot_query_service import SlotQueryService
+from .booking_persistence_service import BookingPersistenceService
+from .booking_confirmation_generator import BookingConfirmationGenerator
+from .booking_context_manager import BookingContextManager
+
+logger = logging.getLogger(__name__)
+
+
+class BookingWorkflowOrchestrator:
+    """
+    Orchestrates complete booking workflow
+    
+    Flow:
+    1. Detect booking intent
+    2. Instant patient lookup by phone
+    3. One-by-one field collection (name, age, test, date, time, collection mode, address)
+    4. Slot availability check and reservation
+    5. Atomic booking persistence
+    6. Natural confirmation
+    """
+    
+    @staticmethod
+    def initialize_booking_session(
+        call_id: str,
+        tenant_id: int,
+        caller_number: str,
+        language: str = 'en',
+    ) -> BookingStateManager:
+        """
+        Initialize booking session when intent detected
+        
+        Args:
+            call_id: Unique call ID
+            tenant_id: Tenant ID
+            caller_number: Caller's phone number (E164)
+            language: Language (en/hi/bn)
+        
+        Returns:
+            BookingStateManager instance
+        """
+        
+        logger.info(f"[BookingOrch] 🆕 Initializing booking session")
+        logger.info(f"[BookingOrch]    ├─ Call ID: {call_id}")
+        logger.info(f"[BookingOrch]    ├─ Caller: {caller_number}")
+        logger.info(f"[BookingOrch]    └─ Language: {language}")
+        
+        # Create initial booking state
+        booking_state = BookingState(
+            call_id=call_id,
+            tenant_id=tenant_id,
+            caller_number=caller_number,
+            language=language,
+            phase=BookingPhase.PATIENT_LOOKUP,
+        )
+        
+        # Create manager
+        manager = BookingStateManager(booking_state)
+        
+        # Immediately try patient lookup
+        patient_lookup = PatientLookupService.lookup_by_phone(caller_number, tenant_id)
+        
+        if patient_lookup.found:
+            # Existing patient
+            logger.info(f"[BookingOrch] ✅ Existing patient found: {patient_lookup.name}")
+            manager.state.patient_id = patient_lookup.patient_id
+            manager.state.patient_name = patient_lookup.name
+            manager.state.patient_phone = patient_lookup.phone
+            manager.state.patient_age = patient_lookup.age
+            manager.state.patient_gender = patient_lookup.gender
+            manager.state.is_new_patient = False
+            manager.advance_phase(BookingPhase.SERVICE_SELECTION)
+        else:
+            # New patient - need to collect details
+            logger.info(f"[BookingOrch] 🆕 New patient - will collect details")
+            manager.state.is_new_patient = True
+            manager.state.patient_phone = caller_number
+            manager.advance_phase(BookingPhase.PATIENT_DETAILS)
+        
+        logger.info(f"[BookingOrch] ✅ Session initialized, phase: {manager.state.phase.value}")
+        return manager
+    
+    @staticmethod
+    def process_caller_response(
+        manager: BookingStateManager,
+        caller_response: str,
+        llm_understanding: Optional[Dict[str, Any]] = None,
+    ) -> Tuple[bool, Optional[str], Optional[Dict[str, Any]]]:
+        """
+        Process caller's response in current booking phase
+        
+        Args:
+            manager: BookingStateManager instance
+            caller_response: Transcribed caller response
+            llm_understanding: Optional LLM-extracted entities (name, age, etc.)
+        
+        Returns:
+            Tuple: (success, field_extracted, field_data)
+        """
+        
+        try:
+            next_field = manager.get_next_field_to_collect()
+            
+            if not next_field:
+                logger.info(f"[BookingOrch] ✅ All fields collected")
+                return True, None, None
+            
+            logger.info(f"[BookingOrch] 📝 Processing response for field: {next_field}")
+            logger.info(f"[BookingOrch]    Caller said: '{caller_response}'")
+            
+            # Extract field value
+            if llm_understanding and next_field in llm_understanding:
+                # Use LLM extraction if provided
+                field_value = llm_understanding.get(next_field)
+                logger.info(f"[BookingOrch]    Using LLM extraction: {field_value}")
+            else:
+                # Use context manager extraction
+                field_value = BookingContextManager.extract_field_from_response(
+                    manager, caller_response, manager.state.language
+                )
+            
+            if field_value is None:
+                logger.warning(f"[BookingOrch] ❌ Could not extract {next_field}")
+                return False, next_field, None
+            
+            # Validate field
+            is_valid, error = BookingContextManager.validate_field_value(next_field, field_value)
+            
+            if not is_valid:
+                logger.warning(f"[BookingOrch] ❌ Validation failed: {error}")
+                return False, next_field, {'error': error}
+            
+            # Store collected value
+            turn_number = manager.state.turn_number + 1
+            manager.collect_response(next_field, field_value, turn_number, confidence=0.95)
+            
+            logger.info(f"[BookingOrch] ✅ Collected {next_field} = {str(field_value)[:50]}")
+            
+            # Check if we can advance phase
+            if next_field == 'patient_name' and manager.state.is_new_patient:
+                manager.state.patient_name = field_value
+            
+            elif next_field == 'selected_service' and isinstance(field_value, dict):
+                # Service selected - prepare for slot search
+                manager.advance_phase(BookingPhase.DATE_SELECTION)
+            
+            elif next_field == 'preferred_date':
+                # Date selected - will show available times
+                manager.advance_phase(BookingPhase.TIME_SELECTION)
+            
+            elif next_field == 'preferred_time':
+                # Time selected - ask collection mode
+                manager.advance_phase(BookingPhase.COLLECTION_MODE)
+            
+            elif next_field == 'collection_mode':
+                if field_value == 'home':
+                    manager.advance_phase(BookingPhase.ADDRESS_COLLECTION)
+                else:
+                    # Center collection - ready for confirmation
+                    manager.advance_phase(BookingPhase.CONFIRMATION)
+            
+            elif next_field == 'collection_pin':
+                # All address details collected
+                manager.advance_phase(BookingPhase.CONFIRMATION)
+            
+            return True, next_field, {'field': next_field, 'value': field_value}
+        
+        except Exception as e:
+            logger.error(f"[BookingOrch] Error processing response: {e}")
+            return False, None, {'error': str(e)}
+    
+    @staticmethod
+    def get_next_question(manager: BookingStateManager) -> Optional[str]:
+        """
+        Get the next question to ask the caller
+        
+        Args:
+            manager: BookingStateManager instance
+        
+        Returns:
+            Question string in target language
+        """
+        
+        question_info = manager.get_next_question()
+        if not question_info:
+            return None
+        
+        logger.info(f"[BookingOrch] ❓ Next question: {question_info['field']}")
+        return question_info['prompt']
+    
+    @staticmethod
+    def get_available_slots_for_date(
+        manager: BookingStateManager,
+        date_str: str,
+    ) -> Dict[str, Any]:
+        """
+        Get available slots for a specific date
+        
+        Args:
+            manager: BookingStateManager instance
+            date_str: Date in YYYY-MM-DD format
+        
+        Returns:
+            Dict with available slots
+        """
+        
+        try:
+            slots = SlotQueryService.get_available_slots(
+                tenant_id=manager.state.tenant_id,
+                date=date_str,
+                collection_mode=manager.state.collection_mode,
+            )
+            
+            if not slots:
+                logger.warning(f"[BookingOrch] ❌ No slots available for {date_str}")
+                return {
+                    'available': False,
+                    'date': date_str,
+                    'message': f"Sorry, no slots available on {date_str}. Please choose another date."
+                }
+            
+            # Format slots naturally
+            formatted_slots = []
+            for slot in slots[:3]:  # Show top 3
+                slot_text = SlotQueryService.format_slot_naturally(
+                    slot, manager.state.language
+                )
+                formatted_slots.append({
+                    'slot_id': slot.slot_id,
+                    'text': slot_text,
+                })
+            
+            logger.info(f"[BookingOrch] ✅ Found {len(formatted_slots)} available slots")
+            
+            return {
+                'available': True,
+                'date': date_str,
+                'slots': formatted_slots,
+            }
+        
+        except Exception as e:
+            logger.error(f"[BookingOrch] Error getting slots: {e}")
+            return {
+                'available': False,
+                'error': str(e),
+            }
+    
+    @staticmethod
+    def confirm_and_persist_booking(
+        manager: BookingStateManager,
+    ) -> Tuple[bool, Optional[str], Optional[Dict[str, Any]]]:
+        """
+        Persist complete booking to database
+        
+        Args:
+            manager: BookingStateManager instance with all details collected
+        
+        Returns:
+            Tuple: (success, booking_ref, booking_details)
+        """
+        
+        try:
+            logger.info(f"[BookingOrch] 💾 Persisting booking to database")
+            
+            # Validate all required fields
+            if not manager.mark_complete():
+                logger.error(f"[BookingOrch] ❌ Booking incomplete: missing {manager.state.missing_fields}")
+                return False, None, {'missing_fields': manager.state.missing_fields}
+            
+            # Create patient if new
+            if manager.state.is_new_patient and not manager.state.patient_id:
+                logger.info(f"[BookingOrch] 🆕 Creating new patient record")
+                
+                success, patient_id, error = PatientLookupService.create_new_patient(
+                    tenant_id=manager.state.tenant_id,
+                    caller_number=manager.state.patient_phone,
+                    name=manager.state.patient_name,
+                    age=manager.state.patient_age,
+                    gender=manager.state.patient_gender,
+                )
+                
+                if not success:
+                    logger.error(f"[BookingOrch] ❌ Patient creation failed: {error}")
+                    return False, None, {'error': f"Failed to register: {error}"}
+                
+                manager.state.patient_id = patient_id
+                logger.info(f"[BookingOrch] ✅ Patient created: {patient_id}")
+            
+            # Persist booking (atomic transaction)
+            logger.info(f"[BookingOrch] 📝 Persisting booking transaction")
+            
+            result = BookingPersistenceService.persist_complete_booking(
+                tenant_id=manager.state.tenant_id,
+                call_id=manager.state.call_id,
+                patient_id=manager.state.patient_id,
+                patient_name=manager.state.patient_name,
+                patient_phone=manager.state.patient_phone,
+                patient_age=manager.state.patient_age,
+                patient_gender=manager.state.patient_gender,
+                service_type=manager.state.selected_service_type,
+                service_id=manager.state.selected_service_id,
+                service_name=manager.state.selected_service_name,
+                service_price=manager.state.selected_service_price,
+                slot_id=manager.state.slot_id,
+                collection_mode=manager.state.collection_mode,
+                collection_address=manager.state.collection_address,
+                collection_pin=manager.state.collection_pin,
+            )
+            
+            if not result.success:
+                logger.error(f"[BookingOrch] ❌ Booking persistence failed: {result.error}")
+                return False, None, {'error': result.error}
+            
+            # Store booking reference and ID
+            manager.state.booking_ref = result.booking_ref
+            
+            logger.info(f"[BookingOrch] ✅ Booking persisted successfully")
+            logger.info(f"[BookingOrch]    ├─ Booking ID: {result.booking_id}")
+            logger.info(f"[BookingOrch]    └─ Reference: {result.booking_ref}")
+            
+            manager.advance_phase(BookingPhase.BOOKING_COMPLETE)
+            
+            return True, result.booking_ref, result.details
+        
+        except Exception as e:
+            logger.error(f"[BookingOrch] ❌ Error persisting booking: {e}")
+            return False, None, {'error': str(e)}
+    
+    @staticmethod
+    def generate_confirmation_message(
+        manager: BookingStateManager,
+        booking_details: Dict[str, Any],
+    ) -> str:
+        """
+        Generate natural confirmation message for caller
+        
+        Args:
+            manager: BookingStateManager instance
+            booking_details: Details from booking persistence result
+        
+        Returns:
+            Confirmation message text
+        """
+        
+        try:
+            from datetime import datetime
+            
+            date_obj = datetime.strptime(manager.state.preferred_date, '%Y-%m-%d').date()
+            
+            confirmation = BookingConfirmationGenerator.generate_confirmation(
+                booking_id=booking_details.get('booking_id'),
+                booking_ref=manager.state.booking_ref,
+                patient_name=manager.state.patient_name,
+                service_name=manager.state.selected_service_name,
+                service_type=manager.state.selected_service_type,
+                date_obj=date_obj,
+                time_str=manager.state.preferred_time,
+                collection_mode=manager.state.collection_mode,
+                collection_address=manager.state.collection_address,
+                total_price=manager.state.selected_service_price,
+                language=manager.state.language,
+                include_prep=True,
+            )
+            
+            logger.info(f"[BookingOrch] 📢 Generated confirmation message")
+            return confirmation
+        
+        except Exception as e:
+            logger.error(f"[BookingOrch] Error generating confirmation: {e}")
+            return "Your booking has been confirmed. Thank you!"
+    
+    @staticmethod
+    def save_session_state(manager: BookingStateManager, redis_client) -> bool:
+        """
+        Save booking state to Redis for persistence across turns
+        
+        Args:
+            manager: BookingStateManager instance
+            redis_client: Redis client
+        
+        Returns:
+            True if saved successfully
+        """
+        
+        try:
+            key = f"booking:{manager.state.call_id}"
+            state_dict = manager.to_dict()
+            
+            redis_client.setex(
+                key,
+                86400,  # 24 hour expiry
+                json.dumps(state_dict)
+            )
+            
+            logger.info(f"[BookingOrch] 💾 Session saved to Redis: {key}")
+            return True
+        
+        except Exception as e:
+            logger.error(f"[BookingOrch] Error saving session: {e}")
+            return False
+    
+    @staticmethod
+    def load_session_state(call_id: str, redis_client) -> Optional[BookingStateManager]:
+        """
+        Load booking state from Redis
+        
+        Args:
+            call_id: Call ID
+            redis_client: Redis client
+        
+        Returns:
+            BookingStateManager instance or None
+        """
+        
+        try:
+            key = f"booking:{call_id}"
+            state_json = redis_client.get(key)
+            
+            if not state_json:
+                logger.info(f"[BookingOrch] ℹ️ No session found for: {call_id}")
+                return None
+            
+            state_dict = json.loads(state_json)
+            manager = BookingStateManager.from_dict(state_dict)
+            
+            logger.info(f"[BookingOrch] 📂 Session loaded from Redis: {key}")
+            return manager
+        
+        except Exception as e:
+            logger.error(f"[BookingOrch] Error loading session: {e}")
+            return None
+
+
+def get_booking_workflow_orchestrator() -> BookingWorkflowOrchestrator:
+    """Get singleton instance"""
+    return BookingWorkflowOrchestrator()

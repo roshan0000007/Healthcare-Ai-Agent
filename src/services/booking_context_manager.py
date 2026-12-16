@@ -1,0 +1,388 @@
+"""
+Booking Context Manager
+Manages integration of booking state machine context with LLM responses
+Provides structured prompts for natural, one-turn-at-a-time questioning
+"""
+
+import logging
+import json
+from typing import Optional, Dict, Any
+
+from .booking_state_manager import BookingStateManager, BookingPhase
+
+logger = logging.getLogger(__name__)
+
+
+class BookingContextManager:
+    """
+    Manages booking workflow context for LLM integration
+    
+    Provides:
+    - Current booking phase context
+    - Next field to collect with natural prompt
+    - Validation rules for responses
+    - Context injection into LLM system prompt
+    """
+    
+    @staticmethod
+    def build_booking_system_prompt(
+        base_system_prompt: str,
+        booking_manager: BookingStateManager,
+        language: str = 'en',
+    ) -> str:
+        """
+        Build enhanced system prompt with booking context
+        
+        Args:
+            base_system_prompt: Base system prompt from ConversationManager
+            booking_manager: BookingStateManager instance
+            language: Language (en/hi/bn)
+        
+        Returns:
+            Enhanced system prompt with booking context
+        """
+        
+        state = booking_manager.state
+        next_question = booking_manager.get_next_question()
+        
+        booking_context = ""
+        
+        # Add phase context
+        if state.phase == BookingPhase.GREETING:
+            booking_context = """
+🎯 BOOKING WORKFLOW: GREETING PHASE
+You are starting a booking workflow. The customer wants to book a test or appointment.
+
+NEXT ACTION: Warmly greet the customer and transition to asking for patient details or confirming existing patient.
+TONE: Warm, professional, helpful.
+"""
+        
+        elif state.phase == BookingPhase.PATIENT_LOOKUP:
+            if state.is_new_patient:
+                booking_context = """
+🎯 BOOKING WORKFLOW: NEW PATIENT REGISTRATION
+The customer is a new patient who needs to be registered.
+
+NEXT STEP: Ask for the NEXT MISSING DETAIL from their profile (not all at once).
+ONE QUESTION PER TURN - Ask for one field, listen to their answer, move to next field.
+
+CURRENT FIELD TO COLLECT: {next_field}
+PROMPT: {next_prompt}
+
+RULES:
+- Ask ONLY the specified field, nothing more
+- Wait for their response before asking next question
+- Acknowledge their answer naturally: "Great, thanks for that"
+- Do NOT ask multiple questions at once
+- Do NOT ask for fields already collected
+""".format(
+                    next_field=next_question['field'] if next_question else 'None',
+                    next_prompt=next_question['prompt'] if next_question else 'All details collected'
+                )
+            else:
+                greeting = f"Welcome back, {state.patient_name}! We have your profile on file."
+                booking_context = f"""
+🎯 BOOKING WORKFLOW: EXISTING PATIENT
+{greeting}
+
+NEXT STEP: Transition directly to asking about which test/package they want to book.
+TONE: Warm, acknowledge them by name, then proceed to service selection.
+"""
+        
+        elif state.phase == BookingPhase.SERVICE_SELECTION:
+            booking_context = """
+🎯 BOOKING WORKFLOW: SERVICE SELECTION
+The patient details are collected. Now ask which test or health package they want to book.
+
+NEXT STEP: Ask which test/package they're interested in.
+TONE: Helpful, provide brief context about popular services.
+
+After they choose, you will:
+1. Confirm the selection
+2. Show pricing
+3. Move to date/time selection
+"""
+        
+        elif state.phase == BookingPhase.DATE_SELECTION:
+            current_service = state.selected_service_name or "selected service"
+            booking_context = f"""
+🎯 BOOKING WORKFLOW: DATE SELECTION
+Service selected: {current_service} (Price: ₹{state.selected_service_price})
+
+NEXT STEP: Ask when they'd like to schedule (today, tomorrow, specific date).
+TONE: Natural, conversational. E.g., "When would you prefer to come in?"
+
+After they choose a date, you will query available time slots for that date.
+"""
+        
+        elif state.phase == BookingPhase.TIME_SELECTION:
+            booking_context = f"""
+🎯 BOOKING WORKFLOW: TIME SELECTION
+Date selected: {state.preferred_date}
+
+NEXT STEP: Show available time slots and ask which one they prefer.
+TONE: Professional, helpful. Present 2-3 options naturally.
+
+Format: "We have slots available at 9 AM, 10:30 AM, or 2 PM. Which works best for you?"
+"""
+        
+        elif state.phase == BookingPhase.COLLECTION_MODE:
+            booking_context = """
+🎯 BOOKING WORKFLOW: COLLECTION MODE
+Date and time selected.
+
+NEXT STEP: Ask if they prefer home collection or visiting our center.
+TONE: Helpful, explain both options naturally.
+
+If they choose home, you'll ask for their address and PIN code.
+If they choose center, you'll move to confirmation.
+"""
+        
+        elif state.phase == BookingPhase.ADDRESS_COLLECTION:
+            booking_context = """
+🎯 BOOKING WORKFLOW: ADDRESS COLLECTION
+Home collection selected.
+
+NEXT STEP: Ask for their collection address and PIN code.
+ONE QUESTION AT A TIME.
+1. First ask: "Could you provide your collection address?"
+2. After they respond, ask: "What's your PIN code?"
+
+Do NOT ask both at once.
+"""
+        
+        elif state.phase == BookingPhase.CONFIRMATION:
+            booking_context = f"""
+🎯 BOOKING WORKFLOW: CONFIRMATION
+All details collected. Ready for booking confirmation.
+
+BOOKING DETAILS:
+- Patient: {state.patient_name}
+- Service: {state.selected_service_name} (₹{state.selected_service_price})
+- Date: {state.preferred_date}
+- Time: {state.preferred_time}
+- Collection: {state.collection_mode.upper()}
+{f'- Address: {state.collection_address}' if state.collection_mode == 'home' else ''}
+
+NEXT STEP: Review the details naturally, ask for confirmation, then process booking.
+TONE: Professional, warm. E.g., "Let me confirm your booking details..."
+"""
+        
+        # Combine prompts
+        enhanced_prompt = base_system_prompt + "\n" + booking_context
+        
+        return enhanced_prompt
+    
+    @staticmethod
+    def extract_field_from_response(
+        booking_manager: BookingStateManager,
+        caller_response: str,
+        language: str = 'en',
+    ) -> Optional[Any]:
+        """
+        Extract the specific field value from caller's response
+        
+        Args:
+            booking_manager: BookingStateManager instance
+            caller_response: Caller's transcribed response
+            language: Language (en/hi/bn)
+        
+        Returns:
+            Extracted value, or None if extraction failed
+        """
+        
+        try:
+            next_field = booking_manager.get_next_field_to_collect()
+            if not next_field:
+                return None
+            
+            caller_lower = caller_response.lower().strip()
+            
+            logger.info(f"[BookingExtract] Extracting field '{next_field}' from: '{caller_response}'")
+            
+            # Field-specific extraction logic
+            if next_field == 'patient_name':
+                # Simple - just use the response as name
+                name = caller_response.strip()
+                if len(name) > 2:
+                    logger.info(f"[BookingExtract] Extracted name: {name}")
+                    return name
+            
+            elif next_field == 'patient_age':
+                # Extract number
+                import re
+                age_match = re.search(r'\d+', caller_response)
+                if age_match:
+                    age = int(age_match.group())
+                    if 1 <= age <= 120:
+                        logger.info(f"[BookingExtract] Extracted age: {age}")
+                        return age
+            
+            elif next_field == 'patient_gender':
+                # Match M/F/O
+                if any(word in caller_lower for word in ['male', 'man', 'boy', 'मर्द', 'পুরুষ']):
+                    logger.info(f"[BookingExtract] Extracted gender: M")
+                    return 'M'
+                elif any(word in caller_lower for word in ['female', 'woman', 'girl', 'महिला', 'মহিলা']):
+                    logger.info(f"[BookingExtract] Extracted gender: F")
+                    return 'F'
+                else:
+                    logger.info(f"[BookingExtract] Extracted gender: O (other)")
+                    return 'O'
+            
+            elif next_field == 'selected_service':
+                # This should be matched by TestPackageMatchingService
+                # Extract will be done separately and provided to collect_response
+                from .test_package_matching_service import get_test_package_matching_service
+                
+                service_match = get_test_package_matching_service().match_service(
+                    caller_response, booking_manager.state.tenant_id, language
+                )
+                
+                if service_match:
+                    logger.info(f"[BookingExtract] Extracted service: {service_match.service_type} {service_match.service_id}")
+                    return {
+                        'type': service_match.service_type,
+                        'id': service_match.service_id,
+                        'name': service_match.name,
+                        'price': service_match.price,
+                    }
+            
+            elif next_field == 'preferred_date':
+                # Parse date expression
+                from .slot_query_service import get_slot_query_service
+                
+                parsed_date = get_slot_query_service().parse_date_expression(
+                    caller_response, language
+                )
+                
+                if parsed_date:
+                    logger.info(f"[BookingExtract] Extracted date: {parsed_date}")
+                    return parsed_date
+            
+            elif next_field == 'preferred_time':
+                # Extract time HH:MM
+                import re
+                time_match = re.search(r'(\d{1,2}):?(\d{2})?', caller_response)
+                if time_match:
+                    hour = int(time_match.group(1))
+                    minute = int(time_match.group(2) or 0)
+                    
+                    # Handle AM/PM
+                    if any(word in caller_lower for word in ['pm', 'evening', 'afternoon']):
+                        if hour < 12:
+                            hour += 12
+                    
+                    if 0 <= hour <= 23 and 0 <= minute <= 59:
+                        time_str = f"{hour:02d}:{minute:02d}"
+                        logger.info(f"[BookingExtract] Extracted time: {time_str}")
+                        return time_str
+            
+            elif next_field == 'collection_mode':
+                # Match home or center
+                if any(word in caller_lower for word in ['home', 'घर', 'বাড়ি']):
+                    logger.info(f"[BookingExtract] Extracted collection_mode: home")
+                    return 'home'
+                else:
+                    logger.info(f"[BookingExtract] Extracted collection_mode: center")
+                    return 'center'
+            
+            elif next_field == 'collection_address':
+                # Use full response as address
+                address = caller_response.strip()
+                if len(address) > 5:
+                    logger.info(f"[BookingExtract] Extracted address: {address[:50]}...")
+                    return address
+            
+            elif next_field == 'collection_pin':
+                # Extract 6-digit PIN
+                import re
+                pin_match = re.search(r'\d{6}', caller_response)
+                if pin_match:
+                    pin = pin_match.group()
+                    logger.info(f"[BookingExtract] Extracted PIN: {pin}")
+                    return pin
+            
+            logger.warning(f"[BookingExtract] Could not extract {next_field} from: {caller_response}")
+            return None
+        
+        except Exception as e:
+            logger.error(f"[BookingExtract] Error extracting field: {e}")
+            return None
+    
+    @staticmethod
+    def validate_field_value(field_name: str, value: Any) -> Tuple[bool, Optional[str]]:
+        """
+        Validate extracted field value
+        
+        Args:
+            field_name: Field name
+            value: Extracted value
+        
+        Returns:
+            Tuple: (is_valid, error_message)
+        """
+        
+        try:
+            if field_name == 'patient_name':
+                if isinstance(value, str) and len(value) >= 2:
+                    return True, None
+                return False, "Name must be at least 2 characters"
+            
+            elif field_name == 'patient_age':
+                if isinstance(value, int) and 1 <= value <= 120:
+                    return True, None
+                return False, "Age must be between 1 and 120"
+            
+            elif field_name == 'patient_gender':
+                if value in ['M', 'F', 'O']:
+                    return True, None
+                return False, "Gender must be M, F, or O"
+            
+            elif field_name == 'selected_service':
+                if isinstance(value, dict) and all(k in value for k in ['type', 'id', 'name', 'price']):
+                    return True, None
+                return False, "Invalid service selection"
+            
+            elif field_name == 'preferred_date':
+                # Should be YYYY-MM-DD format
+                import re
+                if re.match(r'\d{4}-\d{2}-\d{2}', str(value)):
+                    return True, None
+                return False, "Invalid date format"
+            
+            elif field_name == 'preferred_time':
+                # Should be HH:MM format
+                import re
+                if re.match(r'\d{2}:\d{2}', str(value)):
+                    return True, None
+                return False, "Invalid time format"
+            
+            elif field_name == 'collection_mode':
+                if value in ['home', 'center']:
+                    return True, None
+                return False, "Collection mode must be 'home' or 'center'"
+            
+            elif field_name == 'collection_address':
+                if isinstance(value, str) and len(value) > 5:
+                    return True, None
+                return False, "Address must be at least 6 characters"
+            
+            elif field_name == 'collection_pin':
+                if isinstance(value, str) and len(value) == 6 and value.isdigit():
+                    return True, None
+                return False, "PIN must be 6 digits"
+            
+            return True, None
+        
+        except Exception as e:
+            logger.error(f"[BookingValidate] Error validating field: {e}")
+            return False, f"Validation error: {str(e)}"
+
+
+from typing import Tuple
+
+
+def get_booking_context_manager() -> BookingContextManager:
+    """Get singleton instance"""
+    return BookingContextManager()

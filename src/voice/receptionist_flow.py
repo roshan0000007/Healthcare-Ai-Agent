@@ -168,6 +168,9 @@ class ReceptionistFlow:
     async def process_customer_response(self, response_text: str) -> Optional[str]:
         """Process customer input and generate contextual response (non-blocking)
         
+        Enhanced with booking workflow support. Checks for booking intent and processes
+        through the booking state machine if applicable.
+        
         🔇 LISTENING PAUSE DURING TTS:
         - Customer response is processed
         - AI generates response

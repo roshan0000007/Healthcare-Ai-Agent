@@ -1,292 +1,361 @@
 """
 Patient Lookup Service
-Checks MySQL patient table for existing or new patients
-Used for:
-1. Call arrival (optional scan for patient data)
-2. Booking queries (mandatory lookup to retrieve patient info)
+Instantly queries MySQL patient table when booking intent detected
+Handles new patient registration flow
 """
 
 import logging
 from typing import Optional, Dict, Any, Tuple
 from datetime import datetime
 
-from ..models import Patient, db
-from ..app import app
+from ..models import db, Patient, Tenant
+from ..db.utils import format_phone_number, validate_phone_number
 
 logger = logging.getLogger(__name__)
 
 
+class PatientLookupResult:
+    """Result of patient lookup"""
+    
+    def __init__(self, 
+                 found: bool,
+                 patient_id: Optional[int] = None,
+                 name: Optional[str] = None,
+                 phone: Optional[str] = None,
+                 age: Optional[int] = None,
+                 gender: Optional[str] = None,
+                 email: Optional[str] = None,
+                 error: Optional[str] = None):
+        self.found = found
+        self.patient_id = patient_id
+        self.name = name
+        self.phone = phone
+        self.age = age
+        self.gender = gender
+        self.email = email
+        self.error = error
+    
+    def to_dict(self) -> Dict[str, Any]:
+        """Convert to dictionary"""
+        return {
+            'found': self.found,
+            'patient_id': self.patient_id,
+            'name': self.name,
+            'phone': self.phone,
+            'age': self.age,
+            'gender': self.gender,
+            'email': self.email,
+            'error': self.error,
+        }
+
+
 class PatientLookupService:
-    """Patient lookup and verification service"""
+    """
+    Service for patient lookup and registration
+    
+    Features:
+    - Instant lookup by phone number (E164 format)
+    - Graceful handling of new patients
+    - Validation and normalization of phone numbers
+    """
     
     @staticmethod
-    def normalize_phone(phone_number: str) -> str:
+    def lookup_by_phone(caller_number: str, tenant_id: Optional[int] = None) -> PatientLookupResult:
         """
-        Normalize phone number to E.164 format for DB lookup
-        
-        Input formats:
-        - 9876543210 (10 digits)
-        - +919876543210 (E.164)
-        - 91-9876543210 (with country code)
-        - 09876543210 (leading 0)
-        
-        Output: +919876543210 (E.164 format)
+        Lookup existing patient by phone number
         
         Args:
-            phone_number: Phone number in any format
-            
+            caller_number: Caller's phone number (preferably E164 format like +919876543210)
+            tenant_id: Optional tenant ID for multi-tenant isolation
+        
         Returns:
-            Normalized E.164 format or empty string if invalid
+            PatientLookupResult with patient details if found
         """
         try:
-            if not phone_number:
-                return ""
+            # Validate and normalize phone number
+            if not validate_phone_number(caller_number):
+                logger.warning(f"[PatientLookup] Invalid phone format: {caller_number}")
+                return PatientLookupResult(
+                    found=False,
+                    error="Invalid phone number format"
+                )
             
-            # Remove all non-digit characters
-            digits = ''.join(c for c in str(phone_number) if c.isdigit())
+            # Normalize to E164
+            normalized_phone = format_phone_number(caller_number)
             
-            if not digits:
-                logger.warning(f"[PatientLookup] ⚠️ No digits found in phone: {phone_number}")
-                return ""
+            logger.info(f"[PatientLookup] Looking up patient by phone: {normalized_phone}")
             
-            # Remove leading 0 if present
-            if digits.startswith('0'):
-                digits = digits[1:]
+            # Query patient table by phone number
+            query = Patient.query.filter_by(mobile_e164=normalized_phone)
             
-            # Add India country code if needed
-            if not digits.startswith('91'):
-                digits = '91' + digits
+            # If tenant_id provided, also filter by tenant
+            if tenant_id:
+                query = query.filter_by(tenant_id=tenant_id)
             
-            # Ensure exactly 12 digits (91 + 10 digit number)
-            if len(digits) != 12:
-                logger.warning(f"[PatientLookup] ⚠️ Invalid phone length after normalization: {digits}")
-                return ""
+            patient = query.first()
             
-            normalized = f"+{digits}"
-            logger.debug(f"[PatientLookup] 📱 Normalized phone: {phone_number} → {normalized}")
-            return normalized
+            if not patient:
+                logger.info(f"[PatientLookup] No patient found for phone: {normalized_phone}")
+                return PatientLookupResult(found=False)
             
+            # Patient found - return details
+            logger.info(f"[PatientLookup] ✅ Patient found: {patient.name} (ID: {patient.id})")
+            
+            return PatientLookupResult(
+                found=True,
+                patient_id=patient.id,
+                name=patient.name,
+                phone=patient.mobile_e164,
+                age=patient.age,
+                gender=patient.gender,
+                email=patient.email,
+            )
+        
         except Exception as e:
-            logger.error(f"[PatientLookup] ❌ Error normalizing phone: {e}")
-            return ""
+            logger.error(f"[PatientLookup] Error looking up patient: {e}")
+            return PatientLookupResult(
+                found=False,
+                error=f"Database error: {str(e)}"
+            )
     
     @staticmethod
-    def lookup_patient_by_phone(
-        phone_number: str,
-        tenant_id: int
-    ) -> Tuple[Optional[Patient], str]:
+    def lookup_by_id(patient_id: int) -> PatientLookupResult:
         """
-        🔥 CALL ARRIVAL: Check if patient exists in DB by phone number
-        
-        Used when call arrives - optional scan for existing patient data
-        Returns patient info if found, allows fallback to new patient flow
+        Lookup patient by ID
         
         Args:
-            phone_number: Caller's phone number (from ARI)
-            tenant_id: Tenant ID (from DNID resolution)
-            
+            patient_id: Patient ID
+        
         Returns:
-            Tuple: (Patient object or None, status message)
+            PatientLookupResult with patient details
         """
         try:
-            with app.app_context():
-                # Normalize phone to E.164
-                normalized_phone = PatientLookupService.normalize_phone(phone_number)
-                
-                if not normalized_phone:
-                    logger.warning(f"[PatientLookup] ⚠️ Could not normalize phone: {phone_number}")
-                    return None, "invalid_phone"
-                
-                # Query patient table with tenant isolation
-                patient = Patient.query.filter_by(
-                    tenant_id=tenant_id,
-                    mobile_e164=normalized_phone
-                ).first()
-                
-                if patient:
-                    logger.info(f"[PatientLookup] ✅ Existing patient found")
-                    logger.info(f"[PatientLookup]    ├─ Patient ID: {patient.id}")
-                    logger.info(f"[PatientLookup]    ├─ Name: {patient.name}")
-                    logger.info(f"[PatientLookup]    ├─ UHID: {patient.uhid}")
-                    logger.info(f"[PatientLookup]    ├─ Age: {patient.age}")
-                    logger.info(f"[PatientLookup]    ├─ Gender: {patient.gender}")
-                    logger.info(f"[PatientLookup]    └─ Phone: {patient.mobile_e164}")
-                    return patient, "existing_patient"
-                else:
-                    logger.info(f"[PatientLookup] ℹ️ No existing patient found for {normalized_phone}")
-                    logger.info(f"[PatientLookup]    └─ Will treat as NEW PATIENT in booking flow")
-                    return None, "new_patient"
+            logger.info(f"[PatientLookup] Looking up patient by ID: {patient_id}")
+            
+            patient = Patient.query.get(patient_id)
+            
+            if not patient:
+                logger.warning(f"[PatientLookup] Patient not found: {patient_id}")
+                return PatientLookupResult(found=False, error="Patient not found")
+            
+            logger.info(f"[PatientLookup] ✅ Patient found: {patient.name}")
+            
+            return PatientLookupResult(
+                found=True,
+                patient_id=patient.id,
+                name=patient.name,
+                phone=patient.mobile_e164,
+                age=patient.age,
+                gender=patient.gender,
+                email=patient.email,
+            )
         
         except Exception as e:
-            logger.error(f"[PatientLookup] ❌ Error looking up patient: {e}")
-            return None, "lookup_error"
+            logger.error(f"[PatientLookup] Error looking up patient: {e}")
+            return PatientLookupResult(
+                found=False,
+                error=f"Database error: {str(e)}"
+            )
     
     @staticmethod
     def create_new_patient(
         tenant_id: int,
-        phone_number: str,
-        name: Optional[str] = None,
+        caller_number: str,
+        name: str,
         age: Optional[int] = None,
-        gender: Optional[str] = None
-    ) -> Tuple[Optional[Patient], str]:
+        gender: Optional[str] = None,
+        email: Optional[str] = None,
+        address: Optional[str] = None,
+        pin_code: Optional[str] = None,
+        city: Optional[str] = None,
+    ) -> Tuple[bool, Optional[int], Optional[str]]:
         """
-        🔥 BOOKING FLOW: Create new patient record if doesn't exist
-        
-        Called when booking query detected and patient not found in DB
-        Creates initial patient record with caller's info
+        Create new patient record in database
         
         Args:
             tenant_id: Tenant ID
-            phone_number: Caller's phone number
-            name: Patient name (from caller input)
-            age: Patient age (from caller input)
-            gender: Patient gender (M/F/O)
-            
+            caller_number: Caller's phone number
+            name: Patient name
+            age: Patient age (optional)
+            gender: Patient gender M/F/O (optional)
+            email: Patient email (optional)
+            address: Patient address (optional)
+            pin_code: PIN code (optional)
+            city: City (optional)
+        
         Returns:
-            Tuple: (Patient object or None, status message)
+            Tuple: (success, patient_id, error_message)
         """
         try:
-            with app.app_context():
-                # Normalize phone
-                normalized_phone = PatientLookupService.normalize_phone(phone_number)
-                
-                if not normalized_phone:
-                    logger.error(f"[PatientLookup] ❌ Could not normalize phone for new patient: {phone_number}")
-                    return None, "invalid_phone"
-                
-                # Check again (double-check in case of race condition)
-                existing = Patient.query.filter_by(
-                    tenant_id=tenant_id,
-                    mobile_e164=normalized_phone
-                ).first()
-                
-                if existing:
-                    logger.info(f"[PatientLookup] ℹ️ Patient already exists (race condition check)")
-                    return existing, "existing_patient"
-                
-                # Generate UHID (Unique Health ID)
-                # Format: APL-TENANT{tenant_id}-{timestamp}-{random}
-                import random
-                import string
-                timestamp = datetime.utcnow().strftime("%Y%m%d%H%M%S")
-                random_suffix = ''.join(random.choices(string.ascii_uppercase + string.digits, k=4))
-                uhid = f"APL-{tenant_id}-{timestamp}-{random_suffix}"
-                
-                # Create new patient
-                new_patient = Patient(
-                    tenant_id=tenant_id,
-                    uhid=uhid,
-                    name=name or "Unknown",
-                    mobile_e164=normalized_phone,
-                    age=age or 0,
-                    gender=gender or "O"  # Other as default
-                )
-                
-                db.session.add(new_patient)
-                db.session.commit()
-                
-                logger.info(f"[PatientLookup] ✅ New patient created")
-                logger.info(f"[PatientLookup]    ├─ Patient ID: {new_patient.id}")
-                logger.info(f"[PatientLookup]    ├─ UHID: {new_patient.uhid}")
-                logger.info(f"[PatientLookup]    ├─ Name: {new_patient.name}")
-                logger.info(f"[PatientLookup]    ├─ Phone: {new_patient.mobile_e164}")
-                logger.info(f"[PatientLookup]    ├─ Age: {new_patient.age}")
-                logger.info(f"[PatientLookup]    └─ Gender: {new_patient.gender}")
-                
-                return new_patient, "new_patient_created"
+            # Validate and normalize phone
+            if not validate_phone_number(caller_number):
+                error = "Invalid phone number format"
+                logger.error(f"[PatientRegistration] {error}")
+                return False, None, error
+            
+            normalized_phone = format_phone_number(caller_number)
+            
+            # Check if patient already exists
+            existing = Patient.query.filter_by(
+                mobile_e164=normalized_phone,
+                tenant_id=tenant_id
+            ).first()
+            
+            if existing:
+                logger.warning(f"[PatientRegistration] Patient already exists: {normalized_phone}")
+                return True, existing.id, "Patient already registered"
+            
+            # Create new patient record
+            logger.info(f"[PatientRegistration] Creating new patient: {name} ({normalized_phone})")
+            
+            # Generate UHID (Unique Health ID)
+            uhid = f"UHID{int(datetime.now().timestamp())}"
+            
+            patient = Patient(
+                tenant_id=tenant_id,
+                uhid=uhid,
+                name=name,
+                mobile_e164=normalized_phone,
+                age=age or 0,
+                gender=gender or 'O',  # Default to 'Other'
+                email=email or '',
+                address=address or '',
+                pin_code=pin_code or '',
+                city=city or '',
+                created_at=datetime.utcnow(),
+            )
+            
+            db.session.add(patient)
+            db.session.commit()
+            
+            logger.info(f"[PatientRegistration] ✅ Patient created: ID={patient.id}, UHID={patient.uhid}")
+            
+            return True, patient.id, None
         
         except Exception as e:
-            logger.error(f"[PatientLookup] ❌ Error creating new patient: {e}")
             db.session.rollback()
-            return None, "creation_error"
+            error = f"Error creating patient: {str(e)}"
+            logger.error(f"[PatientRegistration] {error}")
+            return False, None, error
     
     @staticmethod
-    def update_patient_info(
+    def update_patient_details(
         patient_id: int,
-        name: Optional[str] = None,
-        age: Optional[int] = None,
-        gender: Optional[str] = None
-    ) -> Tuple[Optional[Patient], str]:
+        **kwargs
+    ) -> Tuple[bool, Optional[str]]:
         """
-        🔥 BOOKING FLOW: Update patient info during conversation
-        
-        Called when caller provides additional info (name, age, gender)
-        during booking process
+        Update existing patient details
         
         Args:
             patient_id: Patient ID
-            name: Updated name
-            age: Updated age
-            gender: Updated gender
-            
+            **kwargs: Fields to update (age, gender, email, address, pin_code, city, etc.)
+        
         Returns:
-            Tuple: (Updated Patient object or None, status message)
+            Tuple: (success, error_message)
         """
         try:
-            with app.app_context():
-                patient = Patient.query.get(patient_id)
-                
-                if not patient:
-                    logger.error(f"[PatientLookup] ❌ Patient not found: {patient_id}")
-                    return None, "patient_not_found"
-                
-                # Update fields if provided
-                updated = False
-                
-                if name and name != patient.name:
-                    old_name = patient.name
-                    patient.name = name
-                    logger.info(f"[PatientLookup] ✅ Updated name: {old_name} → {name}")
-                    updated = True
-                
-                if age and age != patient.age:
-                    old_age = patient.age
-                    patient.age = age
-                    logger.info(f"[PatientLookup] ✅ Updated age: {old_age} → {age}")
-                    updated = True
-                
-                if gender and gender != patient.gender:
-                    old_gender = patient.gender
-                    patient.gender = gender
-                    logger.info(f"[PatientLookup] ✅ Updated gender: {old_gender} → {gender}")
-                    updated = True
-                
-                if updated:
-                    db.session.commit()
-                    logger.info(f"[PatientLookup] ✅ Patient info updated: {patient.uhid}")
-                    return patient, "updated"
-                else:
-                    logger.info(f"[PatientLookup] ℹ️ No changes to patient info")
-                    return patient, "no_changes"
+            patient = Patient.query.get(patient_id)
+            if not patient:
+                return False, "Patient not found"
+            
+            # Update allowed fields
+            allowed_fields = ['name', 'age', 'gender', 'email', 'address', 'pin_code', 'city']
+            
+            for field, value in kwargs.items():
+                if field in allowed_fields and value is not None:
+                    setattr(patient, field, value)
+            
+            db.session.commit()
+            
+            logger.info(f"[PatientUpdate] Updated patient {patient_id}: {list(kwargs.keys())}")
+            return True, None
         
         except Exception as e:
-            logger.error(f"[PatientLookup] ❌ Error updating patient: {e}")
             db.session.rollback()
-            return None, "update_error"
+            error = f"Error updating patient: {str(e)}"
+            logger.error(f"[PatientUpdate] {error}")
+            return False, error
     
     @staticmethod
-    def get_patient_dict(patient: Optional[Patient]) -> Dict[str, Any]:
+    def search_patients(tenant_id: int, search_term: str, limit: int = 10) -> list:
         """
-        Convert Patient object to dictionary for LLM context
+        Search for patients by name or phone
         
         Args:
-            patient: Patient object or None
-            
-        Returns:
-            Dictionary with patient info or empty dict
-        """
-        if not patient:
-            return {}
+            tenant_id: Tenant ID
+            search_term: Search term (name or phone number)
+            limit: Max results to return
         
-        return {
-            "patient_id": patient.id,
-            "uhid": patient.uhid,
-            "name": patient.name,
-            "phone": patient.mobile_e164,
-            "age": patient.age,
-            "gender": patient.gender,
-            "is_existing": True
+        Returns:
+            List of matching patients
+        """
+        try:
+            # Try to match by phone first
+            if validate_phone_number(search_term):
+                normalized_phone = format_phone_number(search_term)
+                results = Patient.query.filter(
+                    Patient.tenant_id == tenant_id,
+                    Patient.mobile_e164 == normalized_phone
+                ).limit(limit).all()
+                
+                if results:
+                    return results
+            
+            # Search by name
+            search_pattern = f"%{search_term}%"
+            results = Patient.query.filter(
+                Patient.tenant_id == tenant_id,
+                Patient.name.ilike(search_pattern)
+            ).limit(limit).all()
+            
+            logger.info(f"[PatientSearch] Found {len(results)} patients for: {search_term}")
+            return results
+        
+        except Exception as e:
+            logger.error(f"[PatientSearch] Error searching patients: {e}")
+            return []
+    
+    @staticmethod
+    def get_patient_greeting(patient: PatientLookupResult, language: str = 'en') -> str:
+        """
+        Generate natural greeting for existing patient
+        
+        Args:
+            patient: PatientLookupResult
+            language: Language (en/hi/bn)
+        
+        Returns:
+            Greeting message
+        """
+        if not patient.found or not patient.name:
+            return ""
+        
+        greetings = {
+            'en': f"Welcome back, {patient.name}! We have your profile on file.",
+            'hi': f"स्वागत है {patient.name}! हमारे पास आपका प्रोफाइल है।",
+            'bn': f"স্বাগতম {patient.name}! আমাদের কাছে আপনার প্রোফাইল আছে।",
         }
+        
+        return greetings.get(language, greetings['en'])
+    
+    @staticmethod
+    def get_registration_acknowledgment(language: str = 'en') -> str:
+        """
+        Generate acknowledgment for new patient
+        
+        Args:
+            language: Language (en/hi/bn)
+        
+        Returns:
+            Acknowledgment message
+        """
+        messages = {
+            'en': "Thank you for registering with us. Let me help you book your appointment.",
+            'hi': "हमारे साथ रजिस्टर करने के लिए धन्यवाद। मुझे आपकी अपॉइंटमेंट बुक करने में मदद करने दीजिए।",
+            'bn': "আমাদের সাথে নিবন্ধন করার জন্য ধন্যবাদ। আমাকে আপনার অ্যাপয়েন্টমেন্ট বুক করতে সাহায্য করতে দিন।",
+        }
+        
+        return messages.get(language, messages['en'])
 
 
 def get_patient_lookup_service() -> PatientLookupService:
