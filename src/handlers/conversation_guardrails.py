@@ -357,12 +357,18 @@ class ConversationGuardrails:
             logger.warning(f"[ConvGuardrails] ⚠️  Error in safety check: {e}")
             return ResponseRestriction.ALLOW
     
-    def advance_phase(self, new_phase: Optional[ConversationPhase] = None) -> bool:
+    def advance_phase(self, new_phase: Optional[ConversationPhase] = None, intent: Optional[str] = None) -> bool:
         """
         Transition to next conversation phase
         
+        🔥 PHASE 5 & 6 FIX: Respect intent-aware phase transitions
+        - GREETING → INITIAL_INTERACTION for caller greetings
+        - ACKNOWLEDGEMENT → Maintain current phase
+        - Prevent unnecessary QUALIFICATION transitions
+        
         Args:
             new_phase: Specific phase to transition to, or None for auto-advance
+            intent: Intent classification (optional, for phase decision logic)
             
         Returns:
             True if transition allowed, False otherwise
@@ -373,6 +379,24 @@ class ConversationGuardrails:
             if not current_rule:
                 logger.warning(f"[ConvGuardrails] ⚠️  No rule for phase {self.current_phase.value}")
                 return False
+            
+            # 🔥 PHASE 6 FIX: Handle special intents
+            if intent:
+                if intent in ["GREETING", "greeting"]:
+                    # Caller greeting - advance to INITIAL_INTERACTION
+                    if ConversationPhase.QUALIFICATION in current_rule.get('transitions', []):
+                        new_phase = ConversationPhase.QUALIFICATION  # Actually named QUALIFICATION but means data gathering
+                        logger.info(f"[ConvGuardrails] 🎉 GREETING detected - advancing to data gathering phase")
+                        old_phase = self.current_phase
+                        self.current_phase = new_phase
+                        self.phase_turn_count[new_phase] = 0
+                        logger.info(f"[ConvGuardrails] 🔄 Phase transition: {old_phase.value} → {new_phase.value}")
+                        return True
+                
+                elif intent in ["ACKNOWLEDGEMENT", "acknowledgement"]:
+                    # Acknowledgement - maintain current phase
+                    logger.info(f"[ConvGuardrails] ✅ ACKNOWLEDGEMENT detected - maintaining current phase")
+                    return True
             
             # Determine target phase
             if new_phase is None:
