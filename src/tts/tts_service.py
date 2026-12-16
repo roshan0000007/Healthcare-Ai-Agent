@@ -66,6 +66,12 @@ class TTSService:
     async def convert_response_to_speech(self, call_id: str, text: str, language: str = None, voice: str = None, timeout_seconds: int = 30) -> dict:
         """Convert LLM response to speech with timeout and connection pooling
         
+        🔥 PHASE 5 FIX: Apply aggressive response processing for natural speech
+        - Removes filler words (make response punchier)
+        - Compresses redundancy (shorten pauses)
+        - Adds confidence tone (agent sounds confident)
+        - Creates SSML markup (faster speech, natural emphasis)
+        
         Args:
             call_id: Unique call identifier
             text: LLM response text
@@ -77,9 +83,44 @@ class TTSService:
             Status dictionary with audio
         """
         try:
+            # 🔥 PHASE 5: APPLY AGGRESSIVE RESPONSE PROCESSING
+            # This makes responses sound faster, more natural, and confident
+            from .aggressive_response_processor import AggressiveResponseProcessor
+            
+            logger.info(f"[TTSService] 🔥 PHASE 5: Processing response for natural delivery...")
+            
+            # Determine response type based on content
+            response_type = "general"
+            if "book" in text.lower() or "appointment" in text.lower():
+                response_type = "booking_response"
+            elif "cost" in text.lower() or "price" in text.lower():
+                response_type = "pricing_response"
+            elif "fast" in text.lower() or "preparation" in text.lower():
+                response_type = "prep_info"
+            elif "test" in text.lower() or "blood" in text.lower():
+                response_type = "test_info"
+            
+            # Apply aggressive processing for faster, natural speech
+            processed_text, tts_params = AggressiveResponseProcessor.make_response_aggressive(
+                response=text,
+                language=language or "en",
+                response_type=response_type,
+                enable_ssml=True,  # Use SSML for TTS optimization
+                speaking_rate=1.4,  # 40% faster than normal (more energetic)
+                skip_aggressive_processing=False
+            )
+            
+            logger.info(f"[TTSService]    ├─ Reduction: {100 * (len(text) - len(processed_text)) / len(text):.0f}%")
+            logger.info(f"[TTSService]    ├─ Speaking Rate: {tts_params.get('speaking_rate', 1.0)}x")
+            logger.info(f"[TTSService]    ├─ Pitch: +{tts_params.get('pitch', 0):.0%}")
+            logger.info(f"[TTSService]    └─ Volume: {tts_params.get('volume', 1.0)}x")
+            
+            # Use processed text for TTS
+            tts_text = processed_text
+            
             # 🔥 ADD TIMEOUT: Prevent hanging on Sarvam API calls
             result = await asyncio.wait_for(
-                self.manager.synthesize_response(call_id, text, language, voice),
+                self.manager.synthesize_response(call_id, tts_text, language, voice),
                 timeout=timeout_seconds
             )
             
@@ -87,6 +128,8 @@ class TTSService:
                 return {
                     'success': True,
                     'call_id': call_id,
+                    'original_text': text,
+                    'processed_text': processed_text,
                     'text': result.text,
                     'audio_data': result.audio_data,
                     'audio_size_bytes': len(result.audio_data),
@@ -94,6 +137,8 @@ class TTSService:
                     'processing_time_ms': result.processing_time_ms,
                     'language': result.language,
                     'voice': result.voice,
+                    'speaking_rate': tts_params.get('speaking_rate', 1.0),
+                    'compression_applied': True,
                 }
             else:
                 return {
