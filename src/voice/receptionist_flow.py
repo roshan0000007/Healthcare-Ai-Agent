@@ -956,13 +956,21 @@ Use real data provided above. Never make up information."""
                 conversation_history = []
                 
                 # 🔥 CALL LLM TO GENERATE RESPONSE
-                ai_response, updated_history = ConversationManager.process_message(
+                result = ConversationManager.process_message(
                     call_id=self.call_id,
                     tenant_id=tenant_id,
                     language=self.language,
                     caller_text=customer_input,
                     conversation_history=conversation_history
                 )
+                
+                # 🔥 FIX: Handle new dictionary return format
+                if isinstance(result, dict):
+                    ai_response = result.get('tts_text') or result.get('display_text', '')
+                    conversation_history = result.get('conversation_history', conversation_history)
+                else:
+                    # Fallback for old tuple format
+                    ai_response, conversation_history = result
                 
                 logger.info(f"[ReceptionistFlow] 🤖 LLM Response: '{ai_response[:60]}...'")
                 
@@ -1016,7 +1024,7 @@ Use real data provided above. Never make up information."""
             
             audio_session = await get_audio_session(self.call_id)
             if audio_session and not audio_session.audio_input_gated:
-                audio_session.gate_audio_input()
+                audio_session.gate_audio_input_atomic()
                 logger.info(f"[ReceptionistFlow] 🔇 Listening PAUSED")
             
             # ========== STEP 2: SYNTHESIZE TTS ==========
@@ -1196,12 +1204,12 @@ Use real data provided above. Never make up information."""
             else:
                 logger.warning(f"[ReceptionistFlow] ⚠️ TTS failed: {result.get('error')}")
                 if audio_session:
-                    audio_session.unlock_audio_input()
+                    audio_session.unlock_audio_input_atomic()
         
         except Exception as e:
             logger.error(f"[ReceptionistFlow] Error in TTS: {e}", exc_info=True)
             if audio_session:
-                audio_session.unlock_audio_input()
+                audio_session.unlock_audio_input_atomic()
     
     def get_context_snapshot(self) -> Dict[str, Any]:
         """Get current conversation context for logging/debugging"""
