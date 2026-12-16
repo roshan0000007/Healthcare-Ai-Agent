@@ -20,9 +20,8 @@ try:
     # Supports: English, Hindi, Bengali, Chinese, etc.
     logger.info("[BGE-M3] Loading multilingual embedding model...")
     bge_model = BGEM3FlagModel(
-        model_name='BAAI/bge-m3',
-        use_fp16=True,  # Use half precision for faster inference
-        devices=['cpu']  # Use CPU; can be ['cuda:0'] for GPU
+        'BAAI/bge-m3',
+        use_fp16=True  # Use half precision for faster inference
     )
     logger.info("[BGE-M3] ✅ Model loaded (multilingual, optimized)")
 except Exception as e:
