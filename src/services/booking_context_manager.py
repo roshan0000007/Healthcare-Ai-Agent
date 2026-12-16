@@ -499,6 +499,9 @@ TONE: Professional, warm. E.g., "Let me confirm your booking details..."
         🔥 PHASE 12 FIX: When caller says incomplete like "I want to book a",
         suggest available services to help them complete their request
         
+        🔥 PHASE 15 FIX: Hardcoded fallback suggestions for all languages
+        (database queries have context issues in some scenarios)
+        
         Args:
             booking_manager: BookingStateManager instance
             language: Language (en/hi/bn)
@@ -507,53 +510,73 @@ TONE: Professional, warm. E.g., "Let me confirm your booking details..."
             Response text with service suggestions
         """
         try:
-            from ..models import db, Test, Package
-            
-            # Get top services
-            popular_tests = db.session.query(Test).filter_by(
-                tenant_id=booking_manager.state.tenant_id,
-                is_active=True
-            ).limit(3).all()
-            
-            popular_packages = db.session.query(Package).filter_by(
-                tenant_id=booking_manager.state.tenant_id,
-                is_active=True
-            ).limit(2).all()
-            
-            # Build service list
+            # 🔥 PHASE 15 FIX: Try database first, fallback to hardcoded suggestions
             services = []
-            for test in popular_tests:
-                services.append(test.name)
-            for pkg in popular_packages:
-                services.append(pkg.name)
+            
+            try:
+                from ..models import db, Test, Package
+                
+                # Get top services from database
+                popular_tests = db.session.query(Test).filter_by(
+                    tenant_id=booking_manager.state.tenant_id,
+                    is_active=True
+                ).limit(3).all()
+                
+                for test in popular_tests:
+                    services.append(test.name)
+                
+                popular_packages = db.session.query(Package).filter_by(
+                    tenant_id=booking_manager.state.tenant_id,
+                    is_active=True
+                ).limit(2).all()
+                
+                for pkg in popular_packages:
+                    services.append(pkg.name)
+            
+            except Exception as db_error:
+                logger.warning(f"[BookingContextManager] ⚠️  Database query failed: {db_error}")
+                # Use hardcoded fallback
+                services = []
+            
+            # Fallback suggestions if database didn't provide any
+            if not services:
+                if language == 'hi':
+                    services = ['ब्लड शुगर', 'सीटी स्कैन', 'अल्ट्रासाउंड', 'सीनियर केयर पैकेज']
+                elif language == 'bn':
+                    services = ['রক্ত পরীক্ষা', 'সিটি স্কেন', 'আল্ট্রাসাউন্ড', 'সিনিয়র কেয়ার প্যাকেজ']
+                else:
+                    services = ['Blood Test', 'CT Scan', 'Ultrasound', 'Senior Care Package']
             
             # Format response based on language
-            if language == 'en':
+            if language == 'hi':
                 if services:
-                    service_list = ', '.join(services)
-                    return f"We offer several tests and packages including {service_list}, and more. Which one would you like to book?"
-                else:
-                    return "Which test or health package would you like to book? Please tell me the name."
-            
-            elif language == 'hi':
-                if services:
-                    service_list = ', '.join(services)
-                    return f"हम कई टेस्ट और पैकेज प्रदान करते हैं जिनमें {service_list} और अन्य शामिल हैं। आप कौन सा बुक करना चाहते हैं?"
+                    service_list = ', '.join(services[:3])
+                    return f"हमारे पास कई टेस्ट और पैकेज उपलब्ध हैं जैसे {service_list}, और भी बहुत कुछ। आप कौन सा बुक करना चाहते हैं?"
                 else:
                     return "कौन सा टेस्ट या स्वास्थ्य पैकेज आप बुक करना चाहते हैं? कृपया नाम बताएं।"
             
             elif language == 'bn':
                 if services:
-                    service_list = ', '.join(services)
-                    return f"আমরা বেশ কয়েকটি পরীক্ষা এবং প্যাকেজ অফার করি যার মধ্যে {service_list} এবং আরও অনেক কিছু রয়েছে। আপনি কোনটি বুক করতে চান?"
+                    service_list = ', '.join(services[:3])
+                    return f"আমরা অনেক পরীক্ষা এবং প্যাকেজ অফার করি যেমন {service_list}, এবং আরও অনেক কিছু। আপনি কোনটি বুক করতে চান?"
                 else:
                     return "আপনি কোন পরীক্ষা বা স্বাস্থ্য প্যাকেজ বুক করতে চান? দয়া করে নাম বলুন।"
             
-            return "Which service would you like to book? Please try again."
+            else:  # English
+                if services:
+                    service_list = ', '.join(services[:3])
+                    return f"We offer several tests and packages including {service_list}, and more. Which one would you like to book?"
+                else:
+                    return "Which test or health package would you like to book? Please tell me the name."
         
         except Exception as e:
             logger.error(f"[BookingContextManager] Error generating service suggestions: {e}")
-            return "Which test or health package would you like to book?"
+            if language == 'hi':
+                return "कौन सा टेस्ट या पैकेज बुक करना चाहते हैं?"
+            elif language == 'bn':
+                return "আপনি কোন পরীক্ষা বা প্যাকেজ বুক করতে চান?"
+            else:
+                return "Which test or health package would you like to book?"
 
 
 from typing import Tuple
