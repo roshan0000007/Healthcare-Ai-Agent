@@ -59,7 +59,7 @@ async def init_dtmf_prompts():
             
             # 1. Generate language selection prompt (English)
             logger.info("[DTMFPrompts] 🎙️ Generating language selection prompt...")
-            lang_selection_text = "Please select your language. Press 1 for English, Press 2 for Hindi, Press 3 for Bengali."
+            lang_selection_text = "Welcome to Apollo Healthcare. Please select your language. Press 1 for English, Press 2 for Hindi, Press 3 for Bengali."
             
             try:
                 result = await tts_service.convert_response_to_speech(
