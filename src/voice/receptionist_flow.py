@@ -415,8 +415,8 @@ class ReceptionistFlow:
                 if query_type == "package":
                     logger.info(f"[ReceptionistFlow] 📦 Building context for PACKAGE query")
                     
-                    # 1. Vector DB search for similar packages
-                    vector_results = VectorDatabase.search_packages(customer_input, language, n_results=3)
+                    # 1. Vector DB search for similar services/packages
+                    vector_results = VectorDatabase.search_services(customer_input, language, n_results=3)
                     logger.info(f"[ReceptionistFlow]    ├─ Vector DB found {len(vector_results)} similar packages")
                     
                     # 2. Fetch full package details from MySQL
@@ -514,8 +514,8 @@ class ReceptionistFlow:
                     # Combine test + package + slot information
                     # Get tests
                     test_results = VectorDatabase.search_tests(customer_input, language, n_results=3)
-                    # Get packages
-                    package_results = VectorDatabase.search_packages(customer_input, language, n_results=3)
+                    # Get packages/services
+                    package_results = VectorDatabase.search_services(customer_input, language, n_results=3)
                     
                     # Get available slots for next 7 days
                     today = datetime.now().date()
