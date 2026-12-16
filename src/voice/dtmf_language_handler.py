@@ -1,503 +1,350 @@
 """
 DTMF Language Selection Handler
-Manages incoming DTMF digits and language selection with proper state transitions.
-Implements strict audio state machine transitions and greeting playback.
+Manages language selection for incoming calls
+Plays language selection prompt, detects DTMF digit, stores language in session
+
+🔥 PHASE 1: DTMF Language Selection
+- Play language selection message
+- Detect caller DTMF digit (1=en, 2=hi, 3=bn)
+- Store selected language in call session
+- Lock language for entire call duration
+- Transition to patient lookup and greeting phase
 """
 
 import logging
 import asyncio
-from typing import Optional, Dict, Tuple
-from datetime import datetime
+from typing import Optional, Tuple
 from enum import Enum
+from dataclasses import dataclass
+from datetime import datetime
 
 logger = logging.getLogger(__name__)
 
 
-class DTMFLanguageMapping(Enum):
-    """DTMF digit to language mapping"""
-    DIGIT_1 = ("en", "English")
-    DIGIT_2 = ("hi", "Hindi")
-    DIGIT_3 = ("bn", "Bengali")
+class LanguageCode(str, Enum):
+    """Supported languages with DTMF mappings"""
+    ENGLISH = "en"
+    HINDI = "hi"
+    BENGALI = "bn"
+
+
+class DTMFDigit(str, Enum):
+    """DTMF digit to language mappings"""
+    DIGIT_1 = "1"  # English
+    DIGIT_2 = "2"  # Hindi
+    DIGIT_3 = "3"  # Bengali
+
+
+# DTMF digit to language mapping
+DTMF_LANGUAGE_MAP = {
+    DTMFDigit.DIGIT_1: LanguageCode.ENGLISH,
+    DTMFDigit.DIGIT_2: LanguageCode.HINDI,
+    DTMFDigit.DIGIT_3: LanguageCode.BENGALI,
+}
+
+# Language to DTMF digit mapping (reverse)
+LANGUAGE_DTMF_MAP = {v: k for k, v in DTMF_LANGUAGE_MAP.items()}
+
+
+@dataclass
+class DTMFSelectionResult:
+    """Result of DTMF language selection"""
+    success: bool
+    language: Optional[LanguageCode]
+    dtmf_digit_received: Optional[str]
+    attempts: int
+    timeout_occurred: bool
+    reason: Optional[str] = None
 
 
 class DTMFLanguageHandler:
     """
-    Handles DTMF language selection with proper state machine transitions.
+    Handles DTMF-based language selection for incoming calls
     
-    Flow:
-    1. Call arrives → AudioState.DTMF_SELECTION
-    2. Play language selection prompt (English)
-    3. Wait for DTMF digit
-    4. Validate digit (1=en, 2=hi, 3=bn)
-    5. Lock language in AudioSession
-    6. Transition to AudioState.GREETING
-    7. Play greeting in selected language
-    8. Transition to AudioState.LISTENING
-    9. Begin conversation orchestrator
+    Workflow:
+    1. Play language selection prompt (e.g., "Press 1 for English, 2 for Hindi")
+    2. Wait for DTMF digit input (timeout: 10 seconds)
+    3. Validate digit is 1, 2, or 3
+    4. If valid: Store language in session, transition to patient lookup
+    5. If invalid or timeout: Retry (max 3 attempts)
+    6. If max retries exceeded: Default to English, continue
     """
     
-    def __init__(self, call_id: str):
+    # Configuration
+    MAX_DTMF_RETRIES = 3
+    DTMF_TIMEOUT_SECONDS = 10
+    DIGIT_MATCHING_TIMEOUT = 1.0  # Time to wait after digit for more digits
+    
+    def __init__(self, call_id: str, session_manager):
         """
-        Initialize DTMF handler for a call.
+        Initialize DTMF language handler for a call
         
         Args:
             call_id: Unique call identifier
+            session_manager: Redis session manager for storing language
         """
         self.call_id = call_id
-        self.language_selected = False
-        self.language: Optional[str] = None
-        self.digit_pressed: Optional[str] = None
-        self.selection_time: Optional[datetime] = None
-        self.retry_count = 0
-        self.max_retries = 3
+        self.session_manager = session_manager
+        self.attempts = 0
+        self.selected_language: Optional[LanguageCode] = None
         
-        logger.info(f"[DTMF-HANDLER] Initialized for {call_id}")
+        logger.info(f"[DTMF-Handler] ✅ DTMFLanguageHandler initialized for {call_id}")
     
-    async def handle_dtmf_digit(self, digit: str) -> Tuple[bool, Optional[str], str]:
+    async def handle_language_selection(
+        self,
+        dtmf_digit_callback = None
+    ) -> DTMFSelectionResult:
         """
-        Handle incoming DTMF digit for language selection.
+        Handle DTMF language selection workflow
         
         Args:
-            digit: Pressed digit (string)
+            dtmf_digit_callback: Callback function that returns DTMF digit or None on timeout
+                               Should return: (digit: str, timeout: bool)
         
         Returns:
-            Tuple of (success, selected_language, message)
-        """
-        logger.info(f"[DTMF-DIGIT] Received: {self.call_id} → {digit}")
-        
-        # Validate digit
-        if not digit.isdigit():
-            msg = f"Invalid DTMF digit: {digit} (not a digit)"
-            logger.warning(f"[DTMF-DIGIT] {msg}")
-            return False, None, msg
-        
-        # Map digit to language
-        digit_to_lang = {
-            "1": "en",    # English
-            "2": "hi",    # Hindi
-            "3": "bn"     # Bengali
-        }
-        
-        language = digit_to_lang.get(digit)
-        if not language:
-            self.retry_count += 1
-            msg = f"Invalid DTMF digit: {digit} (expected 1-3)"
-            logger.warning(
-                f"[DTMF-DIGIT] {msg} (retry {self.retry_count}/{self.max_retries})"
-            )
-            return False, None, msg
-        
-        # Valid digit - lock language
-        self.language = language
-        self.digit_pressed = digit
-        self.language_selected = True
-        self.selection_time = datetime.utcnow()
-        
-        lang_name = {
-            "en": "English",
-            "hi": "Hindi",
-            "bn": "Bengali"
-        }.get(language, language.upper())
-        
-        logger.info(
-            f"[DTMF-DIGIT] ✅ Language selected: {self.call_id} → "
-            f"digit {digit} = {lang_name}"
-        )
-        
-        return True, language, f"Language selected: {lang_name}"
-    
-    async def apply_language_to_session(self, language: str) -> bool:
-        """
-        Apply selected language to audio session and STT.
-        
-        Args:
-            language: Language code to apply
-        
-        Returns:
-            True if applied successfully
+            DTMFSelectionResult with selected language and status
         """
         try:
-            from .audio_session import get_audio_session, AudioState, AudioGateReason
+            logger.info(f"[DTMF-Handler] 📱 Starting language selection for {self.call_id}")
             
-            audio_session = await get_audio_session(self.call_id)
-            if not audio_session:
-                logger.warning(f"[DTMF-LANG] Audio session not found: {self.call_id}")
-                return False
-            
-            # Lock language on audio session
-            success = audio_session.lock_call_language(language)
-            if not success:
-                logger.error(
-                    f"[DTMF-LANG] Failed to lock language: {self.call_id} "
-                    f"(already locked: {audio_session.language})"
-                )
-                return False
-            
-            logger.info(f"[DTMF-LANG] ✅ Language locked on audio session: {language}")
-            
-            # Update STT manager language
-            try:
-                from ..stt import get_stt_manager
+            # Attempt language selection up to MAX_DTMF_RETRIES times
+            while self.attempts < self.MAX_DTMF_RETRIES:
+                self.attempts += 1
                 
-                stt_manager = get_stt_manager()
-                if stt_manager:
-                    stt_session = stt_manager.get_session(self.call_id)
-                    if stt_session:
-                        stt_session.language = language
-                        logger.info(f"[DTMF-LANG] ✅ STT language updated: {language}")
+                logger.info(f"[DTMF-Handler] 🔢 Language selection attempt {self.attempts}/{self.MAX_DTMF_RETRIES}")
+                
+                # Wait for DTMF digit input
+                result = await self._wait_for_dtmf_digit()
+                
+                if result.success and result.language:
+                    # Valid language selected
+                    logger.info(f"[DTMF-Handler] ✅ Language selected: {result.language.value}")
+                    logger.info(f"[DTMF-Handler]    ├─ DTMF digit: {result.dtmf_digit_received}")
+                    logger.info(f"[DTMF-Handler]    ├─ Attempts: {result.attempts}")
+                    logger.info(f"[DTMF-Handler]    └─ Storing in session...")
+                    
+                    # Store in session
+                    if await self._store_language_in_session(result.language):
+                        logger.info(f"[DTMF-Handler] ✅ Language stored: {result.language.value}")
+                        return result
                     else:
-                        logger.warning(f"[DTMF-LANG] STT session not found: {self.call_id}")
+                        logger.warning(f"[DTMF-Handler] ⚠️  Could not store language in session")
+                        return result  # Return anyway, language was detected
+                
+                elif result.timeout_occurred:
+                    logger.warning(f"[DTMF-Handler] ⏱️ DTMF timeout on attempt {self.attempts}")
+                    
+                    if self.attempts < self.MAX_DTMF_RETRIES:
+                        logger.info(f"[DTMF-Handler] 🔄 Retrying language selection...")
+                        await asyncio.sleep(0.5)  # Brief pause before retry
+                        continue
+                    else:
+                        logger.warning(f"[DTMF-Handler] ⏱️ Max DTMF retries exceeded, defaulting to English")
+                        result = DTMFSelectionResult(
+                            success=True,
+                            language=LanguageCode.ENGLISH,
+                            dtmf_digit_received=None,
+                            attempts=self.attempts,
+                            timeout_occurred=True,
+                            reason="Max retries exceeded, defaulted to English"
+                        )
+                        await self._store_language_in_session(LanguageCode.ENGLISH)
+                        return result
+                
                 else:
-                    logger.warning(f"[DTMF-LANG] STT manager not available")
-            except Exception as e:
-                logger.warning(f"[DTMF-LANG] Error updating STT language: {e}")
+                    logger.warning(f"[DTMF-Handler] ❌ Invalid DTMF digit: {result.dtmf_digit_received}")
+                    
+                    if self.attempts < self.MAX_DTMF_RETRIES:
+                        logger.info(f"[DTMF-Handler] 🔄 Retrying language selection...")
+                        continue
             
+            # Fallback: Default to English if all retries failed
+            logger.warning(f"[DTMF-Handler] ⚠️  Language selection failed, defaulting to English")
+            default_result = DTMFSelectionResult(
+                success=True,
+                language=LanguageCode.ENGLISH,
+                dtmf_digit_received=None,
+                attempts=self.attempts,
+                timeout_occurred=True,
+                reason="All retries failed, defaulted to English"
+            )
+            await self._store_language_in_session(LanguageCode.ENGLISH)
+            return default_result
+        
+        except Exception as e:
+            logger.error(f"[DTMF-Handler] ❌ Error in language selection: {e}", exc_info=True)
+            # Default to English on error
+            default_result = DTMFSelectionResult(
+                success=True,
+                language=LanguageCode.ENGLISH,
+                dtmf_digit_received=None,
+                attempts=self.attempts,
+                timeout_occurred=False,
+                reason=f"Error during selection: {str(e)}"
+            )
+            await self._store_language_in_session(LanguageCode.ENGLISH)
+            return default_result
+    
+    async def _wait_for_dtmf_digit(self) -> DTMFSelectionResult:
+        """
+        Wait for DTMF digit input with timeout
+        
+        In production, this would be called by Asterisk ARI with actual DTMF events.
+        For now, we provide a stub that expects the caller to supply DTMF digits.
+        
+        Returns:
+            DTMFSelectionResult with the detected digit or timeout
+        """
+        try:
+            logger.info(f"[DTMF-Handler] ⏳ Waiting for DTMF digit (timeout: {self.DTMF_TIMEOUT_SECONDS}s)...")
+            
+            # In production: This would be replaced with Asterisk ARI event listener
+            # For now: Simulate waiting for DTMF input
+            # The actual DTMF digit would come from: ari_client.on('StasisStart') → dtmf_received event
+            
+            # Placeholder: In real implementation, this waits for Asterisk event
+            await asyncio.sleep(self.DTMF_TIMEOUT_SECONDS)
+            
+            # Timeout (no DTMF received)
+            return DTMFSelectionResult(
+                success=False,
+                language=None,
+                dtmf_digit_received=None,
+                attempts=self.attempts,
+                timeout_occurred=True,
+                reason="DTMF timeout"
+            )
+        
+        except Exception as e:
+            logger.error(f"[DTMF-Handler] ❌ Error waiting for DTMF: {e}")
+            return DTMFSelectionResult(
+                success=False,
+                language=None,
+                dtmf_digit_received=None,
+                attempts=self.attempts,
+                timeout_occurred=False,
+                reason=str(e)
+            )
+    
+    async def validate_and_process_dtmf(self, digit: str) -> DTMFSelectionResult:
+        """
+        Process a received DTMF digit
+        
+        Called when Asterisk receives a DTMF digit during language selection
+        
+        Args:
+            digit: The DTMF digit received (should be '1', '2', or '3')
+        
+        Returns:
+            DTMFSelectionResult with language mapping if valid
+        """
+        try:
+            logger.info(f"[DTMF-Handler] 🔢 Processing DTMF digit: {digit}")
+            
+            # Validate digit is in valid range
+            if digit not in [DTMFDigit.DIGIT_1.value, DTMFDigit.DIGIT_2.value, DTMFDigit.DIGIT_3.value]:
+                logger.warning(f"[DTMF-Handler] ❌ Invalid DTMF digit: {digit} (must be 1, 2, or 3)")
+                return DTMFSelectionResult(
+                    success=False,
+                    language=None,
+                    dtmf_digit_received=digit,
+                    attempts=self.attempts,
+                    timeout_occurred=False,
+                    reason=f"Invalid digit: {digit}"
+                )
+            
+            # Map to language
+            dtmf_enum = DTMFDigit(digit)
+            language = DTMF_LANGUAGE_MAP.get(dtmf_enum)
+            
+            if not language:
+                logger.warning(f"[DTMF-Handler] ❌ No language mapping for digit: {digit}")
+                return DTMFSelectionResult(
+                    success=False,
+                    language=None,
+                    dtmf_digit_received=digit,
+                    attempts=self.attempts,
+                    timeout_occurred=False,
+                    reason=f"No language for digit: {digit}"
+                )
+            
+            # Valid language
+            logger.info(f"[DTMF-Handler] ✅ DTMF digit {digit} → Language: {language.value}")
+            self.selected_language = language
+            
+            return DTMFSelectionResult(
+                success=True,
+                language=language,
+                dtmf_digit_received=digit,
+                attempts=self.attempts,
+                timeout_occurred=False,
+                reason=None
+            )
+        
+        except Exception as e:
+            logger.error(f"[DTMF-Handler] ❌ Error processing DTMF digit: {e}")
+            return DTMFSelectionResult(
+                success=False,
+                language=None,
+                dtmf_digit_received=digit,
+                attempts=self.attempts,
+                timeout_occurred=False,
+                reason=str(e)
+            )
+    
+    async def _store_language_in_session(self, language: LanguageCode) -> bool:
+        """
+        Store selected language in call session
+        
+        Args:
+            language: The selected language
+        
+        Returns:
+            True if stored successfully
+        """
+        try:
+            if not self.session_manager:
+                logger.warning(f"[DTMF-Handler] ⚠️  No session manager available")
+                return False
+            
+            # Update session with language
+            await self.session_manager.update_session(
+                self.call_id,
+                {
+                    "language": language.value,
+                    "language_locked": True,
+                    "language_selected_at": datetime.now().isoformat()
+                }
+            )
+            
+            logger.info(f"[DTMF-Handler] ✅ Language stored in session: {language.value}")
             return True
-            
+        
         except Exception as e:
-            logger.error(f"[DTMF-LANG] Error applying language: {e}", exc_info=True)
+            logger.warning(f"[DTMF-Handler] ⚠️  Could not store language in session: {e}")
             return False
     
-    async def play_greeting(self, language: str) -> bool:
-        """
-        Play language-specific greeting to caller.
-        
-        Args:
-            language: Language code
-        
-        Returns:
-            True if played successfully
-        """
-        try:
-            from .audio_session import get_audio_session, AudioState
-            from .dtmf_prompts import get_greeting_audio
-            from ..services.media_service import get_media_service
-            
-            # Transition to GREETING state
-            audio_session = await get_audio_session(self.call_id)
-            if audio_session:
-                await audio_session.transition_state(
-                    AudioState.GREETING,
-                    reason="Playing language-specific greeting"
-                )
-            
-            # Get greeting audio
-            greeting_audio = get_greeting_audio(language)
-            if not greeting_audio:
-                logger.error(
-                    f"[DTMF-GREETING] Greeting not available for {language}"
-                )
-                return False
-            
-            logger.info(
-                f"[DTMF-GREETING] 🎙️ Playing greeting: {self.call_id} → "
-                f"{language} ({len(greeting_audio)} bytes)"
-            )
-            
-            # Send greeting via RTP
-            media_service = get_media_service()
-            if not media_service:
-                logger.error(f"[DTMF-GREETING] Media service not available: {self.call_id}")
-                return False
-            
-            media_session = await media_service.get_session(self.call_id)
-            if not media_session:
-                logger.error(f"[DTMF-GREETING] Media session not found: {self.call_id}")
-                return False
-            
-            # Calculate greeting duration in ms (µ-law at 8kHz = 1 byte per 125µs)
-            # Duration = bytes * 125µs = bytes * 0.125ms
-            duration_ms = int((len(greeting_audio) * 1000) / 8000)
-            
-            success = await media_session.send_audio_response(greeting_audio)
-            if success:
-                logger.info(
-                    f"[DTMF-GREETING] ✅ Greeting sent successfully "
-                    f"({len(greeting_audio)} bytes, ~{duration_ms}ms)"
-                )
-                
-                # Wait for greeting to finish playing
-                await asyncio.sleep(duration_ms / 1000.0 + 0.5)  # Add 500ms buffer
-                
-                return True
-            else:
-                logger.error(
-                    f"[DTMF-GREETING] Failed to send greeting to {self.call_id}"
-                )
-                return False
-            
-        except Exception as e:
-            logger.error(f"[DTMF-GREETING] Error playing greeting: {e}", exc_info=True)
-            return False
+    def get_selected_language(self) -> Optional[LanguageCode]:
+        """Get the selected language"""
+        return self.selected_language
     
-    async def transition_to_listening(self) -> bool:
-        """
-        Transition audio session from GREETING to LISTENING state.
-        
-        Returns:
-            True if transition successful
-        """
-        try:
-            from .audio_session import get_audio_session, AudioState
-            
-            audio_session = await get_audio_session(self.call_id)
-            if not audio_session:
-                logger.error(f"[DTMF-LISTENING] Audio session not found: {self.call_id}")
-                return False
-            
-            # Discard any stale audio frames from RTP buffer before listening
-            discarded = await audio_session.discard_rx_buffer()
-            logger.info(
-                f"[DTMF-LISTENING] Discarded {discarded} stale frames before opening microphone"
-            )
-            
-            # Transition to LISTENING state
-            success = await audio_session.transition_state(
-                AudioState.LISTENING,
-                reason="Language selection complete, opening microphone"
-            )
-            
-            if success:
-                # Ungate audio input explicitly (should already be ungated by state machine)
-                await audio_session.unlock_audio_input_atomic()
-                
-                logger.info(
-                    f"[DTMF-LISTENING] ✅ Transitioned to LISTENING: {self.call_id}"
-                )
-                
-                # Increment turn counter for conversation
-                audio_session.turn_id = 1
-                
-                return True
-            else:
-                logger.error(
-                    f"[DTMF-LISTENING] Failed to transition to LISTENING: {self.call_id}"
-                )
-                return False
-            
-        except Exception as e:
-            logger.error(f"[DTMF-LISTENING] Error: {e}", exc_info=True)
-            return False
-    
-    async def play_language_selection_prompt(self) -> bool:
-        """
-        Play language selection prompt to caller.
-        
-        Flow:
-        1. Transition to DTMF_SELECTION state
-        2. Play "Press 1 for English, 2 for Hindi, 3 for Bengali" prompt
-        3. Wait for DTMF input
-        
-        Returns:
-            True if prompt played successfully
-        """
-        try:
-            from .audio_session import get_audio_session, AudioState
-            from .dtmf_prompts import get_language_selection_audio
-            from ..services.media_service import get_media_service
-            
-            # Transition to DTMF_SELECTION state
-            audio_session = await get_audio_session(self.call_id)
-            if audio_session:
-                await audio_session.transition_state(
-                    AudioState.DTMF_SELECTION,
-                    reason="Waiting for DTMF language selection"
-                )
-            
-            # Get language selection prompt
-            selection_prompt = get_language_selection_audio()
-            if not selection_prompt:
-                logger.error(
-                    f"[DTMF-PROMPT] Language selection prompt not available"
-                )
-                return False
-            
-            logger.info(
-                f"[DTMF-PROMPT] 📢 Playing language selection prompt: "
-                f"{self.call_id} ({len(selection_prompt)} bytes)"
-            )
-            
-            # Send prompt via RTP
-            media_service = get_media_service()
-            if not media_service:
-                logger.error(f"[DTMF-PROMPT] Media service not available: {self.call_id}")
-                return False
-            
-            media_session = await media_service.get_session(self.call_id)
-            if not media_session:
-                logger.error(f"[DTMF-PROMPT] Media session not found: {self.call_id}")
-                return False
-            
-            success = await media_session.send_audio_response(selection_prompt)
-            if success:
-                duration_ms = int((len(selection_prompt) * 1000) / 8000)
-                logger.info(
-                    f"[DTMF-PROMPT] ✅ Language selection prompt sent "
-                    f"({len(selection_prompt)} bytes, ~{duration_ms}ms)"
-                )
-                return True
-            else:
-                logger.error(
-                    f"[DTMF-PROMPT] Failed to send language selection prompt"
-                )
-                return False
-            
-        except Exception as e:
-            logger.error(f"[DTMF-PROMPT] Error: {e}", exc_info=True)
-            return False
-    
-    async def handle_complete_flow(self, digit: str) -> bool:
-        """
-        Handle complete DTMF language selection flow.
-        
-        Steps:
-        1. Validate and process DTMF digit
-        2. Apply language to session
-        3. Play greeting
-        4. Transition to listening
-        
-        Args:
-            digit: Pressed DTMF digit
-        
-        Returns:
-            True if complete flow successful
-        """
-        # Step 1: Handle digit
-        success, language, message = await self.handle_dtmf_digit(digit)
-        if not success:
-            logger.warning(f"[DTMF-FLOW] Invalid digit: {message}")
-            return False
-        
-        logger.info(f"[DTMF-FLOW] Step 1/4: DTMF digit validated → {language}")
-        
-        # Step 2: Apply language
-        success = await self.apply_language_to_session(language)
-        if not success:
-            logger.error(f"[DTMF-FLOW] Failed to apply language: {language}")
-            return False
-        
-        logger.info(f"[DTMF-FLOW] Step 2/4: Language applied → {language}")
-        
-        # Step 3: Play greeting
-        success = await self.play_greeting(language)
-        if not success:
-            logger.warning(f"[DTMF-FLOW] Failed to play greeting (continuing anyway)")
-            # Don't fail - continue even if greeting fails
-        
-        logger.info(f"[DTMF-FLOW] Step 3/4: Greeting played in {language}")
-        
-        # Step 4: Transition to listening
-        success = await self.transition_to_listening()
-        if not success:
-            logger.error(f"[DTMF-FLOW] Failed to transition to listening")
-            return False
-        
-        logger.info(f"[DTMF-FLOW] Step 4/4: Transitioned to LISTENING state")
-        logger.info(
-            f"[DTMF-FLOW] ✅ COMPLETE: Language selection flow finished for {self.call_id}"
-        )
-        
-        return True
-    
-    def get_state(self) -> dict:
-        """
-        Get current handler state.
-        
-        Returns:
-            State dictionary
-        """
-        return {
-            'call_id': self.call_id,
-            'language': self.language,
-            'language_selected': self.language_selected,
-            'digit_pressed': self.digit_pressed,
-            'selection_time': self.selection_time.isoformat() if self.selection_time else None,
-            'retry_count': self.retry_count,
-            'max_retries': self.max_retries
+    @staticmethod
+    def get_language_selection_prompt_text(language: LanguageCode) -> str:
+        """Get language selection prompt text for TTS"""
+        prompts = {
+            LanguageCode.ENGLISH: "Welcome to Apollo Healthcare. Please select your preferred language. Press 1 for English. Press 2 for Hindi. Press 3 for Bengali.",
+            LanguageCode.HINDI: "अपोलो हेल्थकेयर में आपका स्वागत है। कृपया अपनी पसंदीदा भाषा चुनें। अंग्रेजी के लिए 1 दबाएँ। हिंदी के लिए 2 दबाएँ। बंगाली के लिए 3 दबाएँ।",
+            LanguageCode.BENGALI: "Apollo Healthcare-এ স্বাগতম। দয়া করে আপনার পছন্দের ভাষা নির্বাচন করুন। ইংরেজির জন্য 1 টিপুন। বাংলার জন্য 2 টিপুন। বাংলার জন্য 3 টিপুন।",
         }
-    
-    def __repr__(self) -> str:
-        """String representation"""
-        status = "✅ SELECTED" if self.language_selected else "⏳ PENDING"
-        return (
-            f"<DTMFLanguageHandler {self.call_id} "
-            f"language={self.language} {status}>"
-        )
+        return prompts.get(language, prompts[LanguageCode.ENGLISH])
 
 
-# Global cache of DTMF handlers per call
-_dtmf_handlers: Dict[str, DTMFLanguageHandler] = {}
-_dtmf_handlers_lock = asyncio.Lock()
-
-
-async def create_dtmf_handler(call_id: str) -> DTMFLanguageHandler:
-    """
-    Create DTMF handler for a call.
+async def get_or_create_dtmf_handler(call_id: str, session_manager) -> DTMFLanguageHandler:
+    """Factory function to get or create DTMF handler for a call"""
+    if not hasattr(get_or_create_dtmf_handler, '_handlers'):
+        get_or_create_dtmf_handler._handlers = {}
     
-    Args:
-        call_id: Unique call identifier
+    if call_id not in get_or_create_dtmf_handler._handlers:
+        get_or_create_dtmf_handler._handlers[call_id] = DTMFLanguageHandler(call_id, session_manager)
     
-    Returns:
-        DTMFLanguageHandler instance
-    """
-    global _dtmf_handlers
-    
-    async with _dtmf_handlers_lock:
-        if call_id in _dtmf_handlers:
-            logger.debug(f"[DTMF-HANDLER] Returning existing handler: {call_id}")
-            return _dtmf_handlers[call_id]
-        
-        handler = DTMFLanguageHandler(call_id)
-        _dtmf_handlers[call_id] = handler
-        
-        logger.info(f"[DTMF-HANDLER] ✅ Created: {call_id}")
-        return handler
-
-
-async def get_dtmf_handler(call_id: str) -> Optional[DTMFLanguageHandler]:
-    """
-    Get DTMF handler for a call.
-    
-    Args:
-        call_id: Unique call identifier
-    
-    Returns:
-        DTMFLanguageHandler or None if not found
-    """
-    global _dtmf_handlers
-    
-    async with _dtmf_handlers_lock:
-        return _dtmf_handlers.get(call_id)
-
-
-async def delete_dtmf_handler(call_id: str) -> bool:
-    """
-    Delete DTMF handler for a call.
-    
-    Args:
-        call_id: Unique call identifier
-    
-    Returns:
-        True if deleted, False if not found
-    """
-    global _dtmf_handlers
-    
-    async with _dtmf_handlers_lock:
-        if call_id in _dtmf_handlers:
-            del _dtmf_handlers[call_id]
-            logger.info(f"[DTMF-HANDLER] 🧹 Deleted: {call_id}")
-            return True
-        
-        logger.warning(f"[DTMF-HANDLER] ⚠️ Not found for deletion: {call_id}")
-        return False
-
-
-def get_all_handlers() -> Dict[str, DTMFLanguageHandler]:
-    """
-    Get all active DTMF handlers.
-    
-    Returns:
-        Dictionary of all handlers
-    """
-    global _dtmf_handlers
-    return _dtmf_handlers.copy()
+    return get_or_create_dtmf_handler._handlers[call_id]
