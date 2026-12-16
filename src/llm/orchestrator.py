@@ -871,6 +871,7 @@ Remember: You are the voice of Apollo Healthcare. Every response should feel lik
                         third_response = groq_client.chat.completions.create(
                             model=GROQ_MODEL,
                             messages=messages_with_followup_results,
+                            tool_choice="none",  # 🔥 FIX: Explicitly disable tools for final response
                             temperature=0.3,
                             max_tokens=500,
                         )
