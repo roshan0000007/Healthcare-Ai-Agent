@@ -435,7 +435,7 @@ async def handle_channel_dtmf_received(event: Dict[str, Any]) -> bool:
         # Audio input gate will be released so the conversation can begin
         if audio_session:
             await audio_session.unlock_audio_input_atomic()  # Use atomic unlock
-            logger.info(f"[DTMF] ✅ Audio input gate RELEASED after language lock")
+            log.info(f"[DTMF] ✅ Audio input gate RELEASED after language lock")
         
         # NOTE: Greeting already played during call setup - do NOT send it again here
         # The conversation orchestrator will handle the full conversation flow
