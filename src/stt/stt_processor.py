@@ -240,36 +240,73 @@ class STTProcessor:
             # 🔥 CRITICAL: Resample 8kHz → 16kHz for Sarvam API
             logger.info(f"[STTProcessor] 🎙️ Input audio: {len(audio_data)} bytes @ 8kHz")
             
+            wav_bytes = None  # 🔥 FIX: Initialize wav_bytes before try block
+            
             try:
                 import audioop
                 
-                # Resample 8000 Hz → 16000 Hz
-                logger.info(f"[STTProcessor] 📊 Resampling 8kHz → 16kHz for Sarvam API")
-                resampled_audio, _ = audioop.ratecv(audio_data, 2, 1, 8000, 16000, None)
-                
-                logger.info(f"[STTProcessor] ✅ Resampled: {len(audio_data)} bytes @ 8kHz → {len(resampled_audio)} bytes @ 16kHz")
-                logger.info(f"[STTProcessor]    Resampling ratio: {len(resampled_audio) / len(audio_data):.2f}x (expected ~2.0x)")
-                
-                # Create WAV wrapper for Sarvam API
-                wav_buffer = io.BytesIO()
-                with wave.open(wav_buffer, 'wb') as wav_file:
-                    wav_file.setnchannels(1)           # Mono
-                    wav_file.setsampwidth(2)           # 16-bit
-                    wav_file.setframerate(16000)       # 16kHz
-                    wav_file.writeframes(resampled_audio)
-                
-                wav_bytes = wav_buffer.getvalue()
-                
-                logger.info(f"[STTProcessor] ✅ Created WAV wrapper: {len(wav_bytes)} bytes")
-                logger.info(f"[STTProcessor]    Format: WAV, 16-bit mono @ 16kHz")
-                
-                # Encode audio to base64
-                audio_base64 = base64.b64encode(wav_bytes).decode('utf-8')
+                # 🔥 FIX: Check if audio_data is empty before resampling
+                if not audio_data or len(audio_data) == 0:
+                    logger.warning(f"[STTProcessor] ⚠️ Empty audio data received, cannot resample")
+                    # Use empty audio data as fallback
+                    wav_bytes = None
+                else:
+                    # Resample 8000 Hz → 16000 Hz
+                    logger.info(f"[STTProcessor] 📊 Resampling 8kHz → 16kHz for Sarvam API (input: {len(audio_data)} bytes)")
+                    
+                    # 🔥 FIX: Handle division by zero in resampling ratio calculation
+                    resampled_audio, _ = audioop.ratecv(audio_data, 2, 1, 8000, 16000, None)
+                    
+                    if resampled_audio and len(resampled_audio) > 0:
+                        logger.info(f"[STTProcessor] ✅ Resampled: {len(audio_data)} bytes @ 8kHz → {len(resampled_audio)} bytes @ 16kHz")
+                        
+                        resample_ratio = len(resampled_audio) / len(audio_data) if len(audio_data) > 0 else 0
+                        logger.info(f"[STTProcessor]    Resampling ratio: {resample_ratio:.2f}x (expected ~2.0x)")
+                        
+                        # Create WAV wrapper for Sarvam API
+                        wav_buffer = io.BytesIO()
+                        with wave.open(wav_buffer, 'wb') as wav_file:
+                            wav_file.setnchannels(1)           # Mono
+                            wav_file.setsampwidth(2)           # 16-bit
+                            wav_file.setframerate(16000)       # 16kHz
+                            wav_file.writeframes(resampled_audio)
+                        
+                        wav_bytes = wav_buffer.getvalue()
+                        
+                        logger.info(f"[STTProcessor] ✅ Created WAV wrapper: {len(wav_bytes)} bytes")
+                        logger.info(f"[STTProcessor]    Format: WAV, 16-bit mono @ 16kHz")
+                    else:
+                        logger.error(f"[STTProcessor] ❌ Resampling returned empty audio")
+                        wav_bytes = None
                 
             except Exception as resample_error:
                 logger.error(f"[STTProcessor] ❌ Resampling failed: {resample_error}")
-                logger.warning(f"[STTProcessor] ⚠️  Falling back to original 8kHz audio")
-                audio_base64 = base64.b64encode(audio_data).decode('utf-8')
+                logger.warning(f"[STTProcessor] ⚠️ Falling back to original 8kHz audio")
+                wav_bytes = None
+            
+            # 🔥 FIX: Use wav_bytes if available, otherwise create WAV from original audio
+            if wav_bytes is None:
+                logger.warning(f"[STTProcessor] ⚠️ Creating WAV from original 8kHz audio as fallback")
+                try:
+                    if audio_data and len(audio_data) > 0:
+                        wav_buffer = io.BytesIO()
+                        with wave.open(wav_buffer, 'wb') as wav_file:
+                            wav_file.setnchannels(1)           # Mono
+                            wav_file.setsampwidth(2)           # 16-bit
+                            wav_file.setframerate(8000)        # 8kHz (original)
+                            wav_file.writeframes(audio_data)
+                        
+                        wav_bytes = wav_buffer.getvalue()
+                        logger.info(f"[STTProcessor] ✅ Created WAV wrapper from original audio: {len(wav_bytes)} bytes @ 8kHz")
+                    else:
+                        logger.error(f"[STTProcessor] ❌ No audio data available, cannot create WAV")
+                        return None
+                except Exception as wav_error:
+                    logger.error(f"[STTProcessor] ❌ Failed to create WAV wrapper: {wav_error}")
+                    return None
+            
+            # Encode audio to base64
+            audio_base64 = base64.b64encode(wav_bytes).decode('utf-8')
             
             # 🔥 FIX: Use multipart/form-data with file upload, NOT JSON
             url = "https://api.sarvam.ai/speech-to-text"
