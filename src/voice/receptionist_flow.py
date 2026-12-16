@@ -539,7 +539,73 @@ class ReceptionistFlow:
                     context_data["relevant_data"]["available_slots"] = slots_context
                     context_data["recommended_tools"] = ["search_similar_tests", "search_similar_packages", "check_availability", "book_test"]
                 
-                # 🔥 ROUTE 4: GENERAL INQUIRY
+                # 🔥 ROUTE 4: COMPREHENSIVE INQUIRY (All data sources)
+                elif query_type == "comprehensive":
+                    logger.info(f"[ReceptionistFlow] 🔍 Building context for COMPREHENSIVE query (all data)")
+                    
+                    # Search ALL data sources: tests, packages, and FAQ
+                    # This ensures we provide complete healthcare information for any query
+                    
+                    # 1. Search tests
+                    test_results = VectorDatabase.search_tests(customer_input, language, n_results=5)
+                    logger.info(f"[ReceptionistFlow]    ├─ Vector DB found {len(test_results)} similar tests")
+                    
+                    # 2. Search packages/services
+                    package_results = VectorDatabase.search_services(customer_input, language, n_results=5)
+                    logger.info(f"[ReceptionistFlow]    ├─ Vector DB found {len(package_results)} similar packages")
+                    
+                    # 3. Search FAQ for general information
+                    faq_results = VectorDatabase.search_faq(customer_input, language, n_results=3)
+                    logger.info(f"[ReceptionistFlow]    └─ Vector DB found {len(faq_results)} relevant FAQs")
+                    
+                    # Build comprehensive context from ALL sources
+                    comprehensive_context = ""
+                    
+                    # Add tests to context
+                    if test_results:
+                        comprehensive_context += "🧪 AVAILABLE TESTS:\n"
+                        for test in test_results[:5]:
+                            test_name = test.get('name', '')
+                            test_desc = test.get('description', '')
+                            test_price = test.get('price', '')
+                            if test_name:
+                                comprehensive_context += f"- {test_name}"
+                                if test_price:
+                                    comprehensive_context += f" (₹{test_price})"
+                                if test_desc:
+                                    comprehensive_context += f": {test_desc[:100]}"
+                                comprehensive_context += "\n"
+                    
+                    # Add packages to context
+                    if package_results:
+                        comprehensive_context += "\n📦 AVAILABLE HEALTH PACKAGES:\n"
+                        for pkg in package_results[:5]:
+                            pkg_name = pkg.get('name', '')
+                            pkg_desc = pkg.get('description', '')
+                            pkg_price = pkg.get('price', '')
+                            if pkg_name:
+                                comprehensive_context += f"- {pkg_name}"
+                                if pkg_price:
+                                    comprehensive_context += f" (₹{pkg_price})"
+                                if pkg_desc:
+                                    comprehensive_context += f": {pkg_desc[:100]}"
+                                comprehensive_context += "\n"
+                    
+                    # Add FAQ to context
+                    if faq_results:
+                        comprehensive_context += "\nℹ️ RELEVANT INFORMATION:\n"
+                        for faq in faq_results[:3]:
+                            faq_answer = faq.get('answer', '')
+                            if faq_answer:
+                                comprehensive_context += f"- {faq_answer[:150]}...\n"
+                    
+                    context_data["enhanced_context"] = comprehensive_context
+                    context_data["relevant_data"]["tests"] = test_results
+                    context_data["relevant_data"]["packages"] = package_results
+                    context_data["relevant_data"]["faq"] = faq_results
+                    context_data["recommended_tools"] = ["search_similar_tests", "search_similar_packages", "search_faq"]
+                
+                # 🔥 ROUTE 5: GENERAL INQUIRY (Fallback to FAQ only)
                 else:
                     logger.info(f"[ReceptionistFlow] ℹ️ Building context for GENERAL query")
                     
@@ -719,18 +785,27 @@ Use real data provided above. Never make up information."""
                     })
                     enhanced_history.extend(conversation_history)
                 else:
-                    # If enhanced_prompt provided, it replaces system context entirely
-                    enhanced_history = conversation_history
+                    # If enhanced_prompt provided, use it; otherwise use system_prompt
+                    # Both are valid system prompts with different data sources
+                    if system_prompt:
+                        enhanced_history.append({
+                            "role": "system",
+                            "content": system_prompt
+                        })
+                    enhanced_history.extend(conversation_history)
                 
                 # 🔥 CALL LLM WITH SYSTEM PROMPT INTEGRATION
                 # Pass routing context to skip acknowledgments for natural queries
+                # Use enhanced_prompt if provided (priority), otherwise use system_prompt
+                final_system_prompt = enhanced_prompt if enhanced_prompt else system_prompt
+                
                 ai_response = ConversationManager.process_message(
                     call_id=self.call_id,
                     tenant_id=tenant_id,
                     language=self.language,
                     caller_text=customer_input,
                     conversation_history=enhanced_history,
-                    system_prompt=system_prompt if system_prompt else None,
+                    system_prompt=final_system_prompt if final_system_prompt else None,
                     routing_context=routing_ctx if routing_ctx else None,
                 )
                 
