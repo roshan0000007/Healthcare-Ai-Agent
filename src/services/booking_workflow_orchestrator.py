@@ -213,6 +213,9 @@ class BookingWorkflowOrchestrator:
                 
                 logger.info(f"[BookingOrch] ✅ Collected {next_field} = {str(field_value)[:50]}")
                 
+                # 🔥 FIX: Persist booking state to Redis after each response
+                manager.persist_to_redis()
+                
                 # 🔥 PHASE 16 FIX: Properly advance phases based on field collected
                 if next_field == 'patient_name' and manager.state.is_new_patient:
                     manager.state.patient_name = field_value

@@ -435,3 +435,31 @@ class BookingStateManager:
             'missing_fields': self.state.missing_fields,
             'turn_number': self.state.turn_number,
         }
+    
+    def persist_to_redis(self, ttl_seconds: int = 3600) -> bool:
+        """
+        🔥 FIX: Persist booking state to Redis for multi-turn conversation recovery
+        
+        Args:
+            ttl_seconds: Time to live in Redis (default 1 hour)
+        
+        Returns:
+            True if persisted successfully
+        """
+        try:
+            from ..redis import session_manager
+            
+            # Convert state to dictionary
+            state_dict = self.state.to_dict()
+            
+            # Store in Redis with key pattern: booking:{call_id}
+            redis_key = f"booking:{self.state.call_id}"
+            session_manager.set(redis_key, state_dict, ttl_seconds)
+            
+            logger.info(f"[BookingStateManager] ✅ Persisted booking state to Redis: {redis_key}")
+            return True
+        
+        except Exception as e:
+            logger.warning(f"[BookingStateManager] ⚠️  Could not persist to Redis: {e}")
+            # Don't fail - just log warning, state is still in memory
+            return False

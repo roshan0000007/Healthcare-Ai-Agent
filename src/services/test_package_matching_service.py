@@ -107,7 +107,12 @@ class TestPackageMatchingService:
                         service_type: Optional[str]) -> Optional[ServiceMatch]:
         """Match using test aliases"""
         try:
-            query_lower = caller_query.lower().strip()
+            # 🔥 FIX: Remove punctuation and special characters from caller query
+            import re
+            query_clean = re.sub(r'[।।\.\,\!\?]+$', '', caller_query.strip())  # Remove trailing punctuation (Hindi danda, periods, etc)
+            query_lower = query_clean.lower().strip()
+            
+            logger.debug(f"[ServiceMatch] Alias matching: original='{caller_query}' → cleaned='{query_clean}'")
             
             # Query test aliases
             aliases = TestAlias.query.filter(
@@ -122,6 +127,7 @@ class TestPackageMatchingService:
                 ).first()
                 
                 if test:
+                    logger.info(f"[ServiceMatch] ✅ Alias match via exact match: {alias.alias} → {test.name_en}")
                     return ServiceMatch(
                         service_type='test',
                         service_id=test.id,
@@ -133,6 +139,34 @@ class TestPackageMatchingService:
                         language=language,
                     )
             
+            # 🔥 FIX: If exact alias match fails, try partial matching with more tolerance
+            # This handles cases where caller says "thyroid test" but alias is just "thyroid"
+            aliases_all = TestAlias.query.filter(
+                TestAlias.lang == language
+            ).all()
+            
+            for alias in aliases_all:
+                alias_lower = alias.alias.lower().strip()
+                # Check if query contains the alias OR alias contains query
+                if alias_lower in query_lower or query_lower in alias_lower:
+                    test = Test.query.filter_by(
+                        id=alias.test_id,
+                        tenant_id=tenant_id
+                    ).first()
+                    
+                    if test:
+                        logger.info(f"[ServiceMatch] ✅ Alias match via partial match: query_lower='{query_lower}' matches alias='{alias_lower}'")
+                        return ServiceMatch(
+                            service_type='test',
+                            service_id=test.id,
+                            name=test.name_en if language == 'en' else (
+                                test.name_hi if language == 'hi' else test.name_bn
+                            ),
+                            price=float(test.price),
+                            confidence=0.95,
+                            language=language,
+                        )
+            
             return None
         except Exception as e:
             logger.debug(f"[ServiceMatch] Alias matching error: {e}")
@@ -143,7 +177,12 @@ class TestPackageMatchingService:
                           service_type: Optional[str]) -> Optional[ServiceMatch]:
         """Match using keyword search"""
         try:
-            query_lower = caller_query.lower().strip()
+            # 🔥 FIX: Clean up caller query first
+            import re
+            query_clean = re.sub(r'[।।\.\,\!\?]+$', '', caller_query.strip())  # Remove trailing punctuation
+            query_lower = query_clean.lower().strip()
+            
+            logger.debug(f"[ServiceMatch] Keyword matching: original='{caller_query}' → cleaned='{query_clean}'")
             
             # Search tests
             if service_type in [None, 'test']:
@@ -181,8 +220,13 @@ class TestPackageMatchingService:
                             language=language,
                         )
                 
-                if best_match and best_score > 0.5:  # Threshold
+                # 🔥 FIX: Lower threshold from 0.5 to 0.4 to be more permissive
+                # and add logging for debugging
+                if best_match and best_score > 0.4:
+                    logger.info(f"[ServiceMatch] ✅ Keyword match: query='{query_lower}' matched {best_match.name} (score: {best_score:.2f})")
                     return best_match
+                elif best_match:
+                    logger.debug(f"[ServiceMatch] Keyword search found match but score too low: {best_match.name} ({best_score:.2f} < 0.4)")
             
             # Search packages
             if service_type in [None, 'package']:
@@ -211,8 +255,12 @@ class TestPackageMatchingService:
                             language=language,
                         )
                 
-                if best_match and best_score > 0.5:
+                # 🔥 FIX: Lower threshold for packages too
+                if best_match and best_score > 0.4:
+                    logger.info(f"[ServiceMatch] ✅ Keyword match: query='{query_lower}' matched {best_match.name} (score: {best_score:.2f})")
                     return best_match
+                elif best_match:
+                    logger.debug(f"[ServiceMatch] Keyword search found match but score too low: {best_match.name} ({best_score:.2f} < 0.4)")
             
             return None
         
@@ -287,23 +335,36 @@ class TestPackageMatchingService:
         Returns:
             Score 0-1
         """
+        # 🔥 FIX: Improve matching algorithm
+        
         # Exact match
         if query == target:
             return 1.0
         
-        # Substring match
+        # Substring match (query is part of target or vice versa)
         if query in target or target in query:
-            return 0.8
+            return 0.9
         
-        # Word matching
+        # Word matching - check if any significant words match
         query_words = set(query.split())
         target_words = set(target.split())
+        
+        # Remove common filler words
+        fillers = {'the', 'a', 'an', 'and', 'or', 'is', 'are', 'test', 'check', 'profile'}
+        query_words = query_words - fillers
+        target_words = target_words - fillers
+        
+        if not query_words or not target_words:
+            # If only filler words, fall back to simple word overlap
+            query_words = set(query.split())
+            target_words = set(target.split())
         
         common_words = query_words & target_words
         total_words = query_words | target_words
         
         if total_words:
-            return len(common_words) / len(total_words)
+            score = len(common_words) / len(total_words)
+            return score
         
         return 0
     
