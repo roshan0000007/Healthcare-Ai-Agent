@@ -61,15 +61,17 @@ _DB_ENCODING_OK = _check_db_encoding()
 # ============================================================
 REDIS_HOST = os.getenv('REDIS_HOST', 'localhost')
 REDIS_PORT = int(os.getenv('REDIS_PORT', 6379))
-REDIS_PASSWORD = os.getenv('REDIS_PASSWORD', None)  # Already URL-encoded in .env
+REDIS_PASSWORD = os.getenv('REDIS_PASSWORD', None)  # Raw password from .env (e.g., "Seatech@123"), NOT pre-encoded
 REDIS_DB = int(os.getenv('REDIS_DB', 0))
 REDIS_MAX_CONNECTIONS = int(os.getenv('REDIS_MAX_CONNECTIONS', 2000))
 REDIS_SOCKET_TIMEOUT = int(os.getenv('REDIS_SOCKET_TIMEOUT', 5))
 
 # Build Redis URL for async connections
-# Password already encoded in .env (e.g., Seatech%40123)
+# Password is RAW in .env (e.g., Seatech@123). We URL-encode exactly once here for the URI.
+# Redis client library then passes it correctly to the server.
 if REDIS_PASSWORD:
-    REDIS_URL = f"redis://:{REDIS_PASSWORD}@{REDIS_HOST}:{REDIS_PORT}/{REDIS_DB}"
+    encoded_redis_password = quote_plus(str(REDIS_PASSWORD))
+    REDIS_URL = f"redis://:{encoded_redis_password}@{REDIS_HOST}:{REDIS_PORT}/{REDIS_DB}"
 else:
     REDIS_URL = f"redis://{REDIS_HOST}:{REDIS_PORT}/{REDIS_DB}"
 

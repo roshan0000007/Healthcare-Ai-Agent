@@ -54,16 +54,20 @@ class STTResult:
 class STTProcessor:
     """STT processor for different providers"""
     
-    def __init__(self, config: STTConfig):
+    def __init__(self, config: STTConfig, noise_pipeline=None):
         """Initialize STT processor
         
         Args:
             config: STT configuration
+            noise_pipeline: Optional pre-initialized NoiseCancellationPipeline (reused across calls)
+                           If None, will create one per call (slower, ~50-100ms overhead)
         """
         self.config = config
         self.session: Optional[aiohttp.ClientSession] = None
+        self.noise_pipeline = noise_pipeline  # 🔥 Pre-initialized pipeline (singleton)
         
-        logger.info(f"[STTProcessor] Initialized: provider={config.provider.value}, language={config.language}")
+        pipeline_status = "provided (pre-initialized)" if noise_pipeline else "created per-call"
+        logger.info(f"[STTProcessor] Initialized: provider={config.provider.value}, language={config.language}, noise_pipeline={pipeline_status}")
     
     async def initialize(self):
         """Initialize async session"""
@@ -93,13 +97,21 @@ class STTProcessor:
             # 🔥 NOISE CANCELLATION: Filter background noise before transcription
             logger.info(f"[STTProcessor] 📢 Original audio: {len(audio_data)} bytes @ 8kHz (from RTP)")
             
-            # Apply noise cancellation pipeline with correct sample rate (8kHz)
-            noise_pipeline = get_noise_cancellation_pipeline(
-                enable_gate=True,          # Remove very quiet audio
-                enable_spectral=True,      # Spectral subtraction for noise reduction
-                enable_vad=True,           # Voice activity detection
-                noise_factor=0.8           # Aggressive noise reduction
-            )
+            # 🔥 USE PRE-INITIALIZED PIPELINE (or create on-demand if not provided)
+            if self.noise_pipeline:
+                # Use singleton pipeline (cached, no overhead)
+                noise_pipeline = self.noise_pipeline
+                logger.debug(f"[STTProcessor]    Using pre-initialized noise pipeline")
+            else:
+                # Fallback: create pipeline (slower, ~50-100ms per call)
+                from src.stt.noise_cancellation import get_noise_cancellation_pipeline
+                noise_pipeline = get_noise_cancellation_pipeline(
+                    enable_gate=True,
+                    enable_spectral=True,
+                    enable_vad=True,
+                    noise_factor=0.8
+                )
+                logger.debug(f"[STTProcessor]    Created on-demand noise pipeline (slower fallback)")
             
             # 🔥 CRITICAL FIX: Pass sample_rate=8000 (from RTP input)
             processed_audio, noise_stats = noise_pipeline.process(audio_data, sample_rate=8000)
@@ -153,13 +165,21 @@ class STTProcessor:
             
             logger.info(f"[STTProcessor] Processing buffer: {len(audio_data)} bytes, {audio_buffer.get_frame_count()} frames @ 8kHz")
             
-            # 🔥 NOISE CANCELLATION: Apply before processing
-            noise_pipeline = get_noise_cancellation_pipeline(
-                enable_gate=True,
-                enable_spectral=True,
-                enable_vad=True,
-                noise_factor=0.8
-            )
+            # 🔥 USE PRE-INITIALIZED PIPELINE (or create on-demand if not provided)
+            if self.noise_pipeline:
+                # Use singleton pipeline (cached, no overhead)
+                noise_pipeline = self.noise_pipeline
+                logger.debug(f"[STTProcessor]    Using pre-initialized noise pipeline")
+            else:
+                # Fallback: create pipeline (slower, ~50-100ms per call)
+                from src.stt.noise_cancellation import get_noise_cancellation_pipeline
+                noise_pipeline = get_noise_cancellation_pipeline(
+                    enable_gate=True,
+                    enable_spectral=True,
+                    enable_vad=True,
+                    noise_factor=0.8
+                )
+                logger.debug(f"[STTProcessor]    Created on-demand noise pipeline (slower fallback)")
             
             # 🔥 CRITICAL FIX: Pass sample_rate=8000 (from buffer/RTP input)
             processed_audio, noise_stats = noise_pipeline.process(audio_data, sample_rate=8000)
@@ -384,16 +404,17 @@ class STTProcessor:
 class STTBatchProcessor:
     """Batch STT processor for processing multiple buffers"""
     
-    def __init__(self, config: STTConfig, max_concurrent: int = 5):
+    def __init__(self, config: STTConfig, max_concurrent: int = 5, noise_pipeline=None):
         """Initialize batch processor
         
         Args:
             config: STT configuration
             max_concurrent: Maximum concurrent processing
+            noise_pipeline: Optional pre-initialized NoiseCancellationPipeline (reused across calls)
         """
         self.config = config
         self.max_concurrent = max_concurrent
-        self.processor = STTProcessor(config)
+        self.processor = STTProcessor(config, noise_pipeline=noise_pipeline)  # 🔥 Pass pipeline
         
         logger.info(f"[STTBatchProcessor] Initialized: max_concurrent={max_concurrent}")
     
