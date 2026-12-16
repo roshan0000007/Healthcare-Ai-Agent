@@ -16,7 +16,15 @@ logger = logging.getLogger(__name__)
 
 # Initialize clients
 groq_client = Groq(api_key=GROQ_API_KEY)
-redis_client = redis.Redis(host=REDIS_HOST, port=REDIS_PORT, decode_responses=True)
+
+# Initialize Redis with password if provided
+from src.config import REDIS_PASSWORD
+redis_client = redis.Redis(
+    host=REDIS_HOST, 
+    port=REDIS_PORT, 
+    password=REDIS_PASSWORD if REDIS_PASSWORD else None,
+    decode_responses=True
+)
 
 
 class TenantResolver:

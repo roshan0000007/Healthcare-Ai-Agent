@@ -132,8 +132,13 @@ def process_turn(call_id):
             if session_mgr:
                 # For synchronous context, try to get from Redis directly
                 import redis
-                from src.config import REDIS_HOST, REDIS_PORT
-                redis_client = redis.Redis(host=REDIS_HOST, port=REDIS_PORT, decode_responses=True)
+                from src.config import REDIS_HOST, REDIS_PORT, REDIS_PASSWORD
+                redis_client = redis.Redis(
+                    host=REDIS_HOST, 
+                    port=REDIS_PORT, 
+                    password=REDIS_PASSWORD if REDIS_PASSWORD else None,
+                    decode_responses=True
+                )
                 call_session = redis_client.hgetall(f"call:{call_id}")
                 if call_session:
                     locked_language = call_session.get("language_locked")
@@ -217,8 +222,13 @@ def process_turn(call_id):
         
         # Update conversation history in Redis
         import redis
-        from src.config import REDIS_HOST, REDIS_PORT
-        redis_client = redis.Redis(host=REDIS_HOST, port=REDIS_PORT, decode_responses=True)
+        from src.config import REDIS_HOST, REDIS_PORT, REDIS_PASSWORD
+        redis_client = redis.Redis(
+            host=REDIS_HOST, 
+            port=REDIS_PORT, 
+            password=REDIS_PASSWORD if REDIS_PASSWORD else None,
+            decode_responses=True
+        )
         redis_client.hset(f"call:{call_id}", mapping={
             'conversation_history': json.dumps(conversation_history),
             'turn_count': str(turn_number),
