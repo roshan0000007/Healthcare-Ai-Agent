@@ -729,7 +729,7 @@ class ReceptionistFlow:
             
             audio_session = await get_audio_session(self.call_id)
             if audio_session and not audio_session.audio_input_gated:
-                audio_session.gate_audio_input()
+                await audio_session.gate_audio_input_atomic()
                 logger.info(f"[ReceptionistFlow] 🔇 Audio input GATED JUST BEFORE transmission")
             
             # ========== STEP 3: SEND AUDIO VIA RTP ==========
