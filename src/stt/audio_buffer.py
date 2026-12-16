@@ -260,6 +260,8 @@ class AudioStreamBuffer:
     def delete_buffer(self, call_id: str) -> bool:
         """Delete buffer for call
         
+        🔥 FIX #2: Zero memory before deletion to prevent data leakage
+        
         Args:
             call_id: Unique call identifier
         
@@ -267,8 +269,10 @@ class AudioStreamBuffer:
             True if deleted, False if not found
         """
         if call_id in self.buffers:
+            # 🔥 FIX #2: Call clear() to zero memory before deleting
+            self.buffers[call_id].clear()
             del self.buffers[call_id]
-            logger.info(f"[AudioStreamBuffer] Deleted buffer for {call_id}")
+            logger.info(f"[AudioStreamBuffer] Deleted buffer for {call_id} (memory cleared)")
             return True
         
         return False

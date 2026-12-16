@@ -16,9 +16,14 @@ class AudioFilter:
     """Advanced audio filtering for healthcare queries"""
     
     # Energy thresholds for silence/noise detection
-    SILENCE_THRESHOLD = -40  # dB (very quiet = silence)
-    NOISE_THRESHOLD = -25    # dB (quiet = background noise)
-    SPEECH_THRESHOLD = -15   # dB (normal speech)
+    # NOTE: These are BASELINES only - actual threshold is adaptive based on audio characteristics
+    SILENCE_THRESHOLD = -40  # dB baseline (very quiet = silence)
+    NOISE_THRESHOLD = -25    # dB baseline (quiet = background noise)
+    SPEECH_THRESHOLD = -15   # dB baseline (normal speech)
+    
+    # Adaptive threshold calculation parameters
+    ADAPTIVE_PERCENTILE = 25  # Use 25th percentile of frame energies as noise floor
+    ADAPTIVE_BOOST = 5        # dB above noise floor for speech detection
     
     # Medical terminology keywords
     MEDICAL_KEYWORDS = {
@@ -73,9 +78,75 @@ class AudioFilter:
             return -100
     
     @staticmethod
-    def remove_silence_frames(audio_data: np.ndarray, sr: int = 8000, threshold_db: float = -40) -> np.ndarray:
+    def calculate_adaptive_silence_threshold(audio_data: np.ndarray, sr: int = 8000) -> float:
         """
-        Remove silent frames from audio
+        Calculate adaptive silence threshold based on actual audio characteristics.
+        
+        Instead of using a fixed -40dB threshold, analyze the first 1-2 seconds
+        to determine the noise floor, then set threshold relative to that.
+        
+        Process:
+        1. Calculate energy of each 20ms frame in first 1-2 seconds
+        2. Find 25th percentile (assume quietest 25% is mostly noise/silence)
+        3. Add 5dB boost to get speech detection threshold
+        
+        This handles:
+        - Medical facilities with variable background noise
+        - Quiet morning vs. busy daytime
+        - Air conditioning, beeping equipment, etc.
+        
+        Args:
+            audio_data: Audio samples
+            sr: Sample rate
+            
+        Returns:
+            Adaptive silence threshold in dB
+        """
+        try:
+            # Analyze first 1-2 seconds to establish noise floor
+            analysis_duration_samples = int(sr * min(2.0, len(audio_data) / sr))
+            analysis_window = audio_data[:analysis_duration_samples]
+            
+            # Calculate energy of each 20ms frame
+            frame_size = int(sr * 0.02)  # 20ms frames
+            frame_energies = []
+            
+            for i in range(0, len(analysis_window) - frame_size, frame_size):
+                frame = analysis_window[i:i + frame_size]
+                frame_energy = AudioFilter.detect_energy_level(frame, sr)
+                frame_energies.append(frame_energy)
+            
+            if not frame_energies:
+                logger.warning("[AudioFilter] Could not calculate frame energies, using default threshold")
+                return AudioFilter.SILENCE_THRESHOLD
+            
+            # Use 25th percentile as noise floor
+            noise_floor = np.percentile(frame_energies, AudioFilter.ADAPTIVE_PERCENTILE)
+            adaptive_threshold = noise_floor + AudioFilter.ADAPTIVE_BOOST
+            
+            # Ensure threshold doesn't go too low
+            adaptive_threshold = max(adaptive_threshold, -60)  # At least -60dB
+            # Ensure threshold doesn't go too high
+            adaptive_threshold = min(adaptive_threshold, -15)  # At most -15dB
+            
+            logger.info(f"[AudioFilter] 📊 Adaptive threshold calculation:")
+            logger.info(f"[AudioFilter]    Frame energies: min={min(frame_energies):.1f}dB, max={max(frame_energies):.1f}dB, median={np.median(frame_energies):.1f}dB")
+            logger.info(f"[AudioFilter]    Noise floor (25th percentile): {noise_floor:.1f}dB")
+            logger.info(f"[AudioFilter]    ✅ Adaptive silence threshold: {adaptive_threshold:.1f}dB (up from fixed -40dB)")
+            
+            return adaptive_threshold
+            
+        except Exception as e:
+            logger.error(f"[AudioFilter] Error calculating adaptive threshold: {e}, using default")
+            return AudioFilter.SILENCE_THRESHOLD
+    
+    @staticmethod
+    def remove_silence_frames(audio_data: np.ndarray, sr: int = 8000, threshold_db: float = None) -> np.ndarray:
+        """
+        Remove silent frames from audio using ADAPTIVE thresholding.
+        
+        CRITICAL FIX: Instead of fixed -40dB threshold that destroys speech in quiet environments,
+        analyze the actual audio to determine the noise floor and set threshold accordingly.
         
         Silent frames = energy below threshold
         Keeps only frames with actual speech
@@ -83,17 +154,33 @@ class AudioFilter:
         Args:
             audio_data: Audio samples
             sr: Sample rate
-            threshold_db: Silence threshold in dB
+            threshold_db: Silence threshold in dB. If None, calculate adaptively.
             
         Returns:
-            Audio without silence frames
+            Audio without silence frames (or original if no frames removed)
         """
         try:
+            if len(audio_data) == 0:
+                logger.warning("[AudioFilter] Empty audio, cannot remove silence")
+                return audio_data
+            
+            # Use adaptive threshold if not specified
+            if threshold_db is None:
+                threshold_db = AudioFilter.calculate_adaptive_silence_threshold(audio_data, sr)
+                logger.info(f"[AudioFilter] Using adaptive threshold: {threshold_db:.1f}dB")
+            else:
+                logger.info(f"[AudioFilter] Using provided threshold: {threshold_db:.1f}dB")
+            
             # Frame-based processing (20ms frames)
             frame_size = int(sr * 0.02)  # 20ms @ 8kHz = 160 samples
             num_frames = len(audio_data) // frame_size
             
+            if num_frames == 0:
+                logger.warning("[AudioFilter] Audio too short for frame-based processing")
+                return audio_data
+            
             filtered_audio = []
+            silence_count = 0
             
             for i in range(num_frames):
                 frame_start = i * frame_size
@@ -107,16 +194,24 @@ class AudioFilter:
                 if frame_energy > threshold_db:
                     filtered_audio.extend(frame)
                 else:
-                    logger.debug(f"[AudioFilter] Frame {i}: Silence detected ({frame_energy:.1f}dB < {threshold_db}dB), removed")
+                    silence_count += 1
+                    logger.debug(f"[AudioFilter] Frame {i}: Silence detected ({frame_energy:.1f}dB < {threshold_db:.1f}dB), removed")
             
             filtered_audio = np.array(filtered_audio, dtype=np.float32)
-            reduction_percent = (1 - len(filtered_audio) / len(audio_data)) * 100
+            reduction_percent = (silence_count / num_frames) * 100 if num_frames > 0 else 0
+            
+            if len(filtered_audio) == 0:
+                logger.warning(f"[AudioFilter] ⚠️  ALL FRAMES removed as silence! Original: {len(audio_data)} samples")
+                logger.warning(f"[AudioFilter]    This suggests threshold {threshold_db:.1f}dB is too high.")
+                logger.warning(f"[AudioFilter]    Returning ORIGINAL audio (no silence removal)")
+                return audio_data  # 🔥 CRITICAL FIX: Return original if everything is filtered
             
             logger.info(f"[AudioFilter] ✅ Silence removal: {len(audio_data)} → {len(filtered_audio)} samples ({reduction_percent:.1f}% removed)")
             return filtered_audio
             
         except Exception as e:
             logger.error(f"[AudioFilter] Error removing silence: {e}")
+            logger.warning(f"[AudioFilter] Returning original audio due to error")
             return audio_data
     
     @staticmethod
@@ -267,9 +362,10 @@ class AudioFilter:
             else:
                 audio = audio_data
             
-            # Stage 1: Remove silence
-            audio = AudioFilter.remove_silence_frames(audio, sr, threshold_db=-40)
-            logger.info(f"[AudioFilter]    After silence removal: {len(audio)} samples")
+            # Stage 1: Remove silence (now using ADAPTIVE threshold)
+            audio_before_silence = audio
+            audio = AudioFilter.remove_silence_frames(audio, sr)  # Uses adaptive threshold
+            logger.info(f"[AudioFilter]    After silence removal: {len(audio_before_silence)} → {len(audio)} samples")
             
             # Stage 2: Remove background noise
             audio = AudioFilter.remove_background_noise(audio, sr)

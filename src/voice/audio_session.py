@@ -4,6 +4,7 @@ Manages language selection, locking, and state for individual call sessions
 """
 
 import logging
+import asyncio
 from typing import Optional, Dict
 from datetime import datetime
 
@@ -38,6 +39,9 @@ class AudioSession:
         self.audio_input_gated = True  # Start with audio input gated (muted)
         self.created_at = datetime.utcnow()
         self.language_selected_at: Optional[datetime] = None
+        
+        # 🔥 FIX #9: Add asyncio.Lock to prevent race conditions on audio gate changes
+        self.audio_gate_lock = asyncio.Lock()
         
         logger.info(f"[AudioSession] Created for {call_id}: language={language}, gated=True")
     
@@ -102,6 +106,25 @@ class AudioSession:
         logger.debug(f"[AudioSession] Audio input already unblocked for {self.call_id}")
         return True
     
+    async def unlock_audio_input_atomic(self) -> bool:
+        """
+        🔥 FIX #9: Atomically unblock audio input using asyncio.Lock.
+        
+        Prevents race condition where multiple coroutines (DTMF handler + orchestrator)
+        try to unblock audio simultaneously.
+        
+        Returns:
+            True if successful
+        """
+        async with self.audio_gate_lock:
+            if self.audio_input_gated:
+                self.audio_input_gated = False
+                logger.info(f"[AudioSession] 🔓 Audio input UNBLOCKED (atomic) for {self.call_id}")
+                return True
+            
+            logger.debug(f"[AudioSession] Audio input already unblocked for {self.call_id}")
+            return True
+    
     def gate_audio_input(self) -> bool:
         """
         Block audio input (before language is selected)
@@ -116,6 +139,24 @@ class AudioSession:
         
         logger.debug(f"[AudioSession] Audio input already blocked for {self.call_id}")
         return True
+    
+    async def gate_audio_input_atomic(self) -> bool:
+        """
+        🔥 FIX #9: Atomically block audio input using asyncio.Lock.
+        
+        Prevents race condition during TTS playback.
+        
+        Returns:
+            True if successful
+        """
+        async with self.audio_gate_lock:
+            if not self.audio_input_gated:
+                self.audio_input_gated = True
+                logger.info(f"[AudioSession] 🔒 Audio input BLOCKED (atomic) for {self.call_id}")
+                return True
+            
+            logger.debug(f"[AudioSession] Audio input already blocked for {self.call_id}")
+            return True
     
     def get_state(self) -> dict:
         """

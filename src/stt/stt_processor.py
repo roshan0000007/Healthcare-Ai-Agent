@@ -146,6 +146,17 @@ class STTProcessor:
                 logger.warning(f"[STTProcessor] ⚠️ No speech detected in audio (VAD confidence: {noise_stats.get('vad_confidence', 0):.2f})")
                 # Still try to process - VAD may be conservative
             
+            # 🔥 FIX #6: Check VAD confidence threshold
+            vad_confidence = noise_stats.get('vad_confidence', 1.0)
+            VAD_CONFIDENCE_THRESHOLD = 0.3  # Only process if at least 30% confident there's speech
+            
+            if vad_confidence < VAD_CONFIDENCE_THRESHOLD:
+                logger.warning(f"[STTProcessor] ⚠️ VAD confidence too low: {vad_confidence:.2f} < {VAD_CONFIDENCE_THRESHOLD}")
+                logger.warning(f"[STTProcessor]    Skipping STT - likely not caller speech")
+                return None  # Don't waste API call on noise
+            else:
+                logger.info(f"[STTProcessor]    ✅ VAD confidence acceptable: {vad_confidence:.2f} ≥ {VAD_CONFIDENCE_THRESHOLD}")
+            
             # Use processed audio for transcription
             audio_to_transcribe = processed_audio
             
@@ -263,18 +274,39 @@ class STTProcessor:
                         resample_ratio = len(resampled_audio) / len(audio_data) if len(audio_data) > 0 else 0
                         logger.info(f"[STTProcessor]    Resampling ratio: {resample_ratio:.2f}x (expected ~2.0x)")
                         
-                        # Create WAV wrapper for Sarvam API
-                        wav_buffer = io.BytesIO()
-                        with wave.open(wav_buffer, 'wb') as wav_file:
-                            wav_file.setnchannels(1)           # Mono
-                            wav_file.setsampwidth(2)           # 16-bit
-                            wav_file.setframerate(16000)       # 16kHz
-                            wav_file.writeframes(resampled_audio)
-                        
-                        wav_bytes = wav_buffer.getvalue()
-                        
-                        logger.info(f"[STTProcessor] ✅ Created WAV wrapper: {len(wav_bytes)} bytes")
-                        logger.info(f"[STTProcessor]    Format: WAV, 16-bit mono @ 16kHz")
+                        # 🔥 FIX #7: Validate resampling ratio is sane
+                        # 16kHz has 2x the samples of 8kHz, so ratio should be ~2.0
+                        # Allow ±10% tolerance (1.8x to 2.2x)
+                        if resample_ratio < 1.8 or resample_ratio > 2.2:
+                            logger.warning(f"[STTProcessor] ⚠️  Unexpected resampling ratio: {resample_ratio:.2f}x (expected ~2.0x)")
+                            if resample_ratio < 0.5:
+                                logger.error(f"[STTProcessor] ❌ Resampling failed catastrophically: {resample_ratio:.2f}x ratio suggests audio loss")
+                                wav_bytes = None
+                            else:
+                                logger.info(f"[STTProcessor]    Proceeding despite ratio anomaly (may indicate slight sample loss/gain)")
+                                # Create WAV wrapper for Sarvam API
+                                wav_buffer = io.BytesIO()
+                                with wave.open(wav_buffer, 'wb') as wav_file:
+                                    wav_file.setnchannels(1)           # Mono
+                                    wav_file.setsampwidth(2)           # 16-bit
+                                    wav_file.setframerate(16000)       # 16kHz
+                                    wav_file.writeframes(resampled_audio)
+                                
+                                wav_bytes = wav_buffer.getvalue()
+                                logger.info(f"[STTProcessor] ✅ Created WAV wrapper: {len(wav_bytes)} bytes")
+                        else:
+                            logger.info(f"[STTProcessor]    ✅ Resampling ratio within acceptable range")
+                            # Create WAV wrapper for Sarvam API
+                            wav_buffer = io.BytesIO()
+                            with wave.open(wav_buffer, 'wb') as wav_file:
+                                wav_file.setnchannels(1)           # Mono
+                                wav_file.setsampwidth(2)           # 16-bit
+                                wav_file.setframerate(16000)       # 16kHz
+                                wav_file.writeframes(resampled_audio)
+                            
+                            wav_bytes = wav_buffer.getvalue()
+                            logger.info(f"[STTProcessor] ✅ Created WAV wrapper: {len(wav_bytes)} bytes")
+                            logger.info(f"[STTProcessor]    Format: WAV, 16-bit mono @ 16kHz")
                     else:
                         logger.error(f"[STTProcessor] ❌ Resampling returned empty audio")
                         wav_bytes = None
