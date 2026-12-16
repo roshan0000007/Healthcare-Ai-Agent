@@ -184,8 +184,9 @@ class TestPackageMatchingService:
             
             logger.debug(f"[ServiceMatch] Keyword matching: original='{caller_query}' → cleaned='{query_clean}'")
             
-            # 🔥 NEW: Hindi-to-English package name mapping
-            hindi_package_map = {
+            # 🔥 NEW: Hindi-to-English test/package name mapping (EXPANDED)
+            hindi_mapping = {
+                # Packages
                 'सुपर': 'super',
                 'executive': 'executive',
                 'exec': 'executive',
@@ -194,11 +195,22 @@ class TestPackageMatchingService:
                 'child': 'child',
                 'बाल': 'child',
                 'हृदय': 'heart',
+                # Tests (🔥 NEW: Added Hindi test names)
+                'शुगर': 'bs',  # Hindi "sugar" → Blood Sugar (BS)
+                'ईसीजी': 'ecg',  # Hindi "ECG" 
+                'ईकेजी': 'ecg',  # Alternate spelling
+                'थायराइड': 'tsh',  # Thyroid
+                'टीएसएच': 'tsh',  # TSH in Hindi
+                'सीबीसी': 'cbc',  # CBC in Hindi
+                'एचबीए1सी': 'hba1c',  # HbA1c in Hindi
+                'लिपिड': 'lipid',  # Lipid in Hindi
+                'किडनी': 'kft',  # Kidney → KFT
+                'यकृत': 'lft',  # Liver → LFT
             }
             
             # Apply hindi-to-english mapping
             normalized_query = query_lower
-            for hindi_word, english_equiv in hindi_package_map.items():
+            for hindi_word, english_equiv in hindi_mapping.items():
                 if hindi_word.lower() in normalized_query:
                     normalized_query = normalized_query.replace(hindi_word.lower(), english_equiv)
             
@@ -248,6 +260,12 @@ class TestPackageMatchingService:
                     score = TestPackageMatchingService._calculate_match_score(
                         filtered_query if filtered_query else normalized_query, test_name.lower()
                     )
+                    
+                    # 🔥 NEW: Also check test code (BS, CBC, TSH, ECG, etc.)
+                    score_code = TestPackageMatchingService._calculate_match_score(
+                        filtered_query if filtered_query else normalized_query, test.code.lower()
+                    )
+                    score = max(score, score_code)
                     
                     if score > best_score:
                         best_score = score
