@@ -206,17 +206,14 @@ class ConversationGuardrails:
                     confidence=0.95
                 )
             
-            # 4. Check phase max turns (🔥 SKIP for natural conversation queries)
+            # 4. Check phase max turns (🔥 PHASE 11 FIX: Don't auto-reroute, just log and continue)
             if not skip_qualification_check:
                 phase_rule = self.PHASE_RULES.get(self.current_phase)
                 if phase_rule and self.phase_turn_count[self.current_phase] > phase_rule['max_turns']:
-                    logger.warning(f"[ConvGuardrails] ⚠️  Max turns exceeded for {self.current_phase.value}")
-                    return GuardrailDecision(
-                        phase=self.current_phase,
-                        restriction=ResponseRestriction.REROUTE,
-                        reason=f"Max turns exceeded ({self.phase_turn_count[self.current_phase]}/{phase_rule['max_turns']})",
-                        action="reroute_to_operator"
-                    )
+                    logger.warning(f"[ConvGuardrails] ⚠️  Phase turn count high: {self.phase_turn_count[self.current_phase]}/{phase_rule['max_turns']}")
+                    logger.info(f"[ConvGuardrails] 📌 Continuing conversation (auto-transfer disabled in PHASE 11)")
+                    # 🔥 PHASE 11 FIX: Don't reroute, just continue conversation
+                    # Only log that we're in extended phase, but allow conversation to continue
             else:
                 logger.info(f"[ConvGuardrails] ⏭️  Skipping qualification phase checks (natural conversation)")
             
@@ -234,11 +231,13 @@ class ConversationGuardrails:
         
         except Exception as e:
             logger.error(f"[ConvGuardrails] ❌ Error in response check: {e}")
+            # 🔥 PHASE 11 FIX: Don't reroute on error, continue conversation with ALLOW
             return GuardrailDecision(
                 phase=self.current_phase,
-                restriction=ResponseRestriction.REROUTE,
-                reason=f"Error checking response: {e}",
-                action="reroute_to_operator"
+                restriction=ResponseRestriction.ALLOW,
+                reason=f"Error checking response (allowing to continue): {e}",
+                action="send_response",
+                confidence=0.5
             )
     
     def _analyze_query_context(self, caller_input: str) -> QueryContext:

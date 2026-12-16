@@ -267,13 +267,16 @@ async def start_conversation_orchestrator(call_id: str, language: str = "en") ->
                     continue
                 
                 elif guardrail_decision.restriction == ResponseRestriction.REROUTE:
-                    logger.warning(f"[ConvOrch] 🔀 Rerouting to operator: {guardrail_decision.reason}")
+                    logger.warning(f"[ConvOrch] 🔀 Reroute request (not implemented): {guardrail_decision.reason}")
+                    # 🔥 PHASE 11 FIX: Don't break out of loop or transfer call
+                    # Instead, continue conversation and ask clarifying question
+                    followup = guardrail_decision.details.get('suggested_followup', 
+                                                            "Could you provide more details?")
                     await receptionist._synthesize_and_send(
-                        "I'll transfer you to our customer service team.",
-                        purpose="transfer_prompt"
+                        followup,
+                        purpose="clarification"
                     )
-                    # In production, trigger operator transfer
-                    break
+                    continue
                 
                 elif guardrail_decision.restriction == ResponseRestriction.CLARIFY:
                     logger.info(f"[ConvOrch] ❓ Requesting clarification: {guardrail_decision.reason}")

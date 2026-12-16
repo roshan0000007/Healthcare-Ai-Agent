@@ -1,0 +1,2196 @@
+================================================================================
+        APOLLO HEALTHCARE VOICE AI AGENT - SYSTEM ARCHITECTURE
+================================================================================
+
+PROJECT: Apollo Healthcare Automated Voice Booking System
+VERSION: 2.1
+LAST UPDATED: December 15, 2026
+STATUS: Production
+
+================================================================================
+EXECUTIVE SUMMARY
+================================================================================
+
+Apollo Healthcare is a sophisticated voice-driven healthcare booking system that
+orchestrates incoming calls through a multi-layered architecture. The system:
+
+✓ Receives incoming calls from Asterisk PBX via ARI WebSocket
+✓ Provides multilingual support (English, Hindi, Bengali) via DTMF selection
+✓ Implements noise-cancellation STT pipeline (Sarvam AI)
+✓ Processes speech with LLM conversation engine (Groq)
+✓ Manages booking workflows with state machines
+✓ Stores conversations persistently in MySQL
+✓ Uses Redis for session state management (1-hour TTL)
+✓ Employs ChromaDB vector database for semantic knowledge retrieval
+✓ Supports multi-tenant deployment with complete data isolation
+
+CORE STACK:
+  • VoIP: Asterisk + ARI WebSocket + RTP/UDP
+  • Speech: Sarvam AI (STT/TTS with noise cancellation)
+  • LLM: Groq (openai/gpt-oss-20b) - 400ms latency
+  • Knowledge: ChromaDB vector database
+  • State: Redis (1-hour TTL sessions)
+  • Data: MySQL 8.0 (multi-tenant schema)
+  • Framework: Flask + asyncio
+
+================================================================================
+SECTION 1: SYSTEM COMPONENTS OVERVIEW
+================================================================================
+
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                        HIGH-LEVEL ARCHITECTURE                             │
+├─────────────────────────────────────────────────────────────────────────────┤
+│                                                                             │
+│  ASTERISK PBX                           PYTHON APPLICATION                 │
+│  ┌──────────────┐                       ┌──────────────────────────┐       │
+│  │  Incoming    │  DTMF Menu            │  Flask REST API          │       │
+│  │  Call (DID)  ├──────────────────────┤  Port: 8118              │       │
+│  └──────────────┘                       │                          │       │
+│        │                                │  ┌────────────────┐      │       │
+│        │                                │  │ Call Handler   │      │       │
+│        └───── ARI WebSocket ────────────┤  ├────────────────┤      │       │
+│                                         │  │ STT Pipeline   │      │       │
+│        RTP Frames                       │  ├────────────────┤      │       │
+│        (Audio I/O)                      │  │ LLM Orchestr.  │      │       │
+│        ┌────────┬──────────┬──────────┐ │  ├────────────────┤      │       │
+│        │        │          │          │ │  │ TTS Synthesis  │      │       │
+│        │        │          │          │ │  ├────────────────┤      │       │
+│    ExternalMedia           │          │ │  │ Booking Workflow       │       │
+│    Channel                 │          │ │  └────────────────┘      │       │
+│                            │          │ │                          │       │
+│                            │          │ └──────────────────────────┘       │
+│                            │          │                                    │
+│  RTP UDP Stream            │          │   EXTERNAL SERVICES               │
+│  8000 Hz ULAW              │          │   ┌────────────────────────┐      │
+│  ◄─────────────────────────┤          └──┤│ Sarvam AI (STT/TTS)    │      │
+│  ──────────────────────────►          ┌──┤│ Groq LLM               │      │
+│                            │          │  │ Vector DB (ChromaDB)   │      │
+│                            └──────────┤  │ MySQL Database         │      │
+│                                       │  │ Redis Sessions         │      │
+│                                       └──┤────────────────────────┤      │
+│                                                                  │       │
+└─────────────────────────────────────────────────────────────────────────────┘
+
+================================================================================
+SECTION 2: CALL LIFECYCLE FLOW
+================================================================================
+
+2.1 INCOMING CALL SEQUENCE (0-2 seconds)
+─────────────────────────────────────────
+
+STEP 1: ARI EVENT HANDLER (ari_event_handler.py - handle_stasis_start)
+├─ ARI WebSocket receives StasisStart event
+├─ Extract: DNID (destination number), caller_id, channel_id
+├─ Resolve DNID → Tenant ID via configuration lookup
+│
+│ ORCHESTRATION: 8-Stage Setup
+│
+├─ STAGE 1: Answer Caller Channel
+│  └─ ARI.channels.answer(channel_id)
+│     Result: Caller hears dial tone
+│
+├─ STAGE 2: Initialize Call Session (CallHandler.on_call_start)
+│  ├─ Normalize caller number: 9876543210 → +919876543210
+│  ├─ Create Redis session (TTL: 3600 seconds)
+│  ├─ Create DB CallLog entry
+│  ├─ Patient lookup: Check if existing patient
+│  ├─ Create AudioSession (gated - blocks audio during DTMF)
+│  ├─ Create MediaSession (RTP UDP ready)
+│  ├─ Create STTSession (audio buffer initialized)
+│  └─ Result: All systems ready for call
+│
+├─ STAGE 3: Create Mixing Bridge
+│  └─ ARI.bridges.create(type='mixing')
+│     Result: Audio bridge allocated
+│
+├─ STAGE 4: Add Caller Channel to Bridge
+│  └─ ARI.bridges.add_channel(bridge_id, channel_id)
+│     Result: Caller audio connected to bridge
+│
+├─ STAGE 5: Allocate RTP Port
+│  ├─ MediaService.allocate_rtp_port()
+│  ├─ Select available port from range 10000-40000
+│  └─ Result: UDP port reserved for media
+│
+├─ STAGE 6: Create ExternalMedia Channel
+│  ├─ ARI.channels.create(
+│  │    type='external_media',
+│  │    external_host='192.168.1.100:allocated_port',
+│  │    format='ulaw'
+│  │  )
+│  └─ Result: ExternalMedia channel created
+│
+├─ STAGE 7: Wait for ExternalMedia StasisStart
+│  ├─ Asyncio.Event to synchronize
+│  ├─ Timeout: 5 seconds
+│  └─ Result: ExternalMedia ready
+│
+└─ STAGE 8: Add ExternalMedia to Bridge
+   └─ ARI.bridges.add_channel(bridge_id, external_media_id)
+      Result: Python ↔ Asterisk RTP connected
+
+OUTCOME: Call bridged, RTP stream active, ready for DTMF menu
+
+─────────────────────────────────────────────────────────────────────────────
+
+2.2 LANGUAGE SELECTION (2-5 seconds)
+─────────────────────────────────────
+
+DTMF MENU PLAYBACK (handle_channel_dtmf_received - awaits digit 1/2/3):
+
+BACKGROUND TASK (async):
+├─ Play cached "Welcome to Apollo Healthcare" (100ms)
+├─ Natural pause (500ms)
+├─ Play "Press 1 for English, 2 for Hindi, 3 for Bengali"
+└─ System ready for digit input (audio still GATED)
+
+CUSTOMER PRESSES DIGIT "1":
+
+ARI EVENT: ChannelDtmfReceived
+├─ handle_channel_dtmf_received() triggered
+├─ Extract digit: "1"
+│
+│ IDEMPOTENCY CHECK:
+│ if language_already_locked: return  ← Prevents duplicates
+│
+├─ DTMF → Language: 1="en", 2="hi", 3="bn"
+├─ Lock language in Redis: language_locked = True
+├─ Audio input UNGATED (listening now active)
+│
+│ BACKGROUND TASKS:
+│
+├─ Play cached opener audio (100ms)
+├─ Generate personalized greeting:
+│  ├─ Lookup patient name from DB
+│  ├─ Sarvam TTS: "Welcome back, Ramesh!"
+│  ├─ Timeout: 1.2 seconds
+│  └─ Play via RTP
+│
+└─ Start ConversationOrchestrator (main loop begins)
+
+OUTCOME: Language locked, listening active, greeting played
+
+─────────────────────────────────────────────────────────────────────────────
+
+2.3 MAIN CONVERSATION LOOP (5-N seconds)
+─────────────────────────────────────────
+
+ConversationOrchestrator implements 8-step loop:
+
+STEP 1: Wait for Complete Utterance
+├─ Accumulate audio frames from RTP stream
+├─ Frame detection:
+│  ├─ Noise gate: Remove sub-threshold frames (< 0.02 amplitude)
+│  ├─ Spectral subtraction: FFT-based noise reduction (512-point)
+│  ├─ Speaker isolation RNN: Isolate human speech from background
+│  ├─ VAD (Voice Activity Detection): Energy + zero-cross-rate
+│  └─ Silence timeout: 500ms of silence = end utterance
+│
+├─ Utterance complete when:
+│  ├─ Minimum 200ms of speech detected AND
+│  └─ 500ms of silence detected
+│
+└─ Return audio blob for transcription
+
+STEP 2: Transcribe Utterance (STT)
+├─ Call Sarvam STT API (single call, NOT streaming):
+│  ├─ Audio buffer (audio blob)
+│  ├─ Language: "en" (from locked language)
+│  ├─ Sample rate: 8000 Hz
+│  └─ Expected return: speech text + confidence
+│
+├─ Confidence check:
+│  ├─ Confidence >= 0.6? Continue to Step 3
+│  └─ Confidence < 0.6? Ask repeat: "Could you please repeat that?"
+│
+└─ Update STT session language
+
+STEP 3: Apply Guardrails
+├─ STT confidence >= 0.65? (double-check)
+├─ Query ambiguity analysis (is meaning clear?)
+├─ Max 3 clarification attempts
+└─ Continue to ReceptionistFlow if passed
+
+STEP 4: Route to Appropriate Handler (ReceptionistFlow)
+├─ Detect Intent:
+│  ├─ Greeting query? → _generate_greeting_response()
+│  ├─ Booking intent? → BookingWorkflowOrchestrator
+│  ├─ Information inquiry? → Semantic search + LLM
+│  └─ General inquiry? → FAQ search + LLM
+│
+├─ Build LLM context:
+│  ├─ Vector DB semantic search (tests/packages/FAQ)
+│  ├─ Retrieve conversation history from Redis
+│  ├─ Build system prompt with database context
+│  └─ Inject real data (prices, services)
+│
+└─ Ready for LLM processing
+
+STEP 5: LLM Processing (ConversationManager)
+├─ ConversationManager.process_message():
+│  ├─ System prompt: Receptionist role + database context
+│  ├─ Conversation history: Previous 5-10 turns
+│  ├─ Current caller text
+│  └─ Optional routing context (flags)
+│
+├─ Call Groq LLM:
+│  ├─ Model: openai/gpt-oss-20b
+│  ├─ Token limit: 256 (real-time optimization)
+│  ├─ Temperature: 0.3 (deterministic)
+│  └─ Expected latency: 400-600ms
+│
+├─ Receive response text
+├─ Update conversation history in Redis
+└─ Continue to response validation
+
+STEP 6: Response Validation (Guardrails)
+├─ Check if response is allowed:
+│  ├─ Booking outside hours? → Block, suggest alternatives
+│  ├─ Sensitive health info? → Mask, provide general info
+│  ├─ Hallucinated service? → Reject, ask for clarification
+│  └─ All else? → Continue to TTS
+│
+└─ Validated response ready
+
+STEP 7: TTS Synthesis & RTP Transmission
+├─ Prepare response text:
+│  ├─ Strip SSML tags (Sarvam doesn't support XML)
+│  ├─ Remove filler words: "uh", "like", "you know"
+│  └─ Aggressive compression: 75% reduction
+│
+├─ Gate audio input:
+│  ├─ audio_session.gate_audio_input_atomic()
+│  ├─ Prevents caller voice from being mixed with TTS
+│  └─ Buffering continues in background, but not transcribed
+│
+├─ Call Sarvam TTS:
+│  ├─ Language: "en" (from locked language)
+│  ├─ Voice: "priya" (female, receptionist)
+│  ├─ Sample rate output: 16000 Hz
+│  └─ Expected return: WAV audio bytes
+│
+├─ Audio processing:
+│  ├─ Resampler: 16000 Hz → 8000 Hz (single instance in pipeline)
+│  ├─ Codec: ULAW (Asterisk standard)
+│  ├─ Frame size: 160 samples = 20ms @ 8kHz = 640 bytes
+│  ├─ RTP timestamp increment: 160 per frame
+│  └─ Sequence number increment: 1 per frame
+│
+├─ Send via RTP:
+│  ├─ Build RTP headers for each frame
+│  ├─ Destination: Asterisk ExternalMedia port
+│  ├─ Track response_id (UUID) for duplicate prevention
+│  ├─ Monitor frames_sent counter
+│  └─ Expected duration: 1-3 seconds
+│
+├─ Ungate audio input:
+│  ├─ Wait for TTS complete
+│  ├─ Add 150ms natural pause
+│  └─ audio_session.unlock_audio_input_atomic()
+│
+└─ Audio playback complete
+
+STEP 8: Loop Continue
+├─ Save updated session to Redis
+├─ Increment turn counter
+├─ Go back to STEP 1 (wait for next utterance)
+└─ Repeat until call ends or booking completes
+
+─────────────────────────────────────────────────────────────────────────────
+
+2.4 BOOKING WORKFLOW STATE MACHINE
+───────────────────────────────────
+
+BookingWorkflowOrchestrator manages 6 phases:
+
+ENTRY:
+├─ Initialize booking session
+├─ Retrieve caller number from Redis
+├─ Lookup patient by phone in DB
+│  ├─ Found → existing_patient = True, skip to service selection
+│  └─ Not found → new_patient = True, start from name collection
+│
+└─ Save booking state to Redis
+
+─────────────────────────────────────────────────────────────────────────────
+
+PHASE 1: PATIENT INFORMATION (if new patient)
+├─ Ask: "Could you please provide your name?"
+├─ Extract: patient_name from response
+├─ Ask: "How old are you?"
+├─ Extract: patient_age from response
+├─ Ask: "Are you Male or Female?"
+├─ Extract: patient_gender from response
+├─ Create Patient record in DB
+└─ Transition → PHASE 2
+
+─────────────────────────────────────────────────────────────────────────────
+
+PHASE 2: SERVICE SELECTION
+├─ Ask: "Which service would you like to book?"
+├─ Show available options:
+│  ├─ Individual tests: CBC (₹299), BST (₹199), LP (₹399)
+│  ├─ Packages: Executive (₹5000), Premium (₹8000)
+│  └─ Wellness packages: Health Checkup, Full Body
+│
+├─ Extract: selected_service from response
+│  ├─ Semantic search if ambiguous
+│  ├─ Validate service exists in DB
+│  └─ Retrieve service details (price, home_ok flag)
+│
+├─ Store: selected_service, service_price
+└─ Transition → PHASE 3
+
+─────────────────────────────────────────────────────────────────────────────
+
+PHASE 3: COLLECTION MODE
+├─ Check if service offers home collection
+├─ Ask: "Would you prefer home or center collection?"
+├─ Extract: collection_mode (home / center)
+├─ Store: collection_mode
+└─ Transition → PHASE 4
+
+─────────────────────────────────────────────────────────────────────────────
+
+PHASE 4: DATE SELECTION
+├─ Query Slot table for next 7 days:
+│  ├─ Tenant_id = current tenant
+│  ├─ Slot_date >= today
+│  ├─ Available slots > 0
+│  └─ Limit 7 results
+│
+├─ Format available dates:
+│  ├─ "Today (Jan 15)", "Tomorrow (Jan 16)", "Jan 17", etc.
+│  └─ Show only dates with available slots
+│
+├─ Ask: "Which date would you prefer?"
+├─ Extract: selected_date from response
+├─ Store: selected_date
+└─ Transition → PHASE 5
+
+─────────────────────────────────────────────────────────────────────────────
+
+PHASE 5: TIME SELECTION
+├─ Query Slot table for selected_date:
+│  ├─ Tenant_id = current tenant
+│  ├─ Slot_date = selected_date
+│  ├─ Slot_time ordered ASC
+│  └─ Available slots > 0
+│
+├─ Format available times:
+│  ├─ "09:00-10:00", "10:00-11:00", "11:00-12:00", etc.
+│  └─ Show up to 5 slots
+│
+├─ Ask: "Which time slot suits you?"
+├─ Extract: selected_time from response
+├─ Retrieve: Slot_id for confirmation
+├─ Store: selected_time, slot_id
+└─ Transition → PHASE 6
+
+─────────────────────────────────────────────────────────────────────────────
+
+PHASE 6: CONFIRMATION
+├─ Present booking summary:
+│  ├─ Patient: Ramesh Sharma (Age 42, M)
+│  ├─ Service: Complete Blood Count
+│  ├─ Price: ₹299
+│  ├─ Mode: Home Collection
+│  ├─ Date: Jan 16, 2024
+│  └─ Time: 09:00-10:00 AM
+│
+├─ Ask: "Should I confirm this booking?"
+├─ Customer confirms: "Yes"
+│
+├─ BookingWorkflowOrchestrator.confirm_and_persist_booking():
+│  ├─ Create Booking record:
+│  │  ├─ booking_ref: Generate unique reference (BK001-2024-0115)
+│  │  ├─ patient_id: From earlier lookup/creation
+│  │  ├─ tenant_id: Current tenant
+│  │  ├─ collection_mode: home
+│  │  ├─ collection_address: From patient record
+│  │  ├─ slot_id: From PHASE 5
+│  │  ├─ total_amount: ₹299
+│  │  └─ status: confirmed
+│  │
+│  ├─ Create BookingItem records:
+│  │  ├─ booking_id: From Booking record
+│  │  ├─ test_id: CBC test ID
+│  │  ├─ amount: ₹299
+│  │  └─ package_id: null (single test, not package)
+│  │
+│  ├─ Update Slot:
+│  │  ├─ booked_count++
+│  │  └─ available_count--
+│  │
+│  └─ DB commit (all or nothing transaction)
+│
+├─ Generate confirmation message:
+│  "Your booking is confirmed! Reference: BK001-2024-0115. 
+│   We'll send a technician to your home on Jan 16 between 09:00-10:00 AM."
+│
+├─ Play confirmation via TTS
+└─ END BOOKING WORKFLOW → Back to ReceptionistFlow
+
+─────────────────────────────────────────────────────────────────────────────
+
+2.5 CALL TERMINATION (Hangup)
+──────────────────────────────
+
+ASTERISK INITIATES HANGUP:
+├─ Customer hangs up handset OR
+├─ System detects no audio for 30 seconds (inactivity timeout)
+└─ Asterisk triggers StasisEnd event
+
+ARI EVENT HANDLER:
+├─ handle_stasis_end() triggered
+├─ ARI WebSocket receives StasisEnd
+└─ CallHandler.on_call_end() executed
+
+CALL_HANDLER.ON_CALL_END():
+├─ Idempotency guard: Check if already executed
+│  └─ if on_call_end_executed: return  ← Prevents duplicates
+│
+├─ Mark on_call_end_executed = True
+├─ Retrieve conversation from Redis
+├─ Build full transcript:
+│  ├─ Combine STT results + LLM responses
+│  ├─ Format: "Customer: ...\nAgent: ...\n..."
+│  └─ Include metadata: language, duration, tenant_id
+│
+├─ Save to Database:
+│  ├─ Update CallLog:
+│  │  ├─ duration_seconds: Actual call duration
+│  │  ├─ status: "completed"
+│  │  └─ ended_at: Timestamp
+│  │
+│  ├─ Create CallTurn records for each conversation turn:
+│  │  ├─ turn_number, caller_text, agent_response
+│  │  ├─ intent (booking, inquiry, greeting)
+│  │  ├─ language: en/hi/bn
+│  │  └─ timestamp
+│  │
+│  └─ Create Conversation record:
+│     ├─ call_id, tenant_id
+│     ├─ full_conversation_text (complete transcript)
+│     └─ timestamp
+│
+├─ Fire async background tasks (non-blocking):
+│  ├─ Release RTP port back to pool
+│  ├─ Close STT session
+│  ├─ Close TTS session
+│  ├─ Clear ARI channel mapping
+│  ├─ Log RTP statistics (frames_sent, frames_received)
+│  └─ Clean up temporary files
+│
+└─ Finally block: Always executes
+   ├─ Acknowledge call end
+   ├─ Log success/failure
+   └─ Return
+
+CALL LIFECYCLE COMPLETE
+
+================================================================================
+SECTION 3: DATABASE SCHEMA & MULTI-TENANT MODEL
+================================================================================
+
+3.1 DATABASE TABLES
+────────────────────
+
+TABLE: tenants (Multi-tenant organization)
+├─ id: INTEGER PRIMARY KEY
+├─ name: VARCHAR(255) - Organization name (Apollo Healthcare, Suraksha)
+├─ did: VARCHAR(50) UNIQUE - Incoming DID number
+├─ greeting_en: TEXT - Greeting in English
+├─ greeting_hi: TEXT - Greeting in Hindi
+├─ greeting_bn: TEXT - Greeting in Bengali
+├─ closing_en: TEXT - Closing message
+├─ closing_hi: TEXT
+├─ closing_bn: TEXT
+├─ status: VARCHAR(20) DEFAULT 'active'
+├─ created_at: TIMESTAMP
+└─ updated_at: TIMESTAMP
+
+─────────────────────────────────────────────────────────────────────────────
+
+TABLE: tests (Healthcare tests/diagnostics)
+├─ id: INTEGER PRIMARY KEY
+├─ tenant_id: INTEGER FK → tenants.id
+├─ code: VARCHAR(50) - Unique test code (CBC, BST, LP)
+├─ name_en: VARCHAR(255) - Test name in English
+├─ name_hi: VARCHAR(255) - Test name in Hindi
+├─ name_bn: VARCHAR(255) - Test name in Bengali
+├─ price: DECIMAL(10,2) - Test price
+├─ fasting_required: BOOLEAN DEFAULT FALSE
+├─ fasting_hours: INTEGER - If fasting required, duration
+├─ prep_instructions_en: TEXT - Preparation in English
+├─ prep_instructions_hi: TEXT - Preparation in Hindi
+├─ prep_instructions_bn: TEXT - Preparation in Bengali
+├─ collection_type: VARCHAR(50) DEFAULT 'blood' - blood, urine, imaging, etc.
+├─ home_ok: BOOLEAN DEFAULT TRUE - Can be collected at home?
+├─ active: BOOLEAN DEFAULT TRUE
+├─ created_at: TIMESTAMP
+└─ Indexes: (tenant_id, code), (home_ok)
+
+─────────────────────────────────────────────────────────────────────────────
+
+TABLE: packages (Test bundles/wellness programs)
+├─ id: INTEGER PRIMARY KEY
+├─ tenant_id: INTEGER FK → tenants.id
+├─ code: VARCHAR(50) - Package code (PKG001, EXEC, PREMIUM)
+├─ name_en: VARCHAR(255) - Package name
+├─ name_hi: VARCHAR(255)
+├─ name_bn: VARCHAR(255)
+├─ description_en: TEXT - Package description
+├─ description_hi: TEXT
+├─ description_bn: TEXT
+├─ price: DECIMAL(10,2) - Total package price
+├─ recommended_for_en: VARCHAR(255) - Recommended for who
+├─ recommended_for_hi: VARCHAR(255)
+├─ recommended_for_bn: VARCHAR(255)
+├─ service_type: ENUM('pathology','radiology','imaging','general_info','other')
+├─ active: BOOLEAN DEFAULT TRUE
+├─ created_at: TIMESTAMP
+└─ Indexes: (tenant_id, code), (service_type)
+
+─────────────────────────────────────────────────────────────────────────────
+
+TABLE: package_items (Tests included in each package)
+├─ id: INTEGER PRIMARY KEY
+├─ package_id: INTEGER FK → packages.id
+├─ test_id: INTEGER FK → tests.id
+├─ created_at: TIMESTAMP
+└─ Indexes: (package_id), (test_id)
+
+─────────────────────────────────────────────────────────────────────────────
+
+TABLE: patients (Patient records)
+├─ id: INTEGER PRIMARY KEY
+├─ tenant_id: INTEGER FK → tenants.id
+├─ mobile_e164: VARCHAR(20) UNIQUE - Phone in E.164 format (+919876543210)
+├─ name: VARCHAR(255)
+├─ age: INTEGER
+├─ gender: CHAR(1) - M/F
+├─ email: VARCHAR(255)
+├─ address: TEXT - Delivery address
+├─ pin_code: VARCHAR(10)
+├─ city: VARCHAR(100)
+├─ created_at: TIMESTAMP
+├─ updated_at: TIMESTAMP
+└─ Indexes: (tenant_id, mobile_e164), (mobile_e164)
+
+─────────────────────────────────────────────────────────────────────────────
+
+TABLE: slots (Available booking time slots)
+├─ id: INTEGER PRIMARY KEY
+├─ tenant_id: INTEGER FK → tenants.id
+├─ slot_date: DATE - Date of slot
+├─ slot_time: TIME - Start time (09:00)
+├─ collection_type: VARCHAR(50) - blood, imaging, etc.
+├─ available_count: INTEGER DEFAULT 10 - Capacity
+├─ booked_count: INTEGER DEFAULT 0 - Already booked
+├─ active: BOOLEAN DEFAULT TRUE
+├─ created_at: TIMESTAMP
+└─ Indexes: (tenant_id, slot_date, slot_time), (tenant_id, slot_date)
+
+─────────────────────────────────────────────────────────────────────────────
+
+TABLE: bookings (Completed or pending bookings)
+├─ id: INTEGER PRIMARY KEY
+├─ booking_ref: VARCHAR(50) UNIQUE - Reference (BK001-2024-0115)
+├─ tenant_id: INTEGER FK → tenants.id
+├─ call_id: VARCHAR(100) FK → call_logs.call_id
+├─ patient_id: INTEGER FK → patients.id
+├─ collection_mode: VARCHAR(20) DEFAULT 'center' - home / center
+├─ collection_address: TEXT - Where to collect
+├─ collection_pin: VARCHAR(10)
+├─ slot_id: INTEGER FK → slots.id
+├─ total_amount: DECIMAL(10,2)
+├─ status: VARCHAR(20) DEFAULT 'confirmed' - confirmed, completed, cancelled
+├─ created_at: TIMESTAMP
+├─ updated_at: TIMESTAMP
+└─ Indexes: (tenant_id, patient_id), (call_id), (booking_ref)
+
+─────────────────────────────────────────────────────────────────────────────
+
+TABLE: booking_items (Individual tests/packages in each booking)
+├─ id: INTEGER PRIMARY KEY
+├─ booking_id: INTEGER FK → bookings.id
+├─ test_id: INTEGER FK → tests.id (nullable if package)
+├─ package_id: INTEGER FK → packages.id (nullable if test)
+├─ amount: DECIMAL(10,2) - Item price
+├─ created_at: TIMESTAMP
+└─ Indexes: (booking_id)
+
+─────────────────────────────────────────────────────────────────────────────
+
+TABLE: call_logs (Call history records)
+├─ id: INTEGER PRIMARY KEY
+├─ call_id: VARCHAR(100) UNIQUE - Unique call identifier
+├─ tenant_id: INTEGER FK → tenants.id
+├─ dnid: VARCHAR(50) - Destination number
+├─ caller_number: VARCHAR(20) - Caller ID
+├─ language: VARCHAR(10) DEFAULT 'en' - Selected language
+├─ status: VARCHAR(20) DEFAULT 'initiated' - initiated, in_progress, completed
+├─ duration_seconds: INTEGER - Total call duration
+├─ notes: TEXT - Special notes
+├─ created_at: TIMESTAMP
+├─ ended_at: TIMESTAMP (NULL until call ends)
+└─ Indexes: (tenant_id), (call_id), (created_at)
+
+─────────────────────────────────────────────────────────────────────────────
+
+TABLE: call_turns (Conversation turns)
+├─ id: INTEGER PRIMARY KEY
+├─ call_id: VARCHAR(100) FK → call_logs.call_id
+├─ turn_number: INTEGER - Sequential turn number
+├─ caller_text: TEXT - What customer said (after STT)
+├─ agent_response: TEXT - What agent said (LLM output)
+├─ intent: VARCHAR(50) - booking, inquiry, greeting, etc.
+├─ language: VARCHAR(10)
+├─ confidence: FLOAT - STT confidence score
+├─ created_at: TIMESTAMP
+└─ Indexes: (call_id, turn_number)
+
+─────────────────────────────────────────────────────────────────────────────
+
+3.2 MULTI-TENANT ISOLATION PATTERN
+────────────────────────────────────
+
+Every single query filters by tenant_id:
+
+EXAMPLE:
+  Test query: SELECT * FROM tests WHERE tenant_id = 1 AND code = 'CBC'
+  
+  Result: Only returns tests for tenant 1 (Apollo Healthcare)
+          Tests from tenant 2 (Suraksha) are NEVER returned
+
+  Protection: If tenant_id parameter is missing or NULL, query returns NO rows
+              (not all rows - critical for security)
+
+IMPLEMENTATION IN CODE:
+  test = Test.query.filter_by(tenant_id=tenant_id, code='CBC').first()
+                    ^^^^^^^^^^^^^^^^^^^^^^^ MANDATORY filter
+
+MULTI-LANGUAGE PATTERN:
+  Each text field has 3 variants: field_en, field_hi, field_bn
+  
+  Retrieval:
+    lang = 'en'  # From language lock
+    name = getattr(test, f'name_{lang}') or test.name_en
+    
+  Result: Returns localized text in customer's language
+          Falls back to English if translation missing
+
+================================================================================
+SECTION 4: REDIS SESSION MANAGEMENT
+================================================================================
+
+4.1 SESSION STRUCTURE
+──────────────────────
+
+KEY PATTERN: call:{call_id}
+TTL: 3600 seconds (1 hour)
+TYPE: Redis HASH
+
+FIELDS:
+
+call_id: "1797311572.0"
+  └─ Unique Asterisk channel identifier
+
+user_id: 1
+  └─ Tenant ID (for multi-tenant isolation)
+
+language: "en"
+  └─ Locked language (en/hi/bn) after DTMF selection
+
+language_locked: true
+  └─ Boolean flag: has language been selected?
+
+conversation: JSON array
+  └─ Full conversation history
+     [
+       {"turn": 0, "speaker": "assistant", "text": "DTMF menu"},
+       {"turn": 1, "speaker": "customer", "text": "I want blood test"},
+       {"turn": 2, "speaker": "assistant", "text": "We have CBC..."},
+     ]
+
+patient_id: 42
+  └─ Retrieved from DB patient lookup by phone
+
+patient_status: "existing"
+  └─ existing / new (determines booking workflow path)
+
+caller_number: "+919876543210"
+  └─ Normalized caller phone in E.164 format
+
+on_call_end_executed: false
+  └─ Idempotency flag (prevents duplicate cleanup)
+
+booking_state: JSON
+  └─ Current booking workflow state (if in booking)
+     {
+       "phase": "SERVICE_SELECTION",
+       "patient_name": "Ramesh",
+       "selected_service": "CBC",
+       "collection_mode": "home"
+     }
+
+created_at: "2024-01-15T10:30:00Z"
+  └─ Timestamp of session creation
+
+─────────────────────────────────────────────────────────────────────────────
+
+4.2 SESSION LIFECYCLE
+──────────────────────
+
+EVENT 1: CALL STARTS
+├─ Function: CallHandler.on_call_start()
+├─ Action: SessionManager.create_session(call_id, tenant_id)
+├─ Result: Redis entry created with TTL 3600s
+└─ Initial fields: call_id, user_id, created_at
+
+EVENT 2: DTMF SELECTION
+├─ Function: handle_channel_dtmf_received()
+├─ Action: SessionManager.update_session({language_locked: true})
+├─ Result: Fields updated, TTL extended to 3600s
+└─ Language now locked, cannot change
+
+EVENT 3: EACH CONVERSATION TURN
+├─ Function: ConversationOrchestrator loop
+├─ Action: SessionManager.update_session({conversation: [...], booking_state: {...}})
+├─ Result: Session updated, TTL extended to 3600s
+└─ Prevents session expiry during active conversation
+
+EVENT 4: CALL ENDS
+├─ Function: CallHandler.on_call_end()
+├─ Action: SessionManager.close_session(call_id)
+├─ Result: Session deleted immediately (or expires in 3600s)
+└─ No further updates
+
+TIMEOUT: If no activity for 1 hour
+├─ Redis auto-deletes key after TTL expires
+├─ Call dropped (should be completed before this)
+└─ Protects against memory exhaustion
+
+─────────────────────────────────────────────────────────────────────────────
+
+4.3 SESSION MANAGER API
+────────────────────────
+
+SessionManager.create_session(call_id, tenant_id, ttl=3600):
+  ├─ Check if already exists (idempotent)
+  ├─ Initialize all fields
+  └─ Set TTL and return
+
+SessionManager.get_session(call_id):
+  ├─ Retrieve full session object
+  ├─ Return dict with all fields
+  └─ Extend TTL automatically
+
+SessionManager.update_session(call_id, fields_dict):
+  ├─ Merge fields_dict into existing session
+  ├─ Extend TTL to 3600s
+  └─ Return updated session
+
+SessionManager.close_session(call_id):
+  ├─ Delete session immediately
+  └─ Return success/failure
+
+SessionManager.get_conversation(call_id):
+  ├─ Retrieve conversation array
+  ├─ Return list of turns
+  └─ Extend TTL
+
+SessionManager.append_conversation_turn(call_id, speaker, text):
+  ├─ Add new turn to conversation array
+  ├─ Increment turn number
+  ├─ Extend TTL
+  └─ Return updated conversation
+
+================================================================================
+SECTION 5: SPEECH PROCESSING PIPELINES
+================================================================================
+
+5.1 SPEECH-TO-TEXT (STT) PIPELINE
+──────────────────────────────────
+
+STAGE 1: AUDIO CAPTURE
+├─ Source: Asterisk RTP UDP stream
+├─ Format: 8000 Hz, ULAW codec
+├─ Frame duration: 20ms (160 samples per frame)
+├─ Frame size: 640 bytes
+└─ Direction: Asterisk → Python (input)
+
+STAGE 2: FRAME ACCUMULATION
+├─ BufferAudio class maintains ring buffer
+├─ Frame counter: Tracks number of frames accumulated
+├─ Duration calculation: (frame_count * 20ms)
+├─ Trigger conditions:
+│  ├─ Minimum 200ms of continuous speech
+│  └─ 500ms of silence (end of utterance)
+└─ When both conditions met: Release audio blob for transcription
+
+STAGE 3: NOISE GATE
+├─ Remove sub-threshold frames (< 0.02 amplitude)
+├─ Attack time: 10ms (frames)
+├─ Release time: 100ms (frames)
+├─ Prevents transcribing background noise/silence
+└─ Result: Noise suppressed audio
+
+STAGE 4: SPECTRAL SUBTRACTION
+├─ FFT-based noise reduction
+├─ Point size: 512-point FFT (Hann window)
+├─ Frequency bins: 256 (0-4000 Hz, since 8000 Hz sample rate)
+├─ Per-bin subtraction: Signal - (alpha × Noise)
+├─ Alpha factor: 2.0 (aggressive)
+└─ Result: Noise-suppressed frequency domain
+
+STAGE 5: SPEAKER ISOLATION RNN
+├─ Neural network trained to isolate human speech
+├─ Input: 512-point MFCC (Mel-Frequency Cepstral Coefficients)
+├─ Output: Isolation mask (0-1 per frequency bin)
+├─ Applies mask: Signal × isolation_mask
+└─ Result: Human voice isolated from background
+
+STAGE 6: VOICE ACTIVITY DETECTION (VAD)
+├─ Energy-based detection:
+│  ├─ Compute RMS energy per frame
+│  ├─ Energy threshold: 0.05 (dynamic, based on background)
+│  └─ Frame tagged: silence / speech
+│
+├─ Zero-cross-rate (ZCR):
+│  ├─ Count sign changes in audio samples
+│  ├─ ZCR high? → Likely speech (fricatives like /s/, /f/)
+│  ├─ ZCR low? → Likely noise (wind, hum)
+│  └─ Combine with energy for robust detection
+│
+└─ Result: Frame classified as speech or non-speech
+
+STAGE 7: BUFFER AGGREGATION
+├─ Accumulate all speech-classified frames
+├─ Min threshold: 200ms (must have speech)
+├─ Max timeout: 10 seconds (prevent buffer overflow)
+├─ Silence window: 500ms after last speech frame
+└─ When satisfied: Audio blob ready for Sarvam API
+
+STAGE 8: SARVAM STT API CALL
+├─ Format: Send audio blob (WAV or raw PCM)
+├─ Language: "en" (from locked language)
+├─ Request: (audio_bytes, language, sample_rate=8000)
+├─ Response: STTResult(text, confidence, language)
+├─ Timeout: 10 seconds
+└─ Failure handling: Ask caller to repeat
+
+STAGE 9: CONFIDENCE VALIDATION
+├─ Threshold: 0.60 (minimum confidence)
+├─ If confidence >= 0.60: Continue to next step
+├─ If confidence < 0.60: Ask to repeat
+├─ Retry limit: 3 times (after 3 fails, escalate or end)
+└─ Result: Validated transcription text
+
+STAGE 10: OUTPUT
+├─ Return: STTResult containing:
+│  ├─ text: Transcribed text
+│  ├─ confidence: Score (0-1)
+│  ├─ language: Detected language
+│  └─ duration_ms: Audio length
+└─ Ready for LLM processing
+
+─────────────────────────────────────────────────────────────────────────────
+
+5.2 TEXT-TO-SPEECH (TTS) PIPELINE
+──────────────────────────────────
+
+STAGE 1: RESPONSE TEXT PREPARATION
+├─ Input: LLM-generated response
+├─ Remove SSML tags: <speak>, <break>, <emphasis> stripped
+│  └─ Reason: Sarvam API doesn't support XML markup
+│
+├─ Remove filler words:
+│  ├─ "uh", "um", "like", "you know", "basically"
+│  ├─ Regex patterns for detection
+│  ├─ Replace with nothing (silent gap)
+│  └─ Result: 75% compression ratio
+│
+├─ Adjust speech rate:
+│  ├─ Normal: 100 words/minute
+│  ├─ Target: 130 words/minute (1.3x speed)
+│  ├─ Benefit: Faster response, better real-time feel
+│  └─ SSML would be: <prosody rate="130%"> but Sarvam strips it
+│
+└─ Result: Cleaned, optimized text
+
+STAGE 2: RESPONSE LIFECYCLE TRACKING
+├─ Generate unique response_id (UUID)
+├─ Create ResponseLifecycleTracker entry:
+│  ├─ response_id
+│  ├─ status: PENDING
+│  ├─ text: Prepared response text
+│  ├─ timestamp: When generated
+│  └─ call_id: Associated call
+│
+├─ Purpose:
+│  ├─ Prevent duplicate TTS from network retries
+│  ├─ Track response status: PENDING → SENDING → SENT → PLAYED
+│  └─ Idempotency across RTP retransmissions
+│
+└─ Result: Lifecycle initialized
+
+STAGE 3: AUDIO INPUT GATING
+├─ Function: audio_session.gate_audio_input_atomic()
+├─ Purpose:
+│  ├─ Prevents caller voice mixing with TTS
+│  ├─ Audio frames continue buffering in background
+│  ├─ But NOT fed to STT (gated/blocked)
+│  └─ Caller can speak during TTS, buffering continues
+│
+├─ Mechanism:
+│  ├─ Set gate flag: audio_input_gated = True
+│  ├─ Check this flag before transcribing
+│  ├─ If gated: Discard frame, continue buffering
+│  └─ If not gated: Transcribe frame normally
+│
+└─ Result: Audio input blocked, buffering continues
+
+STAGE 4: SARVAM TTS API CALL
+├─ Request parameters:
+│  ├─ text: Prepared response text
+│  ├─ language: "en" (from locked language)
+│  ├─ voice: "priya" (female receptionist voice)
+│  ├─ sample_rate: 16000 Hz (output)
+│  └─ format: "wav" (WAV container)
+│
+├─ Sarvam API processing:
+│  ├─ Neural TTS synthesis (sounds natural, not robotic)
+│  ├─ Phoneme alignment
+│  ├─ Prosody generation
+│  └─ Expected latency: 1-2 seconds
+│
+├─ Response:
+│  ├─ Audio bytes (WAV format)
+│  ├─ Sample rate: 16000 Hz
+│  └─ Duration: Varies with text length
+│
+└─ Result: WAV audio blob received
+
+STAGE 5: AUDIO RESAMPLING
+├─ Input: 16000 Hz (from Sarvam)
+├─ Target: 8000 Hz (Asterisk standard)
+├─ Method: librosa.resample() or similar
+├─ Single resampler instance in pipeline (efficiency)
+├─ Algorithm:
+│  ├─ Sinc interpolation (high quality)
+│  ├─ No quality loss (bandpass filter already applied by Sarvam)
+│  └─ Computation: Real-time capable
+│
+└─ Result: 8000 Hz audio blob
+
+STAGE 6: RTP ENCODING
+├─ Input: 8000 Hz audio (PCM linear)
+├─ Codec: ULAW (μ-law compression, Asterisk standard)
+├─ Frame parameters:
+│  ├─ Sample rate: 8000 Hz
+│  ├─ Samples per frame: 160 (20ms duration)
+│  ├─ Bytes per frame: 160 (8-bit ULAW)
+│  ├─ RTP payload type: 0 (PCMU/ULAW)
+│  └─ RTP timestamp increment: 160 per frame
+│
+├─ Frame construction:
+│  ├─ RTP header: (V=2, P=0, X=0, CC=0, M=0, PT=0, SEQ, TS, SSRC)
+│  ├─ ULAW payload: 160 bytes of compressed audio
+│  └─ Total frame size: 192 bytes (12-byte header + 160 payload)
+│
+├─ Sequence:
+│  ├─ Sequence number: Increment by 1 per frame
+│  ├─ Timestamp: Increment by 160 per frame
+│  ├─ SSRC: Constant (source identifier)
+│  └─ Marker bit: 1 on last frame of utterance
+│
+└─ Result: RTP frames ready for transmission
+
+STAGE 7: UDP TRANSMISSION
+├─ Destination: Asterisk ExternalMedia port
+│  ├─ IP: 192.168.1.100 (MY_PC_IP from config)
+│  ├─ Port: Allocated port from pool (10000-40000)
+│  └─ Protocol: UDP
+│
+├─ Frame-by-frame sending:
+│  ├─ Build RTP frame
+│  ├─ Send via UDP socket
+│  ├─ Timing: 20ms between frames (maintains real-time streaming)
+│  ├─ Track: frames_sent counter
+│  └─ Monitor: Packet loss (if any frames dropped)
+│
+├─ Error handling:
+│  ├─ Socket error? → Retry with exponential backoff
+│  ├─ Connection refused? → Bridge down, hangup call
+│  └─ Timeout? → Abort transmission, play error message
+│
+└─ Result: Audio stream flowing to Asterisk
+
+STAGE 8: ASTERISK BRIDGING & PLAYBACK
+├─ Asterisk receives RTP frames from Python ExternalMedia
+├─ Bridges frames to caller's speaker:
+│  ├─ Mixing bridge (bidirectional audio)
+│  ├─ Caller hears receptionist voice
+│  └─ Caller can speak during (audio buffered, not transcribed yet)
+│
+└─ Result: Caller hears "Welcome to Apollo Healthcare..."
+
+STAGE 9: RESPONSE LIFECYCLE UPDATE
+├─ Update ResponseLifecycleTracker:
+│  ├─ Check status after all frames sent
+│  ├─ Update: status = SENT
+│  ├─ Track: sent_timestamp
+│  └─ Idempotency: If already SENT, skip (prevent duplicates)
+│
+└─ Result: Response marked as sent
+
+STAGE 10: AUDIO INPUT UNGATING
+├─ Wait for TTS completion confirmation
+├─ Add 150ms natural pause (lets caller absorb message)
+├─ Function: audio_session.unlock_audio_input_atomic()
+├─ Purpose:
+│  ├─ Listening resumes
+│  ├─ Buffered frames now transcribed
+│  ├─ Customer can speak, STT processes naturally
+│  └─ Next utterance captured for next turn
+│
+├─ Mechanism:
+│  ├─ Set gate flag: audio_input_gated = False
+│  ├─ Next transcription uses all buffered frames
+│  └─ STT processes clean customer speech
+│
+└─ Result: Listening active again
+
+STAGE 11: RESPONSE COMPLETION
+├─ All frames sent, audio input ungated
+├─ Update ResponseLifecycleTracker:
+│  ├─ status = PLAYED (when caller hears it)
+│  └─ But we mark SENT (actual play is Asterisk's responsibility)
+│
+├─ ConversationOrchestrator continues:
+│  ├─ Loop back to Step 1 (wait for next utterance)
+│  └─ Customer can now speak naturally
+│
+└─ Result: TTS cycle complete, conversation continues
+
+================================================================================
+SECTION 6: VECTOR DATABASE & KNOWLEDGE BASE
+================================================================================
+
+6.1 CHROMADB COLLECTIONS
+─────────────────────────
+
+Collection: services
+├─ Documents: ~50-100
+├─ Purpose: Search for available healthcare packages/services
+├─ Embedding: Service names + descriptions vectorized
+├─ Query: "I want blood work" → Returns CBC, BST, LP packages
+└─ Update frequency: Weekly
+
+Collection: tests
+├─ Documents: ~200-500
+├─ Purpose: Individual test catalog
+├─ Embedding: Test names + symptoms/indications
+├─ Query: "Blood sugar check" → Returns diabetes test
+└─ Update frequency: Monthly
+
+Collection: faq
+├─ Documents: ~50-100
+├─ Purpose: Common Q&A for general information
+├─ Embedding: Question + answer vectors
+├─ Query: "How long for results?" → Returns processing time info
+└─ Update frequency: Monthly
+
+Collection: prep_rules
+├─ Documents: ~100-200
+├─ Purpose: Test preparation instructions
+├─ Embedding: Test name + prep requirements
+├─ Query: "Blood test preparation" → Returns fasting rules
+└─ Update frequency: Quarterly
+
+─────────────────────────────────────────────────────────────────────────────
+
+6.2 SEMANTIC SEARCH WORKFLOW
+──────────────────────────────
+
+SCENARIO: Customer says "Tell me about packages"
+
+STEP 1: Query Vector Database
+├─ Function: VectorDatabase.search_services(query="Tell me about packages", language="en", n_results=3)
+├─ Internal processing:
+│  ├─ Embed query: "Tell me about packages" → 768-dim vector
+│  ├─ Cosine similarity: Compare to all service vectors
+│  ├─ Top 3 results: Highest similarity scores
+│  └─ Return: [Executive Package, Premium Package, Basic Package]
+│
+└─ Results contain: name, code, price, description
+
+STEP 2: Fetch Full Details from Database
+├─ For each Vector DB result:
+│  ├─ Query MySQL: SELECT * FROM packages WHERE code = 'PKG_EXEC'
+│  ├─ Retrieve: name_en, description_en, price, tests_included
+│  ├─ Format: "Executive Package (₹5000): 10 tests including CBC, BST, LP..."
+│  └─ Store in context data
+│
+└─ Context data: Real prices, real services (not hallucinated)
+
+STEP 3: Build LLM System Prompt
+├─ Inject context into system prompt:
+│  ├─ "[DATABASE CONTEXT]"
+│  ├─ "Available Packages:"
+│  ├─ "- Executive (₹5000): 10 tests"
+│  ├─ "- Premium (₹8000): 15 tests"
+│  └─ "[END DATABASE CONTEXT]"
+│
+└─ Instructions: "Use ONLY real data above. Never hallucinate services."
+
+STEP 4: LLM Generation
+├─ Groq receives:
+│  ├─ System prompt (with real data)
+│  ├─ Conversation history
+│  ├─ Customer query: "Tell me about packages"
+│  └─ Constraint: 256 tokens max
+│
+├─ Groq processes:
+│  ├─ Understands customer wants package information
+│  ├─ Accesses system prompt context (real data)
+│  ├─ Generates response grounded in that context
+│  └─ Respects token limit
+│
+├─ Response:
+│  "We offer three wellness packages: Executive (₹5000, 10 tests), 
+│   Premium (₹8000, 15 tests), and Basic (₹3000, 5 tests). 
+│   Which interests you?"
+│
+└─ All prices/services from database (verified, not hallucinated)
+
+STEP 5: Response Validation
+├─ Check response doesn't mention non-existent services
+├─ Verify prices match database
+├─ Ensure language is correct (English)
+└─ Continue to TTS
+
+─────────────────────────────────────────────────────────────────────────────
+
+6.3 VECTOR DB POPULATION
+──────────────────────────
+
+SOURCE 1: Hardcoded Data
+├─ File: src/vector_db.py
+├─ Function: _populate_services(), _populate_tests(), etc.
+├─ Format: Python dicts/lists
+├─ Documents: ~50-100 manually created entries
+└─ Update: Code change required
+
+SOURCE 2: Excel Knowledge Base
+├─ File: Healthcare_Voice_AI_RAG_Knowledge_Base.xlsx
+├─ Sheets: Tests, Packages, FAQ, Prep Rules
+├─ Format: Excel rows → ChromaDB documents
+├─ Documents: ~200-300 from spreadsheet
+├─ Update: Spreadsheet edit, reload required
+
+SOURCE 3: Database Dynamic Load
+├─ Query: SELECT name_en, description_en FROM tests WHERE active = TRUE
+├─ Lazy initialization: First query creates embeddings
+├─ Updates: When new tests added to MySQL, vector DB refreshed
+└─ Benefit: Real-time updates as services change
+
+INITIALIZATION SEQUENCE:
+├─ App startup
+├─ Check if collections exist in ChromaDB
+│  ├─ If not exist: Create collections
+│  └─ If exist: Skip (data already loaded)
+│
+├─ Populate from hardcoded data (fast)
+├─ Populate from Excel spreadsheet (if file exists)
+├─ Populate from MySQL (if database connected)
+└─ Ready for queries
+
+================================================================================
+SECTION 7: LLM INTEGRATION (GROQ)
+================================================================================
+
+7.1 CONVERSATION MANAGER
+──────────────────────────
+
+STATIC INTERFACE: ConversationManager.process_message()
+
+PARAMETERS:
+├─ call_id: "1797311572.0" - Unique call ID
+├─ tenant_id: 1 - Tenant isolation
+├─ language: "en" - Locked language
+├─ caller_text: "I want to book a blood test" - STT output
+├─ conversation_history: [ [...], [...] ] - Previous turns
+├─ system_prompt: Optional override (default = auto-generated)
+├─ routing_context: Optional flags {"skip_acknowledgment": false}
+└─ timeout_seconds: 10 (Groq API timeout)
+
+EXECUTION FLOW:
+
+[1] RETRIEVE CONVERSATION HISTORY FROM REDIS
+├─ Function: SessionManager.get_conversation(call_id)
+├─ Result: Array of {turn, speaker, text} objects
+└─ Purpose: Context for multi-turn understanding
+
+[2] BUILD SYSTEM PROMPT (if not provided)
+├─ System role: "You are a helpful receptionist for Apollo Healthcare"
+├─ Database context injection:
+│  ├─ Available tests (from Vector DB search)
+│  ├─ Available packages (from Vector DB search)
+│  ├─ Available time slots (from MySQL query)
+│  └─ Customer preparation information (from FAQ search)
+│
+├─ Constraints:
+│  ├─ "Use ONLY real data above. Never hallucinate services."
+│  ├─ "Keep responses SHORT (2-3 sentences max)"
+│  ├─ "If customer asks for booking, confirm all details"
+│  └─ "Current time: 10:30 AM. Booking only until 6:00 PM"
+│
+└─ Format: Markdown with [DATABASE CONTEXT] sections
+
+[3] BUILD MESSAGE CONTEXT
+├─ Message 1 (system): System prompt text
+├─ Message 2-N (history): Previous turns from Redis
+│  ├─ Format: {"role": "user", "content": caller_text}
+│  ├─ Format: {"role": "assistant", "content": agent_response}
+│  └─ Limit: Last 5-10 turns to stay in token budget
+│
+├─ Message N+1 (current): Current caller message
+│  └─ Format: {"role": "user", "content": caller_text}
+│
+└─ Total messages: system + 10 previous + current = max 12
+
+[4] CALL GROQ LLM API
+├─ Endpoint: https://api.groq.com/openai/v1/chat/completions
+├─ Parameters:
+│  ├─ model: "openai/gpt-oss-20b" (selected for speed)
+│  ├─ messages: Array built in [3]
+│  ├─ max_tokens: 256 (optimize for real-time calls)
+│  ├─ temperature: 0.3 (deterministic, not creative)
+│  ├─ top_p: 0.9 (nucleus sampling)
+│  └─ timeout: 10 seconds
+│
+├─ Expected latency:
+│  ├─ Token processing: ~200ms per 100 tokens
+│  ├─ Network latency: ~100ms (request + response)
+│  ├─ Total: 400-600ms per turn (acceptable for voice)
+│  └─ Acceptable? Yes, human tolerable real-time feel
+│
+├─ Response:
+│  ├─ content: Generated response text
+│  ├─ finish_reason: "stop" or "length"
+│  └─ tokens_used: Actual tokens consumed
+│
+└─ Error handling: Timeout/failure → Use fallback response
+
+[5] EXTRACT RESPONSE TEXT
+├─ Parse response: response_dict['choices'][0]['message']['content']
+├─ Result: LLM-generated response text
+└─ Example: "We have CBC for ₹299 and BST for ₹199. Which would you prefer?"
+
+[6] UPDATE CONVERSATION HISTORY
+├─ Function: SessionManager.append_conversation_turn(call_id, "assistant", response_text)
+├─ Store in Redis: Append to conversation array
+├─ Extend TTL: 3600 seconds
+└─ Purpose: Maintain context for future turns
+
+[7] RETURN TO ORCHESTRATOR
+├─ Return: response text
+├─ Orchestrator continues to guardrails → TTS → RTP transmission
+└─ Ready for next conversation loop iteration
+
+─────────────────────────────────────────────────────────────────────────────
+
+7.2 SYSTEM PROMPT TEMPLATE
+────────────────────────────
+
+[SYSTEM PROMPT STRUCTURE]
+
+---START---
+
+You are a helpful receptionist for Apollo Healthcare in English.
+
+Your role:
+- Greet customers warmly
+- Understand their healthcare needs
+- Explain available tests and packages
+- Book appointments seamlessly
+- Collect necessary information professionally
+
+[DATABASE CONTEXT]
+
+Available Tests:
+- Complete Blood Count (CBC): ₹299
+  Includes: RBC, WBC, Platelets, Hemoglobin
+  Fasting: Not required
+  Home collection: Yes
+
+- Blood Sugar Test (BST): ₹199
+  Includes: Fasting glucose level
+  Fasting: 8-10 hours required
+  Home collection: Yes
+
+- Lipid Profile (LP): ₹399
+  Includes: Cholesterol, Triglycerides, HDL, LDL
+  Fasting: 10-12 hours required
+  Home collection: Yes
+
+Available Packages:
+- Executive Health Checkup (₹5000): 10 tests
+  Includes: CBC, BST, LP, Liver Function, Kidney Function, etc.
+  Recommended for: Annual checkup, age 40+
+  Home collection: Yes
+
+Available Time Slots (Next 7 Days):
+- Today (Jan 15): 09:00, 10:00, 11:00, 14:00, 15:00
+- Tomorrow (Jan 16): 09:00, 10:00, 11:00, 14:00
+- Jan 17: 09:00, 10:00, 10:30, 11:00
+
+[END DATABASE CONTEXT]
+
+INSTRUCTIONS:
+1. Use ONLY the real data provided above. Never invent or hallucinate services, prices, or availability.
+2. Keep responses SHORT and CONCISE (2-3 sentences max). Long responses sound robotic.
+3. Use natural, conversational language. Avoid technical jargon.
+4. When customer says "book", confirm ALL details before proceeding:
+   - Which test/package?
+   - Home or center collection?
+   - Preferred date and time?
+5. For new customers, collect: name, age, gender before booking.
+6. For existing customers, skip to service selection immediately.
+7. Never commit to availability beyond what's shown in slots above.
+8. Current time: 10:30 AM. Booking available until 6:00 PM daily.
+9. If customer asks out-of-scope (medical advice, diagnosis), say:
+   "For medical advice, please consult our healthcare professionals. I can only help with bookings."
+
+---END---
+
+─────────────────────────────────────────────────────────────────────────────
+
+7.3 TOKEN BUDGET OPTIMIZATION
+──────────────────────────────
+
+GOAL: Keep latency under 600ms (real-time acceptable)
+
+TARGET TOKENS:
+├─ System prompt: 150 tokens
+├─ Conversation history: 80 tokens (5-10 turns × 10-20 tokens each)
+├─ Current user message: 20 tokens
+└─ Groq response max: 256 tokens
+
+TOTAL INPUT: ~250 tokens
+RESPONSE GENERATION: ~100-200 tokens (depending on complexity)
+TOTAL PROCESSING: ~350 tokens
+
+LATENCY CALCULATION:
+├─ Groq processing rate: ~200 tokens/second
+├─ 350 tokens × (1000ms / 200 tokens/sec) = 1750ms
+├─ BUT: Groq very fast, actual ~300-400ms
+├─ Network latency: 100ms round-trip
+├─ Total: ~400-600ms (acceptable)
+
+OPTIMIZATION TECHNIQUES:
+├─ Limit conversation history: Keep only last 5 turns
+├─ Compress database context: Show only top 3 results per category
+├─ Use concise language in system prompt
+├─ Set temperature lower (0.3) for faster generation
+└─ Use smaller model: gpt-oss-20b (not 405b)
+
+================================================================================
+SECTION 8: CALL FLOW DIAGRAMS
+================================================================================
+
+8.1 SIMPLIFIED CALL FLOW
+──────────────────────────
+
+INCOMING CALL
+    │
+    ├─ Asterisk ARI WebSocket (StasisStart event)
+    │
+    ├─ 8-Stage Setup (Answer → Bridge → RTP)
+    │
+    ├─ Play DTMF Menu (1=EN, 2=HI, 3=BN)
+    │
+    └─ Wait for DTMF digit
+    
+LANGUAGE SELECTED (digit 1)
+    │
+    ├─ Lock language: "en"
+    │
+    ├─ Ungate audio input
+    │
+    ├─ Play greeting: "Welcome to Apollo Healthcare"
+    │
+    └─ Start ConversationOrchestrator
+    
+MAIN CONVERSATION LOOP (repeats)
+    │
+    ├─ Wait for utterance (audio buffer)
+    │
+    ├─ Transcribe with Sarvam STT
+    │
+    ├─ Route (booking? inquiry? greeting?)
+    │
+    ├─ Call Groq LLM
+    │
+    ├─ Synthesize with Sarvam TTS
+    │
+    ├─ Send RTP frames to Asterisk
+    │
+    └─ Ungate audio input
+    
+BOOKING WORKFLOW (if detected)
+    │
+    ├─ Phase 1: Patient info (if new)
+    │
+    ├─ Phase 2: Service selection
+    │
+    ├─ Phase 3: Collection mode
+    │
+    ├─ Phase 4: Date selection
+    │
+    ├─ Phase 5: Time selection
+    │
+    ├─ Phase 6: Confirmation + DB save
+    │
+    └─ Resume conversation or end
+    
+CALL ENDS
+    │
+    ├─ Caller hangs up
+    │
+    ├─ Save conversation to DB
+    │
+    ├─ Update call_logs, call_turns
+    │
+    └─ Release RTP port, cleanup
+
+─────────────────────────────────────────────────────────────────────────────
+
+8.2 SEQUENCE DIAGRAM: INCOMING CALL TO BOOKING
+────────────────────────────────────────────────
+
+TIME    ACTOR           EVENT                           SYSTEM RESPONSE
+────    ─────           ─────                           ───────────────
+
+0.0s    Customer        Calls +919876543210            Asterisk receives
+
+0.5s    Asterisk        Routes to Stasis app           ARI WebSocket notified
+
+0.6s    ARI Handler     Extract DNID, caller           Resolve tenant_id
+
+1.0s    ARI Handler     8-Stage setup: answer          ExternalMedia allocated
+
+1.5s    CallHandler     Initialize session             Redis entry created
+
+2.0s    Background      Play welcome + DTMF menu       Caller hears menu
+
+3.5s    Customer        Presses "1"                    Language locked: "en"
+
+3.6s    DTMF Handler    Ungate audio input             Listening active
+
+3.7s    Background      Play greeting + TTS            Personalized "Welcome back!"
+
+5.0s    Customer        "I want to book"               Audio buffered
+
+5.5s    STT             Transcribe "I want to book"    Confidence: 0.92
+
+6.0s    ReceptionistFlow Detect booking intent         BookingWorkflowOrchestrator
+
+6.1s    Booking Phase 1 Existing patient lookup        Skip to service selection
+
+6.2s    Booking Phase 2 Ask: "Which service?"         Vector search: CBC, BST, LP
+
+6.3s    LLM             Generate response              "We have CBC, BST, LP..."
+
+7.0s    TTS             Synthesize response            RTP frames sent
+
+9.0s    Asterisk        Playback complete              Caller hears response
+
+10.0s   Customer        "CBC, home collection"         Audio buffered
+
+10.5s   Booking Phase 3 Extract: service, mode        Ask for date
+
+10.6s   LLM             Generate date question         "Which date?"
+
+11.1s   TTS             Synthesize & playback          RTP frames sent
+
+13.0s   Asterisk        Playback complete
+
+14.0s   Customer        "Tomorrow, 09:00 AM"           Audio buffered
+
+14.5s   Booking Phase 4-5 Extract date + time         Validate slots
+
+14.6s   Booking Phase 6 Confirmation                  "Confirm booking?"
+
+14.7s   LLM             Generate confirmation prompt   "Should I confirm?"
+
+15.1s   TTS             Synthesize & playback          RTP frames sent
+
+17.0s   Customer        "Yes, confirm"                 Audio buffered
+
+17.5s   Booking         Process confirmation           Create Booking record
+
+17.6s   Database        INSERT booking, booking_items  Save to MySQL
+
+17.7s   LLM             Generate success message       "Booking confirmed!"
+
+18.1s   TTS             Synthesize & playback          RTP frames sent
+
+20.0s   Customer        Hangs up                       Asterisk triggers StasisEnd
+
+20.1s   CallHandler     on_call_end()                  Save conversation to DB
+
+20.2s   Database        INSERT call_logs, call_turns   Cleanup complete
+
+TOTAL DURATION: ~20 seconds from call to booking confirmation
+
+================================================================================
+SECTION 9: ERROR HANDLING & RESILIENCE
+================================================================================
+
+9.1 CALL SETUP FAILURES
+─────────────────────────
+
+FAILURE 1: ARI Channel Answer Fails
+├─ Cause: Network issue, Asterisk crash, permissions
+├─ Detection: ARI.channels.answer() returns error
+├─ Recovery:
+│  ├─ Log error with call_id
+│  ├─ Return False from handle_stasis_start()
+│  ├─ Asterisk hangs up caller
+│  └─ Database logs failure (call_logs.status = "failed")
+│
+└─ Customer experience: Dial tone, quick hangup
+
+─────────────────────────────────────────────────────────────────────────────
+
+FAILURE 2: ExternalMedia Allocation Fails
+├─ Cause: RTP port pool exhausted, network unavailable
+├─ Detection: MediaService.allocate_rtp_port() fails
+├─ Recovery:
+│  ├─ Log error
+│  ├─ Return False from handle_stasis_start()
+│  ├─ Release any partial resources
+│  └─ Asterisk hangs up caller
+│
+└─ Customer experience: Dial tone, hangup
+
+─────────────────────────────────────────────────────────────────────────────
+
+FAILURE 3: STT Confidence Low (<0.60)
+├─ Cause: Noisy environment, unclear speech, bad microphone
+├─ Detection: Sarvam STT returns confidence < 0.60
+├─ Recovery:
+│  ├─ Ask to repeat: "Could you please repeat that?"
+│  ├─ Retry up to 3 times
+│  ├─ After 3 failures, escalate
+│  └─ Or: "Let me transfer you to a human agent"
+│
+└─ Customer experience: "Can you say that again please?"
+
+─────────────────────────────────────────────────────────────────────────────
+
+FAILURE 4: LLM Timeout (Groq API down)
+├─ Cause: Groq service unavailable, network latency spike
+├─ Detection: HTTP timeout after 10 seconds
+├─ Recovery:
+│  ├─ Use fallback response:
+│  │  "I'm having trouble understanding. Let me transfer you to an agent."
+│  ├─ Log error
+│  ├─ Optionally: Trigger escalation workflow
+│  └─ Continue call (don't hangup)
+│
+└─ Customer experience: Fallback response, potentially transferred
+
+─────────────────────────────────────────────────────────────────────────────
+
+FAILURE 5: TTS Synthesis Fails
+├─ Cause: Sarvam API down, network error, invalid language
+├─ Detection: Sarvam TTS API returns error
+├─ Recovery:
+│  ├─ Use fallback audio: Generic beep + repeat request
+│  ├─ Log error
+│  ├─ Retry if transient
+│  └─ Fallback: Text-based response (send SMS?)
+│
+└─ Customer experience: Beep or silence + repeat from agent
+
+─────────────────────────────────────────────────────────────────────────────
+
+FAILURE 6: RTP Frame Delivery Lost
+├─ Cause: Network congestion, UDP packet loss
+├─ Detection: Asterisk ACK not received for frame
+├─ Recovery:
+│  ├─ RTP naturally handles retransmission
+│  ├─ Python tracks frames_sent vs Asterisk frames_received
+│  ├─ If significant loss (>10%): Log warning
+│  └─ Continue call (audio quality may suffer)
+│
+└─ Customer experience: Slight audio glitches, but call continues
+
+─────────────────────────────────────────────────────────────────────────────
+
+FAILURE 7: Redis Session Loss
+├─ Cause: Redis crash, network disconnect
+├─ Detection: Redis connection error on session update
+├─ Recovery:
+│  ├─ Fallback to in-memory cache (caller_number, language)
+│  ├─ Warn log: "Redis unavailable, using fallback"
+│  ├─ Continue call with degraded state
+│  └─ Save conversation to DB anyway
+│
+└─ Customer experience: Call continues, booking still possible
+
+─────────────────────────────────────────────────────────────────────────────
+
+FAILURE 8: Database Connection Lost
+├─ Cause: MySQL crash, network unreachable
+├─ Detection: SQLAlchemy connection error
+├─ Recovery:
+│  ├─ Patient lookup fails → Treat as new patient
+│  ├─ Booking save fails → Hold in memory, retry later
+│  ├─ Warn log: "Database unavailable"
+│  └─ Continue call (can't book, but can gather info)
+│
+└─ Customer experience: Can chat, but booking deferred
+
+─────────────────────────────────────────────────────────────────────────────
+
+FAILURE 9: Call Ends Mid-Session (Unexpected Hangup)
+├─ Cause: Customer hangs up during conversation
+├─ Detection: Asterisk StasisEnd event
+├─ Recovery:
+│  ├─ CallHandler.on_call_end() triggered
+│  ├─ Partial conversation saved to DB
+│  ├─ Partial booking (if incomplete): Mark as "abandoned"
+│  └─ Log for analysis
+│
+└─ Customer experience: Call ends, data persisted
+
+═════════════════════════════════════════════════════════════════════════════
+
+9.2 IDEMPOTENCY & DUPLICATE PREVENTION
+────────────────────────────────────────
+
+PATTERN 1: Session Creation Idempotency
+├─ Code: SessionManager.create_session(call_id, tenant_id)
+├─ Check: Does session already exist for this call_id?
+│  ├─ If YES: Return existing session (idempotent)
+│  └─ If NO: Create new session
+│
+└─ Benefit: Safe to call multiple times
+
+─────────────────────────────────────────────────────────────────────────────
+
+PATTERN 2: Call End Idempotency
+├─ Code: Flag in session: on_call_end_executed
+├─ Check: if on_call_end_executed: return  ← Prevents duplicates
+├─ Set flag: on_call_end_executed = True (before any work)
+├─ Work: Cleanup only once
+└─ Benefit: Safe even if StasisEnd fires twice
+
+─────────────────────────────────────────────────────────────────────────────
+
+PATTERN 3: Response Lifecycle Tracking
+├─ Code: ResponseLifecycleTracker(response_id, status, text)
+├─ Status flow: PENDING → SENDING → SENT → PLAYED
+├─ Check: if already SENT: skip transmission (prevent duplicate TTS)
+├─ Idempotency key: (response_id, call_id)
+└─ Benefit: RTP retransmissions don't trigger duplicate TTS
+
+─────────────────────────────────────────────────────────────────────────────
+
+PATTERN 4: DTMF Digit Duplicate Filtering
+├─ Code: if language_already_locked: return
+├─ Check: Is language already selected in this call?
+├─ Benefit: Prevents "Press 1" being selected twice
+└─ Customer presses "1" three times? Only processes once
+
+═════════════════════════════════════════════════════════════════════════════
+
+9.3 TIMEOUT CONFIGURATIONS
+────────────────────────────
+
+Component                       Timeout         Justification
+─────────────────────────       ──────────      ──────────────
+
+Sarvam STT API                  10 seconds      API processing time
+Sarvam TTS API                  10 seconds      Synthesis time
+Groq LLM API                    10 seconds      LLM inference
+Wait for utterance              30 seconds      Customer thinking time
+DTMF menu display               60 seconds      Customer decides language
+Silence timeout (end speech)    500 ms          End of utterance detection
+ExternalMedia StasisStart       5 seconds       Media channel ready
+RTP frame transmission          3 seconds       UDP delivery timeout
+Booking workflow phase          120 seconds     Customer completes phase
+Redis operation                 2 seconds       Session update
+MySQL query                     5 seconds       Database query
+
+================================================================================
+SECTION 10: SCALING & PERFORMANCE
+================================================================================
+
+10.1 CURRENT BOTTLENECKS
+────────────────────────
+
+BOTTLENECK 1: RTP Port Allocation
+├─ Pool size: 10000-40000 = 30,000 ports
+├─ Per-call ports: 1 (bidirectional UDP)
+├─ Max concurrent calls: ~15,000 (practical)
+├─ Limitation: Per-machine (Python server)
+└─ Mitigation: Multiple servers, shared port management
+
+─────────────────────────────────────────────────────────────────────────────
+
+BOTTLENECK 2: Groq LLM Latency
+├─ Latency: 400-600ms per turn
+├─ Acceptable? Yes, human tolerable real-time feel
+├─ Peak QPS: 100-200 concurrent requests (Groq API limit)
+├─ Mitigation: Response caching, prompt templates
+
+─────────────────────────────────────────────────────────────────────────────
+
+BOTTLENECK 3: Sarvam STT/TTS Latency
+├─ STT latency: 1-2 seconds (wait for full utterance first)
+├─ TTS latency: 1-2 seconds (synthesis + resampling)
+├─ Combined: 2-4 seconds per turn
+└─ Acceptable? Yes, natural conversation pace
+
+─────────────────────────────────────────────────────────────────────────────
+
+BOTTLENECK 4: MySQL Database Queries
+├─ Concurrent connections: 100-150 (connection pool size)
+├─ Patient lookup: 10ms (indexed query)
+├─ Booking insert: 50ms (transaction with constraints)
+├─ Vector DB search: 100-200ms (embedding calculation)
+└─ Mitigation: Query caching, read replicas
+
+─────────────────────────────────────────────────────────────────────────────
+
+BOTTLENECK 5: Redis Session Management
+├─ Per-call session: ~5KB (conversation history)
+├─ Max sessions (1-hour TTL): 50,000-100,000
+├─ Memory usage: 250-500MB (acceptable)
+├─ Throughput: 10,000+ ops/sec (single Redis instance)
+└─ Mitigation: Redis Cluster for horizontal scaling
+
+─────────────────────────────────────────────────────────────────────────────
+
+10.2 PERFORMANCE TARGETS
+─────────────────────────
+
+TARGET 1: Response Latency
+├─ User perceivable: STT → LLM → TTS → RTP playback
+├─ Target: 2-3 seconds (natural conversation pace)
+├─ Breakdown:
+│  ├─ STT: 1-2s (wait for utterance + transcription)
+│  ├─ LLM: 0.5s (Groq processing)
+│  ├─ TTS: 1-2s (Sarvam synthesis + encoding)
+│  └─ RTP: 1-3s (playback, depending on response length)
+│
+├─ Total: 3-8s end-to-end (acceptable for voice)
+└─ Optimization: Parallel processing where possible
+
+─────────────────────────────────────────────────────────────────────────────
+
+TARGET 2: Concurrent Calls
+├─ Single Python instance: ~100 concurrent calls
+├─ Clusters (3-5 instances): 300-500 concurrent calls
+├─ Shared Asterisk: ~1000 concurrent channels (depends on Asterisk)
+├─ Shared database: 100-500 concurrent connections (depends on MySQL)
+└─ Shared Redis: 10,000+ concurrent sessions (single Redis instance)
+
+─────────────────────────────────────────────────────────────────────────────
+
+TARGET 3: Booking Success Rate
+├─ Target: 95%+ bookings complete without errors
+├─ Measurement: Bookings.count / InitiatedBookings.count
+├─ Tracking: DB records (call_logs.status = "completed", bookings.id present)
+└─ Monitoring: Dashboard with daily metrics
+
+─────────────────────────────────────────────────────────────────────────────
+
+TARGET 4: Audio Quality
+├─ SNR (Signal-to-Noise Ratio): >10dB
+├─ Packet loss: <2% (UDP)
+├─ Latency: <200ms (RTP jitter acceptable)
+├─ Codec quality: ULAW (8kHz, compressed)
+└─ Assessment: User feedback, MOS (Mean Opinion Score) testing
+
+═════════════════════════════════════════════════════════════════════════════
+
+10.3 SCALING ARCHITECTURE
+──────────────────────────
+
+HORIZONTAL SCALING PLAN:
+
+Layer 1: Load Balancer
+├─ Hardware: Nginx or HAProxy
+├─ Function: Distribute calls to Python instances
+├─ Config: Round-robin, least connections
+└─ HA: 2-3 instances (redundancy)
+
+Layer 2: Python Application Cluster
+├─ Instances: 3-5 (each handles 100 concurrent calls)
+├─ Scaling: Add instances to increase capacity
+├─ Load: Call distribution via Nginx
+└─ Config: Stateless design (use Redis for state)
+
+Layer 3: Asterisk PBX Cluster
+├─ Instances: 2-3 (each handles 500 channels)
+├─ Failover: If one Asterisk down, calls routed to other
+├─ Coordination: ARI endpoints on each Asterisk
+└─ DID routing: Based on target tenant
+
+Layer 4: Shared Data Layer
+├─ MySQL: Primary + Replica (read scaling)
+├─ Redis: Sentinel mode (HA, automatic failover)
+├─ Vector DB: Central ChromaDB instance
+└─ External APIs: Groq, Sarvam (auto-retry on failure)
+
+SCALING ADVANTAGES:
+├─ Each component scales independently
+├─ Python tier: Add instances to handle more calls
+├─ Database: Read replicas for query scaling
+├─ Redis: Cluster mode for distributed sessions
+└─ No single point of failure
+
+═════════════════════════════════════════════════════════════════════════════
+
+================================================================================
+SECTION 11: DEPLOYMENT & OPERATIONS
+================================================================================
+
+11.1 SYSTEM REQUIREMENTS
+─────────────────────────
+
+HARDWARE:
+
+Python Application Server:
+├─ CPU: 4-8 cores (Intel Xeon or equivalent)
+├─ RAM: 8-16GB (session management, LLM context)
+├─ Storage: 50GB (logs, temporary audio files)
+├─ Network: 1Gbps (RTP streaming)
+└─ OS: Linux (Ubuntu 20.04 LTS, Rocky Linux 8)
+
+MySQL Database:
+├─ CPU: 8-16 cores
+├─ RAM: 32-64GB (buffer pool, working set)
+├─ Storage: 500GB-2TB (call history, bookings, logs)
+├─ Network: 1Gbps (low latency)
+└─ OS: Linux (optimized for database)
+
+Redis Cache:
+├─ CPU: 2-4 cores
+├─ RAM: 8-16GB (session storage, 1-hour TTL)
+├─ Storage: 10GB (persistence, AOF)
+├─ Network: 1Gbps (low latency)
+└─ Type: Single instance or Sentinel (HA)
+
+Asterisk PBX:
+├─ CPU: 4-8 cores (codec processing)
+├─ RAM: 4-8GB
+├─ Storage: 50GB (recordings, logs)
+├─ Network: 1Gbps (RTP + SIP)
+└─ OS: Linux (Asterisk 16+, with ARI enabled)
+
+─────────────────────────────────────────────────────────────────────────────
+
+SOFTWARE REQUIREMENTS:
+
+Python Application:
+├─ Python 3.8+ (3.10+ recommended)
+├─ Flask 2.0+
+├─ SQLAlchemy 1.4+
+├─ aiohttp (async HTTP client)
+├─ librosa (audio processing)
+├─ redis-py (Redis client)
+├─ PyMySQL (MySQL driver)
+├─ Dependencies: requirements.txt (100+ packages)
+└─ See: requirements.txt for complete list
+
+External Services:
+├─ Groq API key (LLM)
+├─ Sarvam AI API key (STT/TTS)
+├─ MySQLDatabase: 8.0+
+├─ Redis: 6.0+
+├─ Asterisk: 16+ (ARI enabled)
+└─ ChromaDB: 0.3.21+
+
+─────────────────────────────────────────────────────────────────────────────
+
+11.2 CONFIGURATION
+────────────────────
+
+ENVIRONMENT VARIABLES (.env file):
+
+[Database]
+DB_HOST=192.168.1.10
+DB_USER=apollo
+DB_PASSWORD=Seatech@123
+DB_NAME=apolloAi
+DB_PORT=3306
+
+[Redis]
+REDIS_HOST=192.168.1.10
+REDIS_PORT=6379
+REDIS_PASSWORD=Seatech@123
+REDIS_TTL=3600
+
+[Asterisk]
+ASTERISK_IP=192.168.1.5
+ASTERISK_PORT=8088
+ARI_USER=asterisk
+ARI_PASS=asterisk
+MY_PC_IP=192.168.1.100
+MY_PC_PORT=8118
+
+[RTP]
+RTP_START_PORT=10000
+RTP_END_PORT=40000
+
+[APIs]
+GROQ_API_KEY=gsk_... (from Groq console)
+SARVAM_API_KEY=... (from Sarvam console)
+SARVAM_DEFAULT_VOICE=priya
+
+[Application]
+CLIENT_GREETING="Welcome to Apollo Healthcare..."
+FLASK_ENV=production
+LOG_LEVEL=INFO
+
+─────────────────────────────────────────────────────────────────────────────
+
+11.3 MONITORING & LOGGING
+─────────────────────────
+
+LOG LEVELS:
+
+[CALL] - Call lifecycle events
+├─ Format: "[CALL] <event> <status> <call_id>: <details>"
+├─ Examples:
+│  ├─ "[CALL] answer ok 1797311572.0"
+│  ├─ "[CALL] bridge FAILED 1797311572.0: Permission denied"
+│  ├─ "[CALL] dtmf received 1 1797311572.0: Language locked"
+│  └─ "[CALL] hangup ok 1797311572.0: Duration 125s"
+│
+└─ Location: logs/call_handler.log
+
+[STT] - Speech-to-text events
+├─ Format: "[STT] <event> <call_id>: <text> (confidence: <score>)"
+├─ Examples:
+│  ├─ "[STT] utterance ok 1797311572.0: 'Book blood test' (confidence: 0.92)"
+│  ├─ "[STT] confidence low 1797311572.0: 0.42 < 0.60 (retry)"
+│  └─ "[STT] timeout 1797311572.0: Waiting > 30s"
+│
+└─ Location: logs/stt.log
+
+[TTS] - Text-to-speech events
+├─ Format: "[TTS] <event> <call_id>: <frames_sent> frames"
+├─ Examples:
+│  ├─ "[TTS] synthesis ok 1797311572.0: 'We have CBC...' (200 frames)"
+│  ├─ "[TTS] rtp sent 1797311572.0: 150/200 frames (packet loss: 25%)"
+│  └─ "[TTS] timeout 1797311572.0: API latency > 10s"
+│
+└─ Location: logs/tts.log
+
+[LLM] - Language model events
+├─ Format: "[LLM] <event> <call_id>: <tokens_used>"
+├─ Examples:
+│  ├─ "[LLM] response ok 1797311572.0: 'We have CBC...' (120/256 tokens)"
+│  ├─ "[LLM] timeout 1797311572.0: Groq latency > 10s"
+│  └─ "[LLM] error 1797311572.0: 500 Server Error"
+│
+└─ Location: logs/llm.log
+
+[BOOKING] - Booking workflow events
+├─ Format: "[BOOKING] <phase> <status> <call_id>: <details>"
+├─ Examples:
+│  ├─ "[BOOKING] PATIENT_CHECK ok 1797311572.0: Existing patient (ID=42)"
+│  ├─ "[BOOKING] SERVICE_SELECTION ok 1797311572.0: CBC selected"
+│  ├─ "[BOOKING] CONFIRMATION ok 1797311572.0: Booking saved (Ref=BK001-2024-0115)"
+│  └─ "[BOOKING] confirm FAILED 1797311572.0: Database error"
+│
+└─ Location: logs/booking.log
+
+[DB] - Database operations
+├─ Format: "[DB] <operation> <table> <status>: <rows_affected>"
+├─ Examples:
+│  ├─ "[DB] SELECT patients 1 row (10ms)"
+│  ├─ "[DB] INSERT bookings 1 row (25ms)"
+│  └─ "[DB] UPDATE slots 1 row (15ms)"
+│
+└─ Location: logs/database.log
+
+MONITORING DASHBOARD (suggested):
+├─ Real-time metrics:
+│  ├─ Concurrent calls: 42/100
+│  ├─ Calls today: 1,250
+│  ├─ Bookings completed: 950 (76%)
+│  ├─ Avg response latency: 2.3s
+│  ├─ STT confidence avg: 0.88
+│  ├─ Uptime: 99.8%
+│  └─ Error rate: 0.2%
+│
+├─ Alerts (threshold-based):
+│  ├─ Concurrent calls > 90: Yellow alert
+│  ├─ Latency > 5s: Red alert
+│  ├─ Error rate > 1%: Red alert
+│  ├─ Database down: Critical alert
+│  └─ Redis down: Critical alert
+│
+└─ Tools: Prometheus + Grafana (recommended)
+
+═════════════════════════════════════════════════════════════════════════════
+
+================================================================================
+SECTION 12: KNOWN LIMITATIONS & FUTURE IMPROVEMENTS
+================================================================================
+
+12.1 CURRENT LIMITATIONS
+─────────────────────────
+
+[1] SINGLE RTP PORT PER CALL
+├─ Current: One UDP port per call (bidirectional)
+├─ Limit: Max 30,000 concurrent calls (10000-40000 port range)
+├─ Fix: Implement port multiplexing (RTP reuse)
+└─ Timeline: Future version
+
+[2] HARDCODED VECTOR DB DATA
+├─ Current: Tests/packages/FAQ in code
+├─ Limitation: Changes require code redeploy
+├─ Fix: Dynamic loading from MySQL → ChromaDB
+└─ Timeline: Next sprint
+
+[3] NO CALL INTERRUPTION
+├─ Current: Customer must wait for TTS to complete
+├─ Limitation: No ability to say "stop" during playback
+├─ Fix: Implement DTMF interruption during TTS
+└─ Timeline: Future version
+
+[4] ONE-HOUR SESSION TTL
+├─ Current: Sessions expire after 1 hour (no activity)
+├─ Limitation: Long calls may lose state
+├─ Fix: Extend TTL on every turn (already done) + increase default TTL
+└─ Timeline: Can be increased now (config change)
+
+[5] GROQ LATENCY
+├─ Current: 400-600ms per LLM call
+├─ Limitation: Noticeable wait time
+├─ Fix: Response caching (common queries), use faster model
+└─ Timeline: Monitor and optimize
+
+[6] BOOKING WORKFLOW RIGIDITY
+├─ Current: Fixed 6-phase workflow
+├─ Limitation: Can't skip steps or reorder
+├─ Fix: Flexible workflow engine (DAG-based)
+└─ Timeline: Redesign in future version
+
+─────────────────────────────────────────────────────────────────────────────
+
+12.2 FUTURE IMPROVEMENTS
+─────────────────────────
+
+[TIER 1 - HIGH PRIORITY]
+
+A. Multi-language Support Improvement
+├─ Current: Static language (en/hi/bn) after DTMF lock
+├─ Future: Code-switching (mix languages), mid-call language change
+├─ Impact: Better customer experience for bilingual users
+└─ Effort: 2-3 weeks
+
+B. Call Transfer to Human Agent
+├─ Current: Escalation message only
+├─ Future: Actual transfer to live agent queue
+├─ Impact: Fallback for complex scenarios
+└─ Effort: 2-3 weeks (requires agent portal)
+
+C. Booking Modification After Call
+├─ Current: Bookings are immutable after confirmation
+├─ Future: Allow rescheduling, cancellation, modification
+├─ Impact: Improved customer satisfaction
+└─ Effort: 1-2 weeks
+
+─────────────────────────────────────────────────────────────────────────────
+
+[TIER 2 - MEDIUM PRIORITY]
+
+D. SMS/Email Confirmation
+├─ Current: Voice confirmation only
+├─ Future: Send SMS/email with booking reference + instructions
+├─ Impact: Documentation for customer
+└─ Effort: 1 week
+
+E. Callback Feature
+├─ Current: Real-time calls only
+├─ Future: Queue call, callback when ready
+├─ Impact: Reduce wait time during peak hours
+└─ Effort: 2 weeks
+
+F. Medical History Context
+├─ Current: No prior medical history considered
+├─ Future: Personalized recommendations based on history
+├─ Impact: Better test suggestions
+└─ Effort: 2 weeks
+
+─────────────────────────────────────────────────────────────────────────────
+
+[TIER 3 - NICE TO HAVE]
+
+G. Insurance Integration
+├─ Future: Check insurance coverage, pricing, pre-authorization
+├─ Impact: Transparent pricing for insured patients
+└─ Effort: 4-6 weeks
+
+H. AI-Powered Sentiment Analysis
+├─ Future: Detect customer emotion (angry, confused, satisfied)
+├─ Impact: Escalate if frustrated, celebrate if satisfied
+└─ Effort: 2-3 weeks
+
+I. Analytics Dashboard
+├─ Future: Detailed analytics on calls, bookings, revenue
+├─ Impact: Business intelligence for optimization
+└─ Effort: 3-4 weeks
+
+═════════════════════════════════════════════════════════════════════════════
+
+================================================================================
+CONCLUSION
+================================================================================
+
+Apollo Healthcare Voice AI Agent is a sophisticated, production-grade system
+that orchestrates complex healthcare booking workflows through voice.
+
+KEY STRENGTHS:
+✓ End-to-end automation (call → booking → DB save)
+✓ Multi-language support (English, Hindi, Bengali)
+✓ Real-time audio processing with noise cancellation
+✓ LLM-powered natural conversation
+✓ Scalable architecture (horizontal scaling)
+✓ Multi-tenant isolation for security
+✓ Persistent state management (Redis + MySQL)
+✓ Fault-tolerant with idempotency patterns
+
+ARCHITECTURAL PRINCIPLES:
+✓ Separation of concerns (STT, LLM, TTS, booking)
+✓ Stateless Python layer (scales horizontally)
+✓ Event-driven asyncio (non-blocking I/O)
+✓ Semantic knowledge base (Vector DB for context)
+✓ Real-time guardrails (confidence, validation)
+✓ Comprehensive logging (troubleshooting, monitoring)
+
+NEXT STEPS:
+1. Deploy on production servers (3-5 Python instances)
+2. Set up monitoring and alerting (Prometheus + Grafana)
+3. Scale Asterisk and Database for high availability
+4. Test load with 100+ concurrent calls
+5. Optimize response latency to <2.5 seconds
+6. Implement call recording and playback for QA
+7. Build analytics dashboard for business metrics
+
+═════════════════════════════════════════════════════════════════════════════
+END OF ARCHITECTURE DOCUMENT
+═════════════════════════════════════════════════════════════════════════════
