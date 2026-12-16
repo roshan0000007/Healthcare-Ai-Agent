@@ -648,3 +648,96 @@ MEDICAL_ADVICE_KEYWORDS = {
     'hi': ['क्या है', 'मतलब', 'दवा', 'बीमारी', 'निदान', 'इलाज', 'परिणाम'],
     'bn': ['কি', 'অর্থ', 'ওষুধ', 'রোগ', 'রোগ নির্ণয়', 'চিকিৎসা', 'ফলাফল'],
 }
+
+
+# ============================================================
+# SPEECH DETECTION & CONVERSATION TIMEOUTS (LANGUAGE-AWARE)
+# ============================================================
+
+class SilenceDetectionConfig:
+    """
+    Language-aware silence detection thresholds
+    
+    Different languages have different natural pause patterns:
+    - English: Faster speech, frequent short pauses (300-400ms natural)
+    - Hindi: Slower pace, longer natural pauses (600-800ms common)
+    - Bengali: Even slower, extended pauses between phrases
+    
+    These thresholds prevent cutting off speakers mid-sentence
+    while still detecting end-of-utterance quickly.
+    """
+    
+    # Silence timeout in milliseconds (when new audio arrives, timer resets)
+    # Increase these if speakers are cut off mid-sentence
+    # Decrease for faster utterance completion
+    LANGUAGE_SILENCE_TIMEOUTS = {
+        'en': 450,      # English: 450ms (faster speech pace)
+        'hi': 700,      # Hindi: 700ms (slower pace, longer pauses)
+        'bn': 750,      # Bengali: 750ms (slowest, extended pauses)
+        'ta': 700,      # Tamil: 700ms (similar to Hindi)
+        'te': 700,      # Telugu: 700ms (similar to Hindi)
+        'kn': 750,      # Kannada: 750ms
+        'mr': 650,      # Marathi: 650ms
+        'gu': 700,      # Gujarati: 700ms
+        'pa': 700,      # Punjabi: 700ms
+    }
+    
+    # Minimum speech duration before considering end-of-utterance
+    # Prevents single word bursts or noise from being treated as valid utterances
+    MIN_SPEECH_DURATION_MS = {
+        'en': 200,      # English: 200ms minimum
+        'hi': 250,      # Hindi: 250ms (slower speech)
+        'bn': 250,      # Bengali: 250ms
+        'default': 200
+    }
+    
+    # Maximum utterance duration (safety timeout)
+    # If caller is still speaking after this, force end-of-utterance
+    MAX_UTTERANCE_DURATION_MS = {
+        'en': 15000,    # 15 seconds max
+        'hi': 20000,    # 20 seconds max (slower pace)
+        'bn': 20000,    # 20 seconds max
+        'default': 15000
+    }
+    
+    # STT Confidence threshold (reject low-confidence transcriptions)
+    # Set higher to be more strict about background noise
+    # Set lower to accept more partial/uncertain matches
+    STT_MIN_CONFIDENCE = {
+        'en': 0.75,     # English: 75% confidence minimum
+        'hi': 0.70,     # Hindi: 70% (more lenient due to complexity)
+        'bn': 0.70,     # Bengali: 70%
+        'default': 0.75
+    }
+    
+    @staticmethod
+    def get_silence_timeout(language: str = 'en') -> int:
+        """Get silence timeout for language"""
+        return SilenceDetectionConfig.LANGUAGE_SILENCE_TIMEOUTS.get(
+            language,
+            SilenceDetectionConfig.LANGUAGE_SILENCE_TIMEOUTS.get('en')
+        )
+    
+    @staticmethod
+    def get_min_speech_duration(language: str = 'en') -> int:
+        """Get minimum speech duration for language"""
+        return SilenceDetectionConfig.MIN_SPEECH_DURATION_MS.get(
+            language,
+            SilenceDetectionConfig.MIN_SPEECH_DURATION_MS.get('default')
+        )
+    
+    @staticmethod
+    def get_max_utterance_duration(language: str = 'en') -> int:
+        """Get maximum utterance duration for language"""
+        return SilenceDetectionConfig.MAX_UTTERANCE_DURATION_MS.get(
+            language,
+            SilenceDetectionConfig.MAX_UTTERANCE_DURATION_MS.get('default')
+        )
+    
+    @staticmethod
+    def get_stt_confidence_threshold(language: str = 'en') -> float:
+        """Get STT confidence threshold for language"""
+        return SilenceDetectionConfig.STT_MIN_CONFIDENCE.get(
+            language,
+            SilenceDetectionConfig.STT_MIN_CONFIDENCE.get('default')
+        )

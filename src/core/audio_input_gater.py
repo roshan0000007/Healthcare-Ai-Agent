@@ -270,3 +270,81 @@ def get_or_create_audio_gater(call_id: str) -> AudioInputGater:
         get_or_create_audio_gater._gaters[call_id] = AudioInputGater(call_id)
     
     return get_or_create_audio_gater._gaters[call_id]
+
+
+class AudioGatingContext:
+    """
+    Context manager for audio input gating lifecycle
+    
+    Ensures audio input is ALWAYS re-enabled, even on exception.
+    Usage:
+        async with AudioGatingContext(call_id, gater, response_id):
+            # Do TTS synthesis and playback
+            # Audio is gated during this block
+            # Automatically ungated on exit
+    """
+    
+    def __init__(self, call_id: str, gater: AudioInputGater, response_id: str):
+        """
+        Initialize gating context
+        
+        Args:
+            call_id: Call identifier
+            gater: AudioInputGater instance
+            response_id: Response identifier for tracking
+        """
+        self.call_id = call_id
+        self.gater = gater
+        self.response_id = response_id
+        self.gated = False
+        self.error_occurred = False
+    
+    async def __aenter__(self):
+        """Enter context - gate audio input"""
+        try:
+            self.gated = self.gater.disable_input_before_synthesis(
+                self.response_id,
+                reason="Entering TTS/playback context"
+            )
+            if not self.gated:
+                logger.warning(f"[AudioGatingContext] ⚠️  Failed to gate audio for {self.response_id}")
+            return self
+        except Exception as e:
+            logger.error(f"[AudioGatingContext] Error entering context: {e}")
+            self.error_occurred = True
+            raise
+    
+    async def __aexit__(self, exc_type, exc_val, exc_tb):
+        """Exit context - ungate audio input"""
+        try:
+            if exc_type is not None:
+                logger.warning(f"[AudioGatingContext] Exception during gating: {exc_type.__name__}")
+                self.error_occurred = True
+            
+            # Always try to ungate, regardless of error
+            if self.gated:
+                # Mark playback complete
+                self.gater.mark_playback_verified_complete(
+                    self.response_id,
+                    playback_duration_ms=0  # Set by caller if known
+                )
+                
+                # Re-enable input
+                reenabled = self.gater.reenable_input(self.response_id)
+                if not reenabled:
+                    logger.error(f"[AudioGatingContext] Failed to re-enable audio for {self.response_id}")
+            
+            # Return False to propagate any exception
+            return False
+        
+        except Exception as e:
+            logger.error(f"[AudioGatingContext] Error exiting context: {e}")
+            return False
+
+
+def cleanup_audio_gater(call_id: str):
+    """Clean up audio gater for a call"""
+    if hasattr(get_or_create_audio_gater, '_gaters'):
+        if call_id in get_or_create_audio_gater._gaters:
+            del get_or_create_audio_gater._gaters[call_id]
+            logger.info(f"[AudioGater] Cleaned up gater for {call_id}")

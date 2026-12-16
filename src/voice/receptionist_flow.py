@@ -166,22 +166,18 @@ class ReceptionistFlow:
         except Exception as e:
             logger.error(f"[ReceptionistFlow] Error in greeting sequence: {e}", exc_info=True)
     
-    async def process_customer_response(self, response_text: str) -> Optional[str]:
+    async def process_customer_response(self, response_text: str, 
+                                      early_classification=None, 
+                                      vector_db_context=None) -> Optional[str]:
         """Process customer input and generate contextual response (non-blocking)
         
-        🔥 FIXED: Properly routes queries:
-        - Greeting queries → greeting response
-        - Information queries (packages, tests, timing) → natural conversation with data
-        - Booking queries → booking workflow
-        
-        🔇 LISTENING PAUSE DURING TTS:
-        - Customer response is processed
-        - AI generates response
-        - Listening is paused while TTS plays
-        - After TTS complete + pause, listening resumes for next response
+        🔥 IMPROVED: Now accepts pre-classified intent and Vector DB context
+        to avoid re-classifying and reduce LLM workload
         
         Args:
             response_text: Customer's transcribed speech
+            early_classification: EarlyClassificationResult from pattern matching
+            vector_db_context: Pre-loaded Vector DB search results for context
         
         Returns:
             Response text to play back
@@ -191,6 +187,11 @@ class ReceptionistFlow:
             logger.info(f"[ReceptionistFlow] ============ TURN {self.context.turn_count} ============")
             logger.info(f"[ReceptionistFlow] Session: {self.call_id}")
             logger.info(f"[ReceptionistFlow] 👤 Customer input: {response_text}")
+            
+            if early_classification:
+                logger.info(f"[ReceptionistFlow] 🎯 Pre-classified: {early_classification.intent.value} (conf: {early_classification.confidence:.2f})")
+            if vector_db_context:
+                logger.info(f"[ReceptionistFlow] 📚 Vector DB context ready: {len(vector_db_context)} results")
             
             # 🔥 TRACK CONVERSATION - Customer input
             self.context.conversation_history.append({
@@ -984,23 +985,24 @@ Use real data provided above. Never make up information."""
             return fallback
     
     async def _synthesize_and_send(self, text: str, purpose: str = "response"):
-        """Synthesize text to speech and send to caller (non-blocking with early listening resumption)
+        """Synthesize text to speech and send to caller with proper audio gating
         
-        🔥 PHASE 8: Implement response lifecycle tracking with response_id and duplicate prevention
-        - Each response gets unique response_id (UUID)
-        - Tracks status: PENDING → SENDING → SENT → PLAYED
-        - Prevents duplicate transmission if already sent
-        - Prevents "echo effect" from network retries
+        🔥 PHASE 8: Complete integration of audio gating and response lifecycle tracking
+        - Each response gets unique response_id (UUID) and ResponseMetadata instance
+        - Tracks status: NOT_STARTED → SYNTHESIZING → SYNTHESIS_COMPLETE → SENT → PLAYED
+        - Prevents duplicate transmission (RuntimeError if attempted)
+        - Proper audio gating: disabled BEFORE synthesis, re-enabled AFTER playback verified
+        - Uses AudioGatingContext manager to ensure audio always re-enabled on error
         
-        🔥 CRITICAL FIX: Don't gate audio DURING synthesis
-        🔥 CRITICAL FIX: Strip SSML tags before TTS (Sarvam API does not support SSML markup)
-        
-        🔥 DIAGNOSTIC FIX: Add comprehensive logging to debug voice flow issues
+        🔥 CRITICAL: Strip SSML tags before TTS (Sarvam API does not support SSML markup)
         """
         import re
+        import uuid
+        from ..core.audio_input_gater import get_or_create_audio_gater, AudioGatingContext
+        from ..core.response_metadata import ResponseMetadata, ResponseSynthesisState
         from ..services.response_pipeline_logger import get_response_pipeline_logger, ResponsePipelineStage
         
-        # 🔥 CRITICAL: Strip SSML tags before sending to TTS
+        # 🔥 NEW: Strip SSML tags before sending to TTS
         # Sarvam API does not support SSML; it should receive clean text only
         # Remove all XML tags: <speak>, <amazon:domain>, <prosody>, </speak>, etc.
         clean_text = re.sub(r'<[^>]+>', '', text).strip()
@@ -1010,129 +1012,136 @@ Use real data provided above. Never make up information."""
             logger.info(f"[ReceptionistFlow]    Original: {text[:80]}...")
             logger.info(f"[ReceptionistFlow]    Clean: {clean_text[:80]}...")
             text = clean_text
-        from ..services.response_lifecycle_tracker import get_response_lifecycle_tracker
         
-        # 🔥 PHASE 8: Generate and track response_id
-        lifecycle_tracker = get_response_lifecycle_tracker(self.call_id)
-        response_id = lifecycle_tracker.generate_response_id()
+        # 🔥 NEW: Generate response metadata with lifecycle tracking
+        response_id = str(uuid.uuid4())[:12]
+        response_metadata = ResponseMetadata(
+            response_id=response_id,
+            response_text=text,
+            language=self.language
+        )
         
-        pipeline_logger = get_response_pipeline_logger(self.call_id)
-        audio_session = None
+        # Get audio gater for lifecycle tracking
+        audio_gater = get_or_create_audio_gater(self.call_id)
+        
+        # 🔥 NEW: Use response guard to prevent duplicate TTS calls
+        from ..core.response_guard import ResponseGuard
+        response_guard = ResponseGuard.get_or_create(self.call_id)
+        
+        # Check if synthesis already attempted for this response
         try:
-            
-            # ========== STEP 1: PAUSE LISTENING (gate audio input) ==========
-            from ..voice.audio_session import get_audio_session
-            
-            audio_session = await get_audio_session(self.call_id)
-            if audio_session and not audio_session.audio_input_gated:
-                await audio_session.gate_audio_input_atomic()
-                logger.info(f"[ReceptionistFlow] 🔇 Listening PAUSED")
-            
-            # ========== STEP 2: SYNTHESIZE TTS ==========
-            result = await self.tts_service.convert_response_to_speech(
-                call_id=self.call_id,
-                text=text,
-                language=self.language,
-                voice=self.voice_config['voice'],
-                timeout_seconds=15
-            )
-            
-            logger.info(f"[ReceptionistFlow] 📊 TTS result: {result.get('success', False)}")
-            # 🔥 DIAGNOSTIC: Log TTS result details
-            logger.info(f"[ReceptionistFlow] [VOICE-DEBUG] TTS Response:")
-            logger.info(f"[ReceptionistFlow] [VOICE-DEBUG]  - success: {result.get('success', False)}")
-            logger.info(f"[ReceptionistFlow] [VOICE-DEBUG]  - audio_size_bytes: {len(result.get('audio_data', b''))}")
-            if result.get('audio_data'):
-                audio_data_check = result.get('audio_data')
-                logger.info(f"[ReceptionistFlow] [VOICE-DEBUG]  - starts_with_RIFF: {audio_data_check.startswith(b'RIFF')}")
-                logger.info(f"[ReceptionistFlow] [VOICE-DEBUG]  - first_20_bytes_hex: {audio_data_check[:20].hex()}")
-            logger.info(f"[ReceptionistFlow] [VOICE-DEBUG]  - duration_ms: {result.get('duration_ms', 0)}")
-            logger.info(f"[ReceptionistFlow] [VOICE-DEBUG]  - error: {result.get('error', 'none')}")
-            
-            if not result.get('success'):
-                # 🔥 CRITICAL FIX: Handle language violation by generating proper language response
-                if result.get('language_violation'):
-                    logger.error(f"[ReceptionistFlow] ❌ LANGUAGE VIOLATION: Response contains too much English ({result.get('english_ratio', 0):.1%})")
-                    logger.error(f"[ReceptionistFlow]    Original text: '{result.get('text', '')[:100]}...'")
-                    logger.warning(f"[ReceptionistFlow] 🔄 Regenerating response in proper language...")
-                    
-                    # Generate fallback response in correct language
-                    if self.language == "hi":
-                        fallback_text = "कृपया क्षमा करें। एक तकनीकी समस्या आई है। कृपया दोबारा कोशिश करें।"
-                    elif self.language == "bn":
-                        fallback_text = "দুঃখিত। একটি প্রযুক্তিগত সমস্যা হয়েছে। দয়া করে আবার চেষ্টা করুন।"
-                    else:
-                        fallback_text = "I apologize. We're having a technical issue. Please try again."
-                    
-                    logger.info(f"[ReceptionistFlow] 📝 Using fallback response: '{fallback_text}'")
-                    
-                    # Retry TTS with fallback text
-                    result = await self.tts_service.convert_response_to_speech(
-                        call_id=self.call_id,
-                        text=fallback_text,
-                        language=self.language,
-                        voice=self.voice_config['voice'],
-                        timeout_seconds=15
-                    )
-                    
-                    if not result.get('success'):
-                        pipeline_logger.end_stage(ResponsePipelineStage.TTS_REQUEST, 
-                                                 error=f"TTS failed even with fallback: {result.get('error', 'unknown error')}")
-                        logger.error(f"[ReceptionistFlow] ❌ TTS failed even with fallback: {result.get('error', 'unknown error')}")
-                        return
-                    else:
-                        logger.info(f"[ReceptionistFlow] ✅ Fallback TTS succeeded")
-                else:
-                    pipeline_logger.end_stage(ResponsePipelineStage.TTS_REQUEST, 
-                                             error=result.get('error', 'unknown error'))
-                    logger.error(f"[ReceptionistFlow] ❌ TTS failed: {result.get('error', 'unknown error')}")
+            response_guard.start_synthesis(response_id, text)
+        except RuntimeError as guard_error:
+            logger.error(f"[ReceptionistFlow] 🚫 Response guard blocked duplicate TTS: {guard_error}")
+            response_metadata.mark_failed(str(guard_error))
+            return
+        
+        try:
+            # 🔥 NEW: Use AudioGatingContext to ensure audio always re-enabled on error
+            async with AudioGatingContext(self.call_id, audio_gater, response_id):
+                # Mark synthesis starting
+                response_metadata.mark_synthesizing()
+                
+                logger.info(f"[ReceptionistFlow] 🎙️ Starting response synthesis: {response_id}")
+                logger.info(f"[ReceptionistFlow]    ├─ Purpose: {purpose}")
+                logger.info(f"[ReceptionistFlow]    ├─ Language: {self.language}")
+                logger.info(f"[ReceptionistFlow]    └─ Text: {text[:60]}...")
+                
+                # ========== TTS SYNTHESIS ==========
+                logger.info(f"[ReceptionistFlow] 📝 Calling TTS service...")
+                result = await self.tts_service.convert_response_to_speech(
+                    call_id=self.call_id,
+                    text=text,
+                    language=self.language,
+                    voice=self.voice_config['voice'],
+                    timeout_seconds=15
+                )
+                
+                logger.info(f"[ReceptionistFlow] 📊 TTS result: {result.get('success', False)}")
+                logger.info(f"[ReceptionistFlow]    ├─ Audio size: {len(result.get('audio_data', b''))} bytes")
+                logger.info(f"[ReceptionistFlow]    ├─ Duration: {result.get('duration_ms', 0)}ms")
+                logger.info(f"[ReceptionistFlow]    └─ Error: {result.get('error', 'none')}")
+                
+                if not result.get('success'):
+                    # Handle TTS failure
+                    error_msg = result.get('error', 'unknown error')
+                    logger.error(f"[ReceptionistFlow] ❌ TTS failed: {error_msg}")
+                    response_metadata.mark_failed(error_msg)
                     return
-            
-            if result.get('success'):
+                
+                # Mark synthesis complete
                 audio_data = result.get('audio_data')
                 audio_duration_ms = result.get('duration_ms', len(text) * 15)
-                logger.info(f"[ReceptionistFlow] ✅ Audio sent: {audio_duration_ms}ms")
+                response_metadata.mark_synthesis_complete(audio_data)
                 
-                # ========== STEP 3: WAIT FOR TTS COMPLETION ==========
-                tts_wait_time = (audio_duration_ms / 1000.0) + 0.2
-                logger.info(f"[ReceptionistFlow] ⏳ Waiting {tts_wait_time:.2f}s for TTS")
-                await asyncio.sleep(tts_wait_time)
+                logger.info(f"[ReceptionistFlow] ✅ Synthesis complete: {response_id}")
+                logger.info(f"[ReceptionistFlow]    ├─ Audio size: {len(audio_data)} bytes")
+                logger.info(f"[ReceptionistFlow]    └─ Duration: {audio_duration_ms}ms")
                 
-                # ========== STEP 4: ADD NATURAL PAUSE ==========
-                pause_duration = self.timings.get('thinking_pause', 0.2)
-                await asyncio.sleep(pause_duration)
+                # ========== RTP TRANSMISSION ==========
+                response_metadata.mark_sending()
                 
-                # ========== STEP 5: RESUME LISTENING ==========
-                if audio_session:
-                    await audio_session.unlock_audio_input_atomic()
-                    logger.info(f"[ReceptionistFlow] 🔊 Listening RESUMED")
-            
-            # ========== STEP 2: PAUSE LISTENING JUST BEFORE TRANSMISSION ==========
-            from ..voice.audio_session import get_audio_session
-            
-            audio_session = await get_audio_session(self.call_id)
-            if audio_session and not audio_session.audio_input_gated:
-                await audio_session.gate_audio_input_atomic()
-                logger.info(f"[ReceptionistFlow] 🔇 Audio input GATED JUST BEFORE transmission")
-            
-            # ========== STEP 3: SEND AUDIO VIA RTP ==========
-            if audio_data:
+                logger.info(f"[ReceptionistFlow] 📡 Preparing RTP transmission...")
+                
+                # Mark phase transition in audio gater
+                audio_gater.mark_synthesis_started(response_id)
+                audio_gater.mark_synthesis_complete(response_id)
+                audio_gater.mark_playback_started(response_id)
+                
                 try:
                     from ..services.media_service import get_media_service
                     
-                    logger.info(f"[ReceptionistFlow] 📡 Preparing RTP transmission...")
-                    logger.info(f"[ReceptionistFlow] [VOICE-DEBUG] Media Session Check:")
-                    
-                    pipeline_logger.start_stage(ResponsePipelineStage.RTP_PREPARATION)
-                    
                     media_service = get_media_service()
-                    if media_service:
-                        logger.info(f"[ReceptionistFlow] ✅ Media service obtained")
-                        media_session = await media_service.get_session(self.call_id)
-                        
-                        # 🔥 DIAGNOSTIC: Log media session state
-                        if media_session:
-                            logger.info(f"[ReceptionistFlow] [VOICE-DEBUG]  - media_session_found: True")
+                    if not media_service:
+                        logger.error(f"[ReceptionistFlow] ❌ Media service not available")
+                        response_metadata.mark_failed("Media service not available")
+                        return
+                    
+                    media_session = await media_service.get_session(self.call_id)
+                    if not media_session:
+                        logger.error(f"[ReceptionistFlow] ❌ Media session not found for {self.call_id}")
+                        response_metadata.mark_failed("Media session not found")
+                        return
+                    
+                    logger.info(f"[ReceptionistFlow] 📤 Sending audio via RTP...")
+                    await media_session.send_audio_response(audio_data)
+                    response_metadata.mark_sent()
+                    
+                    logger.info(f"[ReceptionistFlow] ✅ Audio transmitted")
+                    logger.info(f"[ReceptionistFlow]    ├─ Response ID: {response_id}")
+                    logger.info(f"[ReceptionistFlow]    ├─ Size: {len(audio_data)} bytes")
+                    logger.info(f"[ReceptionistFlow]    ├─ Duration: {audio_duration_ms}ms")
+                    logger.info(f"[ReceptionistFlow]    └─ Next: Waiting for playback")
+                    
+                except Exception as rtp_error:
+                    logger.error(f"[ReceptionistFlow] ❌ RTP transmission failed: {rtp_error}")
+                    response_metadata.mark_failed(f"RTP transmission failed: {str(rtp_error)}")
+                    raise
+                
+                # ========== WAIT FOR PLAYBACK ==========
+                # Calculate playback wait time (audio duration + small buffer)
+                playback_wait_time = (audio_duration_ms / 1000.0) + 0.3
+                logger.info(f"[ReceptionistFlow] ⏳ Waiting for playback ({playback_wait_time:.2f}s)...")
+                await asyncio.sleep(playback_wait_time)
+                
+                # Mark playback verified complete
+                audio_gater.mark_playback_verified_complete(response_id, playback_duration_ms=audio_duration_ms)
+                response_metadata.mark_played()
+                
+                logger.info(f"[ReceptionistFlow] ✅ Playback verified complete")
+                logger.info(f"[ReceptionistFlow]    ├─ Response ID: {response_id}")
+                logger.info(f"[ReceptionistFlow]    ├─ Total duration: {playback_wait_time:.2f}s")
+                logger.info(f"[ReceptionistFlow]    └─ Metrics: {response_metadata.get_metrics()}")
+                
+                # Mark synthesis complete in guard (success path)
+                response_guard.finish_synthesis(response_id)
+        
+        except Exception as e:
+            logger.error(f"[ReceptionistFlow] ❌ Error in _synthesize_and_send: {e}", exc_info=True)
+            response_metadata.mark_failed(str(e))
+            # Cancel synthesis in guard on error
+            response_guard.cancel_synthesis(response_id)
+            # AudioGatingContext will automatically re-enable audio on exception exit
                             logger.info(f"[ReceptionistFlow] [VOICE-DEBUG]  - remote_ip: {media_session.remote_ip}")
                             logger.info(f"[ReceptionistFlow] [VOICE-DEBUG]  - remote_port: {media_session.remote_port}")
                             logger.info(f"[ReceptionistFlow] [VOICE-DEBUG]  - is_active: {media_session.is_active}")
