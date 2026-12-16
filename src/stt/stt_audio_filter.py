@@ -215,19 +215,22 @@ class AudioFilter:
             return audio_data
     
     @staticmethod
-    def preprocess_for_stt(audio_data: np.ndarray, sr: int = 8000) -> np.ndarray:
+    def preprocess_for_stt(audio_data: np.ndarray, sr: int = 8000, 
+                          enable_speaker_isolation: bool = True) -> np.ndarray:
         """
         Complete preprocessing pipeline for STT
         
         Process:
-        1. Remove silence frames
-        2. Remove background noise
-        3. Normalize audio
-        4. Return clean audio
+        1. Apply RNN-based speaker isolation (removes background voices/noise)
+        2. Remove silence frames
+        3. Remove background noise
+        4. Normalize audio
+        5. Return clean audio
         
         Args:
             audio_data: Raw audio samples
             sr: Sample rate
+            enable_speaker_isolation: Use RNN for speaker isolation (default True)
             
         Returns:
             Preprocessed audio ready for STT
@@ -236,8 +239,36 @@ class AudioFilter:
             logger.info("[AudioFilter] 🔧 Starting audio preprocessing pipeline")
             logger.info(f"[AudioFilter]    Input: {len(audio_data)} samples @ {sr}Hz")
             
+            # Stage 0 (NEW): RNN-based speaker isolation for background noise/voice suppression
+            if enable_speaker_isolation:
+                try:
+                    from .speaker_isolation_rnn import get_speaker_isolation
+                    speaker_isolation = get_speaker_isolation()
+                    
+                    logger.info("[AudioFilter] 🎤 Applying RNN speaker isolation...")
+                    audio, isolation_stats = speaker_isolation.isolate_speaker(audio_data)
+                    
+                    logger.info(f"[AudioFilter]    ✅ Speaker isolation applied:")
+                    logger.info(f"[AudioFilter]       ├─ Noise suppression: {isolation_stats.get('noise_suppression_ratio', 0)*100:.1f}%")
+                    logger.info(f"[AudioFilter]       ├─ Processing time: {isolation_stats.get('processing_time', 0)*1000:.1f}ms")
+                    logger.info(f"[AudioFilter]       └─ Output: {len(audio)} samples")
+                    
+                    # Check speaker confidence
+                    speaker_conf = speaker_isolation.detect_speaker_confidence(audio)
+                    if speaker_conf < 0.4:
+                        logger.warning(f"[AudioFilter] ⚠️  Low speaker confidence: {speaker_conf:.2f}")
+                    
+                except ImportError:
+                    logger.debug("[AudioFilter] 📌 Speaker isolation unavailable, skipping")
+                    audio = audio_data
+                except Exception as e:
+                    logger.warning(f"[AudioFilter] ⚠️  Speaker isolation failed: {e}, continuing with original audio")
+                    audio = audio_data
+            else:
+                audio = audio_data
+            
             # Stage 1: Remove silence
-            audio = AudioFilter.remove_silence_frames(audio_data, sr, threshold_db=-40)
+            audio = AudioFilter.remove_silence_frames(audio, sr, threshold_db=-40)
             logger.info(f"[AudioFilter]    After silence removal: {len(audio)} samples")
             
             # Stage 2: Remove background noise
