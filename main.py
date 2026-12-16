@@ -7,6 +7,7 @@ import os
 import sys
 import logging
 from pathlib import Path
+from typing import Optional  # Import Optional to fix NameError in SQLAlchemy introspection
 
 # Configure logging FIRST
 logging.basicConfig(
