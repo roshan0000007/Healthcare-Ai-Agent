@@ -117,10 +117,16 @@ class STTFlowIntegration:
             
             # ===== STEP 3: Healthcare detection + service matching =====
             self.logger.info(f"[STTFlow] 🏥 STEP 2: Detecting healthcare query and matching services...")
+            
+            # 🔥 PHASE 11 FIX: Pass caller voice parameters to detection engine
             detection_result = await self.detection_engine.process_transcript(
                 transcript=transcript,
                 language=language,
-                conversation_state=conversation_state
+                conversation_state=conversation_state,
+                transcription_confidence=stt_confidence,
+                vad_confidence=getattr(stt_result, 'vad_confidence', None),
+                is_listening_state=True,
+                audio_source="caller"  # Always caller during normal flow
             )
             
             self.logger.info(f"[STTFlow] ✅ Detection: is_health={detection_result.is_health_related}, "

@@ -286,19 +286,22 @@ class AggressiveResponseProcessor:
         response_type: str = 'general',
         enable_ssml: bool = True,
         speaking_rate: float = 1.3,
-        skip_aggressive_processing: bool = False
+        skip_aggressive_processing: bool = False,
+        is_validation_error: bool = False
     ) -> tuple:
         """
         🔥 MAIN: Make response aggressive, fast, natural like real agent
         
+        🔥 PHASE 11 FIX: Skip aggressive processing for validation errors
         🔥 PHASE 4 FIX: Skip aggressive processing for greetings/acknowledgements
         
         Process:
-        1. If greeting/acknowledgement, return unchanged with normal TTS params (PHASE 4 FIX)
-        2. Remove filler words
-        3. Compress redundancy
-        4. Add aggressive tone
-        5. Create SSML for fast delivery (for TTS only, not for display)
+        1. If validation error, return unchanged with normal TTS params
+        2. If greeting/acknowledgement, return unchanged with normal TTS params
+        3. Remove filler words
+        4. Compress redundancy
+        5. Add aggressive tone
+        6. Create SSML for fast delivery (for TTS only, not for display)
         
         Args:
             response: Original response
@@ -306,7 +309,8 @@ class AggressiveResponseProcessor:
             response_type: Type of response (booking, test, greeting, etc.)
             enable_ssml: Use SSML markup
             speaking_rate: Speech rate multiplier (1.3 = 30% faster)
-            skip_aggressive_processing: If True, skip aggressive processing (PHASE 4 FIX)
+            skip_aggressive_processing: If True, skip aggressive processing
+            is_validation_error: If True, skip aggressive processing for validation errors
             
         Returns:
             (processed_response_text, tts_parameters)
@@ -315,6 +319,26 @@ class AggressiveResponseProcessor:
         """
         try:
             original = response
+            
+            # 🔥 PHASE 11 FIX: Skip aggressive processing for validation errors
+            if is_validation_error or "didn't quite catch" in response.lower():
+                logger.info(f"[AggressiveResponse] 🎙️ Skipping aggressive for validation error")
+                logger.info(f"[AggressiveResponse]    Response: {response}")
+                
+                tts_params = {
+                    'speaking_rate': 1.0,                       # Normal speed for clarity
+                    'pitch': 0.0,                               # Natural pitch
+                    'volume': 1.0,                              # Normal volume
+                    'enable_ssml': enable_ssml,
+                    'language': language,
+                    'response_type': response_type,
+                    'compression_applied': False,
+                    'validation_error_skipped': True,
+                    'original_length': len(original),
+                    'processed_length': len(response),
+                    'ssml_text': response,
+                }
+                return response, tts_params
             
             # 🔥 PHASE 4 FIX: Skip aggressive processing for greetings/acknowledgements
             if skip_aggressive_processing or response_type in ['greeting', 'acknowledgement']:
