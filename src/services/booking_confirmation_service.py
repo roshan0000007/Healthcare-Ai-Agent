@@ -329,23 +329,26 @@ class BookingConfirmationService:
         """
         try:
             from ..models import db, Booking, CallLog
+            from ..app import app
             
-            # Find call log
-            call_log = db.session.query(CallLog).filter(CallLog.call_id == call_id).first()
-            if not call_log or not call_log.booking_id:
+            # 🔥 PHASE 7 FIX: Wrap with Flask app context for database queries
+            with app.app_context():
+                # Find call log
+                call_log = db.session.query(CallLog).filter(CallLog.call_id == call_id).first()
+                if not call_log or not call_log.booking_id:
+                    return False, None, None
+                
+                # Find existing booking
+                existing_booking = db.session.query(Booking).filter(
+                    Booking.id == call_log.booking_id,
+                    Booking.slot_id == slot_id
+                ).first()
+                
+                if existing_booking:
+                    logger.info(f"[Confirmation] 🔄 Duplicate booking detected: booking_id={existing_booking.id}")
+                    return True, existing_booking.id, existing_booking.reference_id
+                
                 return False, None, None
-            
-            # Find existing booking
-            existing_booking = db.session.query(Booking).filter(
-                Booking.id == call_log.booking_id,
-                Booking.slot_id == slot_id
-            ).first()
-            
-            if existing_booking:
-                logger.info(f"[Confirmation] 🔄 Duplicate booking detected: booking_id={existing_booking.id}")
-                return True, existing_booking.id, existing_booking.reference_id
-            
-            return False, None, None
         
         except Exception as e:
             logger.error(f"[Confirmation] ⚠️ Error checking idempotency: {e}")

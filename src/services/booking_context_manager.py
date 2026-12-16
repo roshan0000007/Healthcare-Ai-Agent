@@ -499,11 +499,10 @@ TONE: Professional, warm. E.g., "Let me confirm your booking details..."
         """
         Generate response with service suggestions when extraction fails
         
-        🔥 PHASE 12 FIX: When caller says incomplete like "I want to book a",
+        🔥 PHASE 2 FIX: When caller says "Book my appointment" (no service name),
         suggest available services to help them complete their request
         
-        🔥 PHASE 15 FIX: Hardcoded fallback suggestions for all languages
-        (database queries have context issues in some scenarios)
+        🔥 WRAPPED WITH FLASK APP CONTEXT: Prevents "Working outside application context" errors
         
         Args:
             booking_manager: BookingStateManager instance
@@ -512,75 +511,81 @@ TONE: Professional, warm. E.g., "Let me confirm your booking details..."
         Returns:
             Response text with service suggestions
         """
-        try:
-            # 🔥 PHASE 15 FIX: Try database first, fallback to hardcoded suggestions
-            services = []
-            
-            try:
-                from ..models import db, Test, Package
-                
-                # Get top services from database
-                popular_tests = db.session.query(Test).filter_by(
-                    tenant_id=booking_manager.state.tenant_id,
-                    is_active=True
-                ).limit(3).all()
-                
-                for test in popular_tests:
-                    services.append(test.name)
-                
-                popular_packages = db.session.query(Package).filter_by(
-                    tenant_id=booking_manager.state.tenant_id,
-                    is_active=True
-                ).limit(2).all()
-                
-                for pkg in popular_packages:
-                    services.append(pkg.name)
-            
-            except Exception as db_error:
-                logger.warning(f"[BookingContextManager] ⚠️  Database query failed: {db_error}")
-                # Use hardcoded fallback
-                services = []
-            
-            # Fallback suggestions if database didn't provide any
-            if not services:
-                if language == 'hi':
-                    services = ['ब्लड शुगर', 'सीटी स्कैन', 'अल्ट्रासाउंड', 'सीनियर केयर पैकेज']
-                elif language == 'bn':
-                    services = ['রক্ত পরীক্ষা', 'সিটি স্কেন', 'আল্ট্রাসাউন্ড', 'সিনিয়র কেয়ার প্যাকেজ']
-                else:
-                    services = ['Blood Test', 'CT Scan', 'Ultrasound', 'Senior Care Package']
-            
-            # Format response based on language
-            if language == 'hi':
-                if services:
-                    service_list = ', '.join(services[:3])
-                    return f"हमारे पास कई टेस्ट और पैकेज उपलब्ध हैं जैसे {service_list}, और भी बहुत कुछ। आप कौन सा बुक करना चाहते हैं?"
-                else:
-                    return "कौन सा टेस्ट या स्वास्थ्य पैकेज आप बुक करना चाहते हैं? कृपया नाम बताएं।"
-            
-            elif language == 'bn':
-                if services:
-                    service_list = ', '.join(services[:3])
-                    return f"আমরা অনেক পরীক্ষা এবং প্যাকেজ অফার করি যেমন {service_list}, এবং আরও অনেক কিছু। আপনি কোনটি বুক করতে চান?"
-                else:
-                    return "আপনি কোন পরীক্ষা বা স্বাস্থ্য প্যাকেজ বুক করতে চান? দয়া করে নাম বলুন।"
-            
-            else:  # English
-                if services:
-                    service_list = ', '.join(services[:3])
-                    return f"We offer several tests and packages including {service_list}, and more. Which one would you like to book?"
-                else:
-                    return "Which test or health package would you like to book? Please tell me the name."
+        from ..app import app
         
-        except Exception as e:
-            logger.error(f"[BookingContextManager] Error generating service suggestions: {e}")
-            if language == 'hi':
-                return "कौन सा टेस्ट या पैकेज बुक करना चाहते हैं?"
-            elif language == 'bn':
-                return "আপনি কোন পরীক্ষা বা প্যাকেজ বুক করতে চান?"
-            else:
-                return "Which test or health package would you like to book?"
-
+        # 🔥 CRITICAL: Wrap with Flask app context for database queries
+        with app.app_context():
+            try:
+                services = []
+                
+                try:
+                    from ..models import db, Test, Package
+                    
+                    # Get top services from database
+                    popular_tests = db.session.query(Test).filter_by(
+                        tenant_id=booking_manager.state.tenant_id
+                    ).limit(3).all()
+                    
+                    for test in popular_tests:
+                        # Use multilingual name if available
+                        name = test.name_en if language == 'en' else (
+                            test.name_hi if language == 'hi' else test.name_bn
+                        )
+                        if name:
+                            services.append(name)
+                    
+                    # Also get packages
+                    popular_packages = db.session.query(Package).filter_by(
+                        tenant_id=booking_manager.state.tenant_id
+                    ).limit(2).all()
+                    
+                    for pkg in popular_packages:
+                        services.append(pkg.name)
+                
+                except Exception as db_error:
+                    logger.warning(f"[BookingContextManager] ⚠️  Database query failed: {db_error}")
+                    # Use hardcoded fallback
+                    services = []
+                
+                # Fallback suggestions if database didn't provide any
+                if not services:
+                    if language == 'hi':
+                        services = ['ब्लड शुगर', 'सीटी स्कैन', 'अल्ट्रासाउंड', 'सीनियर केयर पैकेज']
+                    elif language == 'bn':
+                        services = ['রক্ত পরীক্ষা', 'সিটি স্কেন', 'আল্ট্রাসাউন্ড', 'সিনিয়র কেয়ার প্যাকেজ']
+                    else:
+                        services = ['Blood Test', 'CT Scan', 'Ultrasound', 'Senior Care Package']
+                
+                # Format response based on language
+                if language == 'hi':
+                    if services:
+                        service_list = ', '.join(services[:3])
+                        return f"हमारे पास कई टेस्ट और पैकेज उपलब्ध हैं जैसे {service_list}, और भी बहुत कुछ। आप कौन सा बुक करना चाहते हैं?"
+                    else:
+                        return "कौन सा टेस्ट या स्वास्थ्य पैकेज आप बुक करना चाहते हैं? कृपया नाम बताएं।"
+                
+                elif language == 'bn':
+                    if services:
+                        service_list = ', '.join(services[:3])
+                        return f"আমরা অনেক পরীক্ষা এবং প্যাকেজ অফার করি যেমন {service_list}, এবং আরও অনেক কিছু। আপনি কোনটি বুক করতে চান?"
+                    else:
+                        return "আপনি কোন পরীক্ষা বা স্বাস্থ্য প্যাকেজ বুক করতে চান? দয়া করে নাম বলুন।"
+                
+                else:  # English
+                    if services:
+                        service_list = ', '.join(services[:3])
+                        return f"We offer several tests and packages including {service_list}, and more. Which one would you like to book?"
+                    else:
+                        return "Which test or health package would you like to book? Please tell me the name."
+            
+            except Exception as e:
+                logger.error(f"[BookingContextManager] Error generating service suggestions: {e}")
+                if language == 'hi':
+                    return "कौन सा टेस्ट या पैकेज बुक करना चाहते हैं?"
+                elif language == 'bn':
+                    return "আপনি কোন পরীक्षा বা प্যাকেज बুক করতে চান?"
+                else:
+                    return "Which test or health package would you like to book?"
 
 from typing import Tuple
 

@@ -73,6 +73,7 @@ class BookingState:
     preferred_date: Optional[str] = None  # YYYY-MM-DD format
     preferred_time: Optional[str] = None  # HH:MM format
     slot_id: Optional[int] = None
+    available_slots: List[Dict[str, Any]] = field(default_factory=list)  # 🔥 PHASE 4: Available slots for selected date
     collection_mode: Optional[str] = None  # 'center' or 'home'
     collection_address: Optional[str] = None
     collection_pin: Optional[str] = None
@@ -287,23 +288,28 @@ class BookingStateManager:
         """
         Determine which field to collect next
         
-        🔥 PHASE 12 FIX: SERVICE_SELECTION is ALWAYS first, then patient details
+        🔥 PHASE 3 FIX: CORRECT ORDER IS: service → name → age → gender → date → time → collection_mode
         
         Returns:
             Field name to collect, or None if all done
         """
-        # 🔥 PHASE 12 FIX: Service selection ALWAYS comes first
+        # 🔥 PHASE 3 FIX: SERVICE SELECTION ALWAYS FIRST (before any patient details)
         if not self.state.selected_service_id:
             return 'selected_service'
         
         # After service selected, then collect patient details if new patient
+        # Order: name → age → gender
         if self.state.is_new_patient:
             if not self.state.patient_name:
                 return 'patient_name'
-            elif self.state.patient_age is None:
+            
+            if self.state.patient_age is None:
                 return 'patient_age'
-            elif not self.state.patient_gender:
+            
+            if not self.state.patient_gender:
                 return 'patient_gender'
+        
+        # For existing patients, we have their details - proceed to date/time
         
         # Date and time
         if not self.state.preferred_date:
@@ -350,52 +356,55 @@ class BookingStateManager:
             'language': self.state.language,
         }
         
-        # 🔥 PHASE 12 FIX: Add service suggestions when asking for selected_service
+        # 🔥 PHASE 7 FIX: Wrap database queries with Flask app context
         if field == 'selected_service':
             # Get list of popular services to suggest
-            try:
-                from ..models import db, Test, Package
-                
-                # Get top 5 popular tests
-                popular_tests = db.session.query(Test).filter_by(
-                    tenant_id=self.state.tenant_id,
-                    is_active=True
-                ).limit(5).all()
-                
-                suggestions = []
-                for test in popular_tests:
-                    suggestions.append({
-                        'type': 'test',
-                        'name': test.name,
-                        'price': test.price
-                    })
-                
-                # Get top 3 popular packages
-                popular_packages = db.session.query(Package).filter_by(
-                    tenant_id=self.state.tenant_id,
-                    is_active=True
-                ).limit(3).all()
-                
-                for pkg in popular_packages:
-                    suggestions.append({
-                        'type': 'package',
-                        'name': pkg.name,
-                        'price': pkg.price
-                    })
-                
-                if suggestions:
-                    result['suggestions'] = suggestions
-                    # Add suggestion text to prompt
-                    service_names = [s['name'] for s in suggestions[:3]]
-                    if self.state.language == 'en':
-                        result['prompt_with_suggestions'] = f"{prompt} Popular options: {', '.join(service_names)}, and more."
-                    elif self.state.language == 'hi':
-                        result['prompt_with_suggestions'] = f"{prompt} लोकप्रिय विकल्प: {', '.join(service_names)} और अधिक।"
-                    else:
-                        result['prompt_with_suggestions'] = prompt
-                
-            except Exception as e:
-                logger.warning(f"[BookingStateManager] Could not load service suggestions: {e}")
+            from ..app import app
+            
+            with app.app_context():
+                try:
+                    from ..models import db, Test, Package
+                    
+                    # Get top 5 popular tests
+                    popular_tests = db.session.query(Test).filter_by(
+                        tenant_id=self.state.tenant_id,
+                        is_active=True
+                    ).limit(5).all()
+                    
+                    suggestions = []
+                    for test in popular_tests:
+                        suggestions.append({
+                            'type': 'test',
+                            'name': test.name,
+                            'price': test.price
+                        })
+                    
+                    # Get top 3 popular packages
+                    popular_packages = db.session.query(Package).filter_by(
+                        tenant_id=self.state.tenant_id,
+                        is_active=True
+                    ).limit(3).all()
+                    
+                    for pkg in popular_packages:
+                        suggestions.append({
+                            'type': 'package',
+                            'name': pkg.name,
+                            'price': pkg.price
+                        })
+                    
+                    if suggestions:
+                        result['suggestions'] = suggestions
+                        # Add suggestion text to prompt
+                        service_names = [s['name'] for s in suggestions[:3]]
+                        if self.state.language == 'en':
+                            result['prompt_with_suggestions'] = f"{prompt} Popular options: {', '.join(service_names)}, and more."
+                        elif self.state.language == 'hi':
+                            result['prompt_with_suggestions'] = f"{prompt} लोकप्रिय विकल्प: {', '.join(service_names)} और अधिक।"
+                        else:
+                            result['prompt_with_suggestions'] = prompt
+                    
+                except Exception as e:
+                    logger.warning(f"[BookingStateManager] Could not load service suggestions: {e}")
         
         return result
     
