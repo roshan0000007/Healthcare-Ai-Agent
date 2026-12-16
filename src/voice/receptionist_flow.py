@@ -506,6 +506,8 @@ class ReceptionistFlow:
         - Play: TTS audio streams to caller
         - Wait: Wait for TTS to complete + natural pause
         - Resume: Unlock audio input for next customer response
+        
+        🔥 CRITICAL FIX: Now properly transmits audio to caller via RTP
         """
         audio_session = None
         try:
@@ -532,6 +534,7 @@ class ReceptionistFlow:
             )
             
             if result.get('success'):
+                audio_data = result.get('audio_data')
                 audio_duration_ms = result.get('duration_ms', len(text) * 15)
                 logger.info(f"[ReceptionistFlow] ✅ Audio sent: {audio_duration_ms}ms")
                 
