@@ -394,7 +394,12 @@ class ReceptionistFlow:
                 # 🔥 CRITICAL FIX: Retrieve conversation history from Redis for multi-turn awareness
                 # This enables the bot to remember previous turns and respond contextually
                 try:
-                    redis_client = redis.Redis(host=REDIS_HOST, port=REDIS_PORT, decode_responses=True)
+                    redis_client = redis.Redis(
+                        host=REDIS_HOST, 
+                        port=REDIS_PORT, 
+                        password=os.getenv('REDIS_PASSWORD', None),
+                        decode_responses=True
+                    )
                     call_state = redis_client.hgetall(f"call:{self.call_id}")
                     
                     # Get conversation history from Redis
@@ -441,7 +446,12 @@ class ReceptionistFlow:
                 
                 # 🔥 FIX: Save updated conversation history back to Redis
                 try:
-                    redis_client = redis.Redis(host=REDIS_HOST, port=REDIS_PORT, decode_responses=True)
+                    redis_client = redis.Redis(
+                        host=REDIS_HOST, 
+                        port=REDIS_PORT, 
+                        password=os.getenv('REDIS_PASSWORD', None),
+                        decode_responses=True
+                    )
                     redis_client.hset(
                         f"call:{self.call_id}",
                         mapping={
@@ -550,20 +560,21 @@ class ReceptionistFlow:
             return fallback
     
     async def _synthesize_and_send(self, text: str, purpose: str = "response"):
-        """Synthesize text to speech and send to caller (non-blocking)
+        """Synthesize text to speech and send to caller (non-blocking with early listening resumption)
         
-        🔇 PAUSE LISTENING DURING TTS PLAYBACK:
+        🔥 STREAMING FIX: Don't wait for entire TTS duration
         - Pause: Gate audio input before TTS starts
-        - Play: TTS audio streams to caller
-        - Wait: Wait for TTS to complete + natural pause
-        - Resume: Unlock audio input for next customer response
+        - Synthesize: Get TTS audio (may take 4-5 seconds for long text)
+        - Transmit: Send audio to RTP immediately
+        - Resume: Unlock audio input IMMEDIATELY for caller interruption
+        - Play: Audio continues playing in background while caller can speak
         
-        🔥 CRITICAL FIX: Now properly transmits audio to caller via RTP
+        ✅ BENEFIT: Caller can interrupt bot response instead of waiting 18+ seconds
         """
         audio_session = None
         try:
             if not text or not self.tts_service:
-                logger.warning(f"[ReceptionistFlow] ⚠️  TTS skipped: text={bool(text)}, tts_service={bool(self.tts_service)}")
+                logger.warning(f"[ReceptionistFlow] ⚠️ TTS skipped: text={bool(text)}, tts_service={bool(self.tts_service)}")
                 return
             
             logger.info(f"[ReceptionistFlow] 🎵 TTS task starting: {purpose} ({len(text)} chars)")
@@ -589,7 +600,6 @@ class ReceptionistFlow:
             logger.info(f"[ReceptionistFlow] 📊 TTS result: {result.get('success', False)}")
             if not result.get('success'):
                 logger.error(f"[ReceptionistFlow] ❌ TTS failed: {result.get('error', 'unknown error')}")
-                # Resume listening even if TTS failed
                 if audio_session:
                     audio_session.unlock_audio_input()
                     logger.info(f"[ReceptionistFlow] 🔊 Listening RESUMED after TTS failure")
@@ -614,6 +624,32 @@ class ReceptionistFlow:
                     audio_session.unlock_audio_input()
                     logger.info(f"[ReceptionistFlow] 🔊 Listening RESUMED")
             
+            # ========== STEP 3: SEND AUDIO VIA RTP ==========
+            if audio_data:
+                try:
+                    from ..services.media_service import get_media_service
+                    
+                    logger.info(f"[ReceptionistFlow] 📡 Preparing RTP transmission...")
+                    media_service = get_media_service()
+                    if media_service:
+                        logger.info(f"[ReceptionistFlow] ✅ Media service obtained")
+                        media_session = await media_service.get_session(self.call_id)
+                        
+                        if media_session:
+                            logger.info(f"[ReceptionistFlow] 📡 Sending {len(audio_data)} bytes via RTP (non-blocking)...")
+                            transmitted = await media_session.send_audio_response(audio_data)
+                            
+                            if transmitted:
+                                logger.info(f"[ReceptionistFlow] ✅ Audio transmitted to caller via RTP")
+                            else:
+                                logger.error(f"[ReceptionistFlow] ❌ Failed to transmit audio to caller")
+                        else:
+                            logger.error(f"[ReceptionistFlow] ❌ No media session found for {self.call_id}")
+                    else:
+                        logger.error(f"[ReceptionistFlow] ❌ Media service not available")
+                
+                except Exception as rtp_error:
+                    logger.error(f"[ReceptionistFlow] ❌ Error sending audio via RTP: {rtp_error}", exc_info=True)
             else:
                 logger.warning(f"[ReceptionistFlow] ⚠️ TTS failed: {result.get('error')}")
                 if audio_session:

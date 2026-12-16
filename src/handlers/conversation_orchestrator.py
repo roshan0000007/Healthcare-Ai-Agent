@@ -189,6 +189,16 @@ async def _wait_for_complete_utterance(call_id: str, stt_manager, min_speech_ms:
                     # We have minimum speech, now check for silence timeout
                     silence_duration = (time.time() - last_frame_time) * 1000
                     
+                    # 🔥 CRITICAL FIX: Detect caller interrupting bot response
+                    # If frame_count rapidly increases after silence, that's caller speaking over bot
+                    if frame_count > 100 and silence_duration < 100:
+                        # Lots of frames with minimal silence = likely caller interrupting bot
+                        audio = stt_session.audio_buffer.get_buffer_data()
+                        stt_session.audio_buffer.clear()
+                        logger.info(f"[ConvOrch] 🛑 Caller INTERRUPTING bot response! ({frame_count} frames, {silence_duration:.0f}ms silence)")
+                        logger.info(f"[ConvOrch]    ✅ Processing caller interruption ({duration_ms:.0f}ms captured)")
+                        return audio
+                    
                     if silence_duration >= silence_timeout_ms:
                         # End of utterance detected
                         audio = stt_session.audio_buffer.get_buffer_data()
