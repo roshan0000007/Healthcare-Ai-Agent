@@ -64,6 +64,8 @@ class PatientLookupService:
         """
         Lookup existing patient by phone number
         
+        🔥 PHASE 5 FIX: Wrapped with Flask app context to ensure database queries work
+        
         Args:
             caller_number: Caller's phone number (preferably E164 format like +919876543210)
             tenant_id: Optional tenant ID for multi-tenant isolation
@@ -72,44 +74,49 @@ class PatientLookupService:
             PatientLookupResult with patient details if found
         """
         try:
-            # Validate and normalize phone number
-            if not validate_phone_number(caller_number):
-                logger.warning(f"[PatientLookup] Invalid phone format: {caller_number}")
+            from ..app import app
+            
+            # 🔥 CRITICAL: Wrap database query with Flask app context
+            # This ensures SQLAlchemy session is available for queries
+            with app.app_context():
+                # Validate and normalize phone number
+                if not validate_phone_number(caller_number):
+                    logger.warning(f"[PatientLookup] Invalid phone format: {caller_number}")
+                    return PatientLookupResult(
+                        found=False,
+                        error="Invalid phone number format"
+                    )
+                
+                # Normalize to E164
+                normalized_phone = format_phone_number(caller_number)
+                
+                logger.info(f"[PatientLookup] Looking up patient by phone: {normalized_phone}")
+                
+                # Query patient table by phone number
+                query = Patient.query.filter_by(mobile_e164=normalized_phone)
+                
+                # If tenant_id provided, also filter by tenant
+                if tenant_id:
+                    query = query.filter_by(tenant_id=tenant_id)
+                
+                patient = query.first()
+                
+                if not patient:
+                    logger.info(f"[PatientLookup] No patient found for phone: {normalized_phone}")
+                    return PatientLookupResult(found=False)
+                
+                # Patient found - return details
+                logger.info(f"[PatientLookup] ✅ Patient found: {patient.name} (ID: {patient.id})")
+                
                 return PatientLookupResult(
-                    found=False,
-                    error="Invalid phone number format"
+                    found=True,
+                    patient_id=patient.id,
+                    name=patient.name,
+                    phone=patient.mobile_e164,
+                    age=patient.age,
+                    gender=patient.gender,
+                    email=patient.email,
                 )
-            
-            # Normalize to E164
-            normalized_phone = format_phone_number(caller_number)
-            
-            logger.info(f"[PatientLookup] Looking up patient by phone: {normalized_phone}")
-            
-            # Query patient table by phone number
-            query = Patient.query.filter_by(mobile_e164=normalized_phone)
-            
-            # If tenant_id provided, also filter by tenant
-            if tenant_id:
-                query = query.filter_by(tenant_id=tenant_id)
-            
-            patient = query.first()
-            
-            if not patient:
-                logger.info(f"[PatientLookup] No patient found for phone: {normalized_phone}")
-                return PatientLookupResult(found=False)
-            
-            # Patient found - return details
-            logger.info(f"[PatientLookup] ✅ Patient found: {patient.name} (ID: {patient.id})")
-            
-            return PatientLookupResult(
-                found=True,
-                patient_id=patient.id,
-                name=patient.name,
-                phone=patient.mobile_e164,
-                age=patient.age,
-                gender=patient.gender,
-                email=patient.email,
-            )
         
         except Exception as e:
             logger.error(f"[PatientLookup] Error looking up patient: {e}")
@@ -123,6 +130,8 @@ class PatientLookupService:
         """
         Lookup patient by ID
         
+        🔥 PHASE 5 FIX: Wrapped with Flask app context
+        
         Args:
             patient_id: Patient ID
         
@@ -130,25 +139,29 @@ class PatientLookupService:
             PatientLookupResult with patient details
         """
         try:
-            logger.info(f"[PatientLookup] Looking up patient by ID: {patient_id}")
+            from ..app import app
             
-            patient = Patient.query.get(patient_id)
-            
-            if not patient:
-                logger.warning(f"[PatientLookup] Patient not found: {patient_id}")
-                return PatientLookupResult(found=False, error="Patient not found")
-            
-            logger.info(f"[PatientLookup] ✅ Patient found: {patient.name}")
-            
-            return PatientLookupResult(
-                found=True,
-                patient_id=patient.id,
-                name=patient.name,
-                phone=patient.mobile_e164,
-                age=patient.age,
-                gender=patient.gender,
-                email=patient.email,
-            )
+            # 🔥 CRITICAL: Wrap database query with Flask app context
+            with app.app_context():
+                logger.info(f"[PatientLookup] Looking up patient by ID: {patient_id}")
+                
+                patient = Patient.query.get(patient_id)
+                
+                if not patient:
+                    logger.warning(f"[PatientLookup] Patient not found: {patient_id}")
+                    return PatientLookupResult(found=False, error="Patient not found")
+                
+                logger.info(f"[PatientLookup] ✅ Patient found: {patient.name}")
+                
+                return PatientLookupResult(
+                    found=True,
+                    patient_id=patient.id,
+                    name=patient.name,
+                    phone=patient.mobile_e164,
+                    age=patient.age,
+                    gender=patient.gender,
+                    email=patient.email,
+                )
         
         except Exception as e:
             logger.error(f"[PatientLookup] Error looking up patient: {e}")
@@ -172,6 +185,8 @@ class PatientLookupService:
         """
         Create new patient record in database
         
+        🔥 PHASE 5 FIX: Wrapped with Flask app context
+        
         Args:
             tenant_id: Tenant ID
             caller_number: Caller's phone number
@@ -187,53 +202,60 @@ class PatientLookupService:
             Tuple: (success, patient_id, error_message)
         """
         try:
-            # Validate and normalize phone
-            if not validate_phone_number(caller_number):
-                error = "Invalid phone number format"
-                logger.error(f"[PatientRegistration] {error}")
-                return False, None, error
+            from ..app import app
             
-            normalized_phone = format_phone_number(caller_number)
-            
-            # Check if patient already exists
-            existing = Patient.query.filter_by(
-                mobile_e164=normalized_phone,
-                tenant_id=tenant_id
-            ).first()
-            
-            if existing:
-                logger.warning(f"[PatientRegistration] Patient already exists: {normalized_phone}")
-                return True, existing.id, "Patient already registered"
-            
-            # Create new patient record
-            logger.info(f"[PatientRegistration] Creating new patient: {name} ({normalized_phone})")
-            
-            # Generate UHID (Unique Health ID)
-            uhid = f"UHID{int(datetime.now().timestamp())}"
-            
-            patient = Patient(
-                tenant_id=tenant_id,
-                uhid=uhid,
-                name=name,
-                mobile_e164=normalized_phone,
-                age=age or 0,
-                gender=gender or 'O',  # Default to 'Other'
-                email=email or '',
-                address=address or '',
-                pin_code=pin_code or '',
-                city=city or '',
-                created_at=datetime.utcnow(),
-            )
-            
-            db.session.add(patient)
-            db.session.commit()
-            
-            logger.info(f"[PatientRegistration] ✅ Patient created: ID={patient.id}, UHID={patient.uhid}")
-            
-            return True, patient.id, None
+            # 🔥 CRITICAL: Wrap database operations with Flask app context
+            with app.app_context():
+                # Validate and normalize phone
+                if not validate_phone_number(caller_number):
+                    error = "Invalid phone number format"
+                    logger.error(f"[PatientRegistration] {error}")
+                    return False, None, error
+                
+                normalized_phone = format_phone_number(caller_number)
+                
+                # Check if patient already exists
+                existing = Patient.query.filter_by(
+                    mobile_e164=normalized_phone,
+                    tenant_id=tenant_id
+                ).first()
+                
+                if existing:
+                    logger.warning(f"[PatientRegistration] Patient already exists: {normalized_phone}")
+                    return True, existing.id, "Patient already registered"
+                
+                # Create new patient record
+                logger.info(f"[PatientRegistration] Creating new patient: {name} ({normalized_phone})")
+                
+                # Generate UHID (Unique Health ID)
+                uhid = f"UHID{int(datetime.now().timestamp())}"
+                
+                patient = Patient(
+                    tenant_id=tenant_id,
+                    uhid=uhid,
+                    name=name,
+                    mobile_e164=normalized_phone,
+                    age=age or 0,
+                    gender=gender or 'O',  # Default to 'Other'
+                    email=email or '',
+                    address=address or '',
+                    pin_code=pin_code or '',
+                    city=city or '',
+                    created_at=datetime.utcnow(),
+                )
+                
+                db.session.add(patient)
+                db.session.commit()
+                
+                logger.info(f"[PatientRegistration] ✅ Patient created: ID={patient.id}, UHID={patient.uhid}")
+                
+                return True, patient.id, None
         
         except Exception as e:
-            db.session.rollback()
+            try:
+                db.session.rollback()
+            except:
+                pass
             error = f"Error creating patient: {str(e)}"
             logger.error(f"[PatientRegistration] {error}")
             return False, None, error

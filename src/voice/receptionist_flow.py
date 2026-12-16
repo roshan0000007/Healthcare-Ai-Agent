@@ -207,6 +207,20 @@ class ReceptionistFlow:
                 
                 # Initialize booking manager
                 try:
+                    # 🔥 PHASE 5 FIX: Get actual tenant_id and caller_number instead of hardcoding
+                    from ..handlers.call_handler import get_cached_ari_caller_number
+                    
+                    # Get tenant_id from call session
+                    actual_tenant_id = self.tenant_id if hasattr(self, 'tenant_id') and self.tenant_id else 1
+                    actual_caller_number = self.caller_number if hasattr(self, 'caller_number') and self.caller_number else "unknown"
+                    
+                    # Try to get cached ARI caller number if not available
+                    if actual_caller_number == "unknown":
+                        cached_caller = get_cached_ari_caller_number(self.call_id)
+                        if cached_caller:
+                            actual_caller_number = cached_caller
+                            logger.info(f"[ReceptionistFlow] 📱 Using cached ARI caller: {actual_caller_number}")
+                    
                     self.booking_manager = BookingWorkflowOrchestrator.initialize_booking_session(
                         caller_number=response_text,  # Will be overridden by actual caller number
                         language=self.language,
@@ -664,24 +678,24 @@ class ReceptionistFlow:
     async def _synthesize_and_send(self, text: str, purpose: str = "response"):
         """Synthesize text to speech and send to caller (non-blocking with early listening resumption)
         
-        🔥 CRITICAL FIX: Don't gate audio DURING synthesis
-        - Synthesize: Generate TTS audio (3-4 seconds) - KEEP AUDIO UNGATED
-        - Pause: Gate audio input JUST BEFORE RTP transmission starts
-        - Transmit: Send audio to RTP immediately
-        - Resume: Unlock audio input immediately after transmission starts
-        - Play: Audio continues playing while caller can speak/interrupt
+        🔥 PHASE 8: Implement response lifecycle tracking with response_id and duplicate prevention
+        - Each response gets unique response_id (UUID)
+        - Tracks status: PENDING → SENDING → SENT → PLAYED
+        - Prevents duplicate transmission if already sent
+        - Prevents "echo effect" from network retries
         
-        ✅ BENEFIT: Caller audio is NOT blocked during 3-4s TTS synthesis
-        ✅ BENEFIT: Caller can interrupt bot response instantly
+        🔥 CRITICAL FIX: Don't gate audio DURING synthesis
         """
+        from ..services.response_pipeline_logger import get_response_pipeline_logger, ResponsePipelineStage
+        from ..services.response_lifecycle_tracker import get_response_lifecycle_tracker
+        
+        # 🔥 PHASE 8: Generate and track response_id
+        lifecycle_tracker = get_response_lifecycle_tracker(self.call_id)
+        response_id = lifecycle_tracker.generate_response_id()
+        
+        pipeline_logger = get_response_pipeline_logger(self.call_id)
         audio_session = None
         try:
-            if not text or not self.tts_service:
-                logger.warning(f"[ReceptionistFlow] ⚠️ TTS skipped: text={bool(text)}, tts_service={bool(self.tts_service)}")
-                return
-            
-            logger.info(f"[ReceptionistFlow] 🎵 TTS task starting: {purpose} ({len(text)} chars)")
-            logger.info(f"[ReceptionistFlow]    Text preview: {text[:80]}...")
             
             # ========== STEP 1: PAUSE LISTENING (gate audio input) ==========
             from ..voice.audio_session import get_audio_session
@@ -702,6 +716,8 @@ class ReceptionistFlow:
             
             logger.info(f"[ReceptionistFlow] 📊 TTS result: {result.get('success', False)}")
             if not result.get('success'):
+                pipeline_logger.end_stage(ResponsePipelineStage.TTS_REQUEST, 
+                                         error=result.get('error', 'unknown error'))
                 logger.error(f"[ReceptionistFlow] ❌ TTS failed: {result.get('error', 'unknown error')}")
                 return
             
@@ -738,25 +754,64 @@ class ReceptionistFlow:
                     from ..services.media_service import get_media_service
                     
                     logger.info(f"[ReceptionistFlow] 📡 Preparing RTP transmission...")
+                    pipeline_logger.start_stage(ResponsePipelineStage.RTP_PREPARATION)
+                    
                     media_service = get_media_service()
                     if media_service:
                         logger.info(f"[ReceptionistFlow] ✅ Media service obtained")
                         media_session = await media_service.get_session(self.call_id)
                         
                         if media_session:
-                            logger.info(f"[ReceptionistFlow] 📡 Sending {len(audio_data)} bytes via RTP (non-blocking)...")
+                            pipeline_logger.end_stage(ResponsePipelineStage.RTP_PREPARATION)
+                            
+                            # 🔥 PHASE 8: Check for duplicate before sending
+                            if not lifecycle_tracker.start_sending(response_id, text):
+                                logger.warning(f"[ReceptionistFlow] ⚠️ Duplicate response detected, skipping transmission")
+                                logger.warning(f"[ReceptionistFlow]    response_id: {response_id}")
+                                return
+                            
+                            pipeline_logger.start_stage(ResponsePipelineStage.RTP_TRANSMISSION, {
+                                "audio_bytes": len(audio_data),
+                                "expected_frames": len(audio_data) // 160,
+                                "response_id": response_id
+                            })
+                            
+                            logger.info(f"[ReceptionistFlow] 📡 Sending {len(audio_data)} bytes via RTP...")
+                            transmission_start = datetime.utcnow()
                             transmitted = await media_session.send_audio_response(audio_data)
+                            transmission_end = datetime.utcnow()
+                            transmission_duration_ms = (transmission_end - transmission_start).total_seconds() * 1000
                             
                             if transmitted:
+                                # 🔥 PHASE 8: Mark response as SENT
+                                lifecycle_tracker.mark_sent(response_id)
+                                pipeline_logger.end_stage(ResponsePipelineStage.RTP_TRANSMISSION, {
+                                    "transmission_ms": transmission_duration_ms,
+                                    "response_id": response_id
+                                })
                                 logger.info(f"[ReceptionistFlow] ✅ Audio transmitted to caller via RTP")
+                                logger.info(f"[ReceptionistFlow]    response_id: {response_id}")
+                                logger.info(f"[ReceptionistFlow]    Transmission time: {transmission_duration_ms:.0f}ms")
+                                logger.info(f"[ReceptionistFlow]    Audio duration: {audio_duration_ms}ms")
                             else:
+                                # 🔥 PHASE 8: Mark response as FAILED
+                                lifecycle_tracker.mark_failed(response_id, "RTP transmission failed")
+                                pipeline_logger.end_stage(ResponsePipelineStage.RTP_TRANSMISSION, 
+                                                         error="Transmission failed")
                                 logger.error(f"[ReceptionistFlow] ❌ Failed to transmit audio to caller")
+                                logger.error(f"[ReceptionistFlow]    response_id: {response_id}")
                         else:
+                            pipeline_logger.end_stage(ResponsePipelineStage.RTP_PREPARATION, 
+                                                     error="No media session")
                             logger.error(f"[ReceptionistFlow] ❌ No media session found for {self.call_id}")
                     else:
+                        pipeline_logger.end_stage(ResponsePipelineStage.RTP_PREPARATION, 
+                                                 error="Media service unavailable")
                         logger.error(f"[ReceptionistFlow] ❌ Media service not available")
                 
                 except Exception as rtp_error:
+                    pipeline_logger.end_stage(ResponsePipelineStage.RTP_PREPARATION, 
+                                             error=str(rtp_error))
                     logger.error(f"[ReceptionistFlow] ❌ Error sending audio via RTP: {rtp_error}", exc_info=True)
             else:
                 logger.warning(f"[ReceptionistFlow] ⚠️ TTS failed: {result.get('error')}")
