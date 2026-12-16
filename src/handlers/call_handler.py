@@ -299,14 +299,18 @@ class CallHandler:
             # 🔥 NEW: Patient lookup on call arrival
             # Check if caller is existing patient or new patient for booking flow
             try:
-                from ..services.patient_lookup_service import PatientLookupService
+                from ..services.patient_identification_service import PatientIdentificationService
                 
                 log.info(f"[CallHandler] 🔍 Checking patient database...")
                 
-                patient, lookup_status = PatientLookupService.lookup_patient_by_phone(
-                    phone_number=caller_number,
+                # Use PatientIdentificationService with correct method name
+                lookup_result = await PatientIdentificationService.lookup_patient_by_mobile(
+                    mobile=caller_number,
                     tenant_id=user_id
                 )
+                
+                patient = lookup_result.patient if lookup_result.found else None
+                lookup_status = "FOUND" if lookup_result.found else "NOT_FOUND"
                 
                 # Store patient info in session for use during booking
                 if patient:

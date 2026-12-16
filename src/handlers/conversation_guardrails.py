@@ -273,11 +273,15 @@ class ConversationGuardrails:
             context.ambiguity_score = ambiguity
             
             # Detect missing details based on phase
+            # CRITICAL FIX: Only request patient_identity if explicitly needed for booking/patient-specific services
+            # Greetings and acknowledgements should NEVER trigger patient identification
             if self.current_phase == ConversationPhase.QUALIFICATION:
-                # Check for patient identification
-                if not any(x in text_lower for x in ['i am', 'my name', 'patient', 'id']):
-                    context.missing_details.append('patient_identity')
-                    context.suggested_followup = "Could you please provide your name or patient ID?"
+                # Only check for patient ID if we're in a booking workflow
+                # If this is just a greeting/info request, skip patient ID check
+                if 'booking' in str(context).lower() or 'patient_id' in str(context).lower():
+                    if not any(x in text_lower for x in ['i am', 'my name', 'patient', 'id']):
+                        context.missing_details.append('patient_identity')
+                        context.suggested_followup = "Could you please provide your name or patient ID?"
             
             elif self.current_phase == ConversationPhase.INFORMATION:
                 # Check for required details
@@ -294,6 +298,7 @@ class ConversationGuardrails:
             logger.debug(f"[ConvGuardrails] 🔍 Query context:")
             logger.debug(f"[ConvGuardrails]    ├─ Medical intent: {context.has_medical_intent}")
             logger.debug(f"[ConvGuardrails]    ├─ Ambiguity: {context.ambiguity_score:.2f}")
+            logger.debug(f"[ConvGuardrails]    ├─ Missing details: {context.missing_details}")
             logger.debug(f"[ConvGuardrails]    └─ Needs clarification: {context.requires_clarification}")
             
             return context

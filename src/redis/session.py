@@ -185,7 +185,11 @@ async def update_session(
     ttl_seconds: int = None
 ) -> bool:
     """
-    Update existing session data
+    Update existing session data (or create if doesn't exist).
+    
+    FIX: This function now gracefully handles non-existent sessions by creating them.
+    This prevents "Cannot update non-existent session" errors when update_session
+    is called before create_session in concurrent flows.
     
     Args:
         key: Session key
@@ -209,13 +213,14 @@ async def update_session(
         # Get existing
         existing = await get_session(key)
         if not existing:
-            logger.warning(f"[Redis] Cannot update non-existent session: {key}")
-            return False
+            # Session doesn't exist - create with initial updates
+            logger.debug(f"[Redis] Session doesn't exist yet, creating with updates: {key}")
+            existing = {}
         
         # Merge updates
         existing.update(updates)
         
-        # Store updated
+        # Store updated (or newly created)
         return await set_session(key, existing, ttl_seconds)
     
     except Exception as e:
