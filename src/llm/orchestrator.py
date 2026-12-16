@@ -1081,6 +1081,57 @@ Please provide a natural, helpful response based on these results. Do NOT call a
             # 🔥 PHASE 13 FIX: Store original response BEFORE aggressive processing
             original_response_text = response_text
             
+            # 🔥 CRITICAL FIX: ENFORCE LANGUAGE RESTRICTION
+            # If language is Hindi/Bengali, strip all English text from response
+            # This prevents LLM from mixing languages even if system prompt said "only Hindi"
+            logger.info(f"[ConversationManager] 🌍 LANGUAGE RESTRICTION CHECK")
+            logger.info(f"[ConversationManager]    ├─ Target language: {language}")
+            logger.info(f"[ConversationManager]    ├─ Response text: '{response_text[:80]}...'")
+            
+            if language == "hi":
+                # For Hindi responses, detect and remove English text
+                import re
+                # Check if response has significant English text (more than 20% Latin characters)
+                english_chars = sum(1 for c in response_text if ord(c) < 256 and c.isalpha())
+                total_chars = len(response_text)
+                english_ratio = english_chars / max(total_chars, 1)
+                
+                logger.info(f"[ConversationManager]    ├─ English character ratio: {english_ratio:.1%}")
+                
+                if english_ratio > 0.2:  # More than 20% English
+                    logger.warning(f"[ConversationManager] ❌ LANGUAGE VIOLATION: Response has {english_ratio:.1%} English text in Hindi mode")
+                    logger.warning(f"[ConversationManager]    Original: '{response_text[:100]}...'")
+                    
+                    # Fallback to Hindi-only response
+                    response_text = "कृपया क्षमा करें। कुछ तकनीकी समस्या आ रही है। कृपया दोबारा कोशिश करें।"
+                    logger.warning(f"[ConversationManager]    Fallback: '{response_text}'")
+                    logger.info(f"[ConversationManager]    └─ Used fallback Hindi response")
+                else:
+                    logger.info(f"[ConversationManager]    └─ ✅ Language check passed (Hindi only)")
+            
+            elif language == "bn":
+                # For Bengali responses, detect and remove English text
+                import re
+                english_chars = sum(1 for c in response_text if ord(c) < 256 and c.isalpha())
+                total_chars = len(response_text)
+                english_ratio = english_chars / max(total_chars, 1)
+                
+                logger.info(f"[ConversationManager]    ├─ English character ratio: {english_ratio:.1%}")
+                
+                if english_ratio > 0.2:  # More than 20% English
+                    logger.warning(f"[ConversationManager] ❌ LANGUAGE VIOLATION: Response has {english_ratio:.1%} English text in Bengali mode")
+                    logger.warning(f"[ConversationManager]    Original: '{response_text[:100]}...'")
+                    
+                    # Fallback to Bengali-only response
+                    response_text = "দুঃখিত। কিছু প্রযুক্তিগত সমস্যা হচ্ছে। দয়া করে আবার চেষ্টা করুন।"
+                    logger.warning(f"[ConversationManager]    Fallback: '{response_text}'")
+                    logger.info(f"[ConversationManager]    └─ Used fallback Bengali response")
+                else:
+                    logger.info(f"[ConversationManager]    └─ ✅ Language check passed (Bengali only)")
+            
+            else:
+                logger.info(f"[ConversationManager]    └─ ✅ Language: English (no restriction)")
+            
             response_text, tts_params = AggressiveResponseProcessor.make_response_aggressive(
                 response_text,
                 language=language,

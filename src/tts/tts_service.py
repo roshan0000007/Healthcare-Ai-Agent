@@ -83,6 +83,61 @@ class TTSService:
             Status dictionary with audio
         """
         try:
+            # 🔥 CRITICAL FIX: ENFORCE LANGUAGE RESTRICTION AT TTS LAYER
+            # If language is Hindi/Bengali, verify text is NOT predominantly English
+            logger.info(f"[TTSService] 🌍 LANGUAGE RESTRICTION CHECK")
+            logger.info(f"[TTSService]    ├─ Target language: {language}")
+            logger.info(f"[TTSService]    ├─ Text: '{text[:80]}...'")
+            
+            if language == "hi":
+                # For Hindi, detect English characters
+                english_chars = sum(1 for c in text if ord(c) < 256 and c.isalpha())
+                total_chars = len(text)
+                english_ratio = english_chars / max(total_chars, 1)
+                
+                logger.info(f"[TTSService]    ├─ English character ratio: {english_ratio:.1%}")
+                
+                if english_ratio > 0.2:  # More than 20% English
+                    logger.error(f"[TTSService] ❌ LANGUAGE VIOLATION: Rejecting {english_ratio:.1%} English text in Hindi mode")
+                    logger.error(f"[TTSService]    Original text: '{text[:100]}...'")
+                    
+                    # Return error instead of playing English
+                    return {
+                        'success': False,
+                        'error': 'Language mismatch: Response contains too much English text for Hindi mode',
+                        'language_violation': True,
+                        'english_ratio': english_ratio,
+                        'text': text
+                    }
+                else:
+                    logger.info(f"[TTSService]    └─ ✅ Language check passed (Hindi only)")
+            
+            elif language == "bn":
+                # For Bengali, detect English characters
+                english_chars = sum(1 for c in text if ord(c) < 256 and c.isalpha())
+                total_chars = len(text)
+                english_ratio = english_chars / max(total_chars, 1)
+                
+                logger.info(f"[TTSService]    ├─ English character ratio: {english_ratio:.1%}")
+                
+                if english_ratio > 0.2:  # More than 20% English
+                    logger.error(f"[TTSService] ❌ LANGUAGE VIOLATION: Rejecting {english_ratio:.1%} English text in Bengali mode")
+                    logger.error(f"[TTSService]    Original text: '{text[:100]}...'")
+                    
+                    # Return error instead of playing English
+                    return {
+                        'success': False,
+                        'error': 'Language mismatch: Response contains too much English text for Bengali mode',
+                        'language_violation': True,
+                        'english_ratio': english_ratio,
+                        'text': text
+                    }
+                else:
+                    logger.info(f"[TTSService]    └─ ✅ Language check passed (Bengali only)")
+            
+            else:
+                logger.info(f"[TTSService]    └─ ✅ Language: English (no restriction)")
+            
             # 🔥 PHASE 5: APPLY AGGRESSIVE RESPONSE PROCESSING
             # This makes responses sound faster, more natural, and confident
             from .aggressive_response_processor import AggressiveResponseProcessor

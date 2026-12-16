@@ -1041,10 +1041,43 @@ Use real data provided above. Never make up information."""
             logger.info(f"[ReceptionistFlow] [VOICE-DEBUG]  - error: {result.get('error', 'none')}")
             
             if not result.get('success'):
-                pipeline_logger.end_stage(ResponsePipelineStage.TTS_REQUEST, 
-                                         error=result.get('error', 'unknown error'))
-                logger.error(f"[ReceptionistFlow] ❌ TTS failed: {result.get('error', 'unknown error')}")
-                return
+                # 🔥 CRITICAL FIX: Handle language violation by generating proper language response
+                if result.get('language_violation'):
+                    logger.error(f"[ReceptionistFlow] ❌ LANGUAGE VIOLATION: Response contains too much English ({result.get('english_ratio', 0):.1%})")
+                    logger.error(f"[ReceptionistFlow]    Original text: '{result.get('text', '')[:100]}...'")
+                    logger.warning(f"[ReceptionistFlow] 🔄 Regenerating response in proper language...")
+                    
+                    # Generate fallback response in correct language
+                    if self.language == "hi":
+                        fallback_text = "कृपया क्षमा करें। एक तकनीकी समस्या आई है। कृपया दोबारा कोशिश करें।"
+                    elif self.language == "bn":
+                        fallback_text = "দুঃখিত। একটি প্রযুক্তিগত সমস্যা হয়েছে। দয়া করে আবার চেষ্টা করুন।"
+                    else:
+                        fallback_text = "I apologize. We're having a technical issue. Please try again."
+                    
+                    logger.info(f"[ReceptionistFlow] 📝 Using fallback response: '{fallback_text}'")
+                    
+                    # Retry TTS with fallback text
+                    result = await self.tts_service.convert_response_to_speech(
+                        call_id=self.call_id,
+                        text=fallback_text,
+                        language=self.language,
+                        voice=self.voice_config['voice'],
+                        timeout_seconds=15
+                    )
+                    
+                    if not result.get('success'):
+                        pipeline_logger.end_stage(ResponsePipelineStage.TTS_REQUEST, 
+                                                 error=f"TTS failed even with fallback: {result.get('error', 'unknown error')}")
+                        logger.error(f"[ReceptionistFlow] ❌ TTS failed even with fallback: {result.get('error', 'unknown error')}")
+                        return
+                    else:
+                        logger.info(f"[ReceptionistFlow] ✅ Fallback TTS succeeded")
+                else:
+                    pipeline_logger.end_stage(ResponsePipelineStage.TTS_REQUEST, 
+                                             error=result.get('error', 'unknown error'))
+                    logger.error(f"[ReceptionistFlow] ❌ TTS failed: {result.get('error', 'unknown error')}")
+                    return
             
             if result.get('success'):
                 audio_data = result.get('audio_data')
