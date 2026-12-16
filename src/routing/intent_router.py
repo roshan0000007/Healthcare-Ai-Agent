@@ -15,8 +15,17 @@ logger = logging.getLogger(__name__)
 
 class IntentType(Enum):
     """All supported intent types"""
+    # New booking intents (customer wants to create a new booking)
     BOOK_TEST = "book_test"
     BOOK_APPOINTMENT = "book_appointment"
+    
+    # Existing booking intents (customer has existing booking, wants to check/modify/cancel)
+    BOOKING_STATUS_CHECK = "booking_status_check"  # "What's the status of my booking?"
+    BOOKING_MODIFICATION = "booking_modification"   # "Can I reschedule my booking?"
+    BOOKING_CANCELLATION = "booking_cancellation"   # "I want to cancel my booking"
+    BOOKING_REFERENCE_CHECK = "booking_reference_check"  # "I have a booking reference number"
+    
+    # Other intents
     CHECK_AVAILABILITY = "check_availability"
     TEST_INQUIRY = "test_inquiry"
     SERVICE_INQUIRY = "service_inquiry"
@@ -26,7 +35,6 @@ class IntentType(Enum):
     GENERAL_INQUIRY = "general_inquiry"
     PRICING_INQUIRY = "pricing_inquiry"
     FAQ_INQUIRY = "faq_inquiry"
-    BOOKING_MODIFICATION = "booking_modification"
     UNKNOWN = "unknown"
 
 
@@ -171,8 +179,15 @@ class IntentRouter:
         
         # High confidence - route to specific workflow
         if intent in ["book_test", "book_appointment"]:
-            logger.info(f"[IntentRouter] 📅 Routing to BOOKING workflow")
+            logger.info(f"[IntentRouter] 📅 Routing to NEW BOOKING workflow")
             return "booking_workflow", IntentRouter._get_booking_config(routing_context)
+        
+        # 🔥 PHASE 4 FIX: Distinguish existing booking references from new booking requests
+        elif intent in ["booking_status_check", "booking_reference_check", "booking_modification", "booking_cancellation"]:
+            logger.info(f"[IntentRouter] 🔍 EXISTING BOOKING DETECTED - Intent: {intent}")
+            logger.info(f"[IntentRouter]    ├─ Customer has existing booking or reference number")
+            logger.info(f"[IntentRouter]    └─ Routing to EXISTING_BOOKING workflow")
+            return "existing_booking_workflow", IntentRouter._get_existing_booking_config(routing_context, intent)
         
         elif intent in ["test_inquiry", "pricing_inquiry"]:
             logger.info(f"[IntentRouter] 🔬 Routing to TEST_INQUIRY workflow")
@@ -219,6 +234,44 @@ class IntentRouter:
                 "collection_address": {"type": "string", "prompt": "What is your collection address?", "conditional": True},
             }
         }
+    
+    @staticmethod
+    def _get_existing_booking_config(routing_context: RoutingContext, booking_intent: str) -> Dict:
+        """
+        🔥 PHASE 4 FIX: Get configuration for EXISTING booking workflow
+        
+        Handles:
+        - Checking status of existing booking
+        - Rescheduling/modifying existing booking
+        - Cancelling existing booking
+        - Verifying booking reference number
+        
+        Args:
+            routing_context: Routing context with customer input
+            booking_intent: Specific existing booking intent (status_check, modification, etc.)
+        """
+        intent_descriptions = {
+            "booking_status_check": "Check status of existing booking",
+            "booking_reference_check": "Verify booking using reference number",
+            "booking_modification": "Reschedule or modify existing booking",
+            "booking_cancellation": "Cancel existing booking",
+        }
+        
+        return {
+            "workflow_type": "existing_booking",
+            "booking_intent": booking_intent,
+            "intent_description": intent_descriptions.get(booking_intent, "Manage existing booking"),
+            "language": routing_context.language,
+            "required_fields": ["booking_reference"],  # May get phone number or booking reference
+            "optional_fields": ["phone_number", "patient_email"],
+            "data_capture": {
+                "booking_reference": {"type": "string", "prompt": "Can you provide your booking reference number or phone number?"},
+                "new_date": {"type": "date", "prompt": "What date would you prefer?", "conditional": True},
+                "new_time": {"type": "time", "prompt": "What time works best for you?", "conditional": True},
+                "cancellation_reason": {"type": "string", "prompt": "May I know the reason for cancellation?", "conditional": True},
+            }
+        }
+    
     
     @staticmethod
     def _get_test_inquiry_config(routing_context: RoutingContext) -> Dict:

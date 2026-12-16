@@ -148,29 +148,73 @@ class SemanticSearchEngine:
     @staticmethod
     def detect_intent_semantically(user_input: str, language: str = 'en') -> Optional[Dict]:
         """
-        Detect customer intent using semantic similarity
+        Detect customer intent using KEYWORD MATCHING + semantic similarity
+        
+        🔥 PHASE 4 FIX: Add explicit keyword detection for existing booking intents
+        - First check for keywords indicating EXISTING booking (reference number, status check, etc.)
+        - Then fall back to semantic search for new booking requests
+        - This prevents "I have a booking reference" from being detected as new booking
         
         Args:
             user_input: Customer input
-            language: Language code
+            language: Language code (en, hi, etc.)
         
         Returns:
             Intent with confidence score
         """
         try:
-            results = VectorDatabase.search_intent(
-                query=user_input,  # Fixed: parameter name is 'query' not 'user_input'
-                language=language,
-                n_results=1
-            )
-            if results:
-                intent = results
-                logger.info(f"[SemanticSearch] Detected intent: {intent.get('intent')} (confidence: {intent.get('confidence', 0):.2f})")
-                return intent
+            user_input_lower = user_input.lower()
+            
+            # 🔥 PHASE 4: KEYWORD-BASED EXISTING BOOKING DETECTION
+            # Check for keywords indicating customer HAS an existing booking
+            
+            existing_booking_keywords = {
+                "booking_reference_check": ["booking reference", "booking number", "booking id", "reference number", "ref no", "refno", "booking #", "my booking", "check booking", "verify booking"],
+                "booking_status_check": ["status", "where is", "how is", "check my booking", "booking status", "is my booking", "where my booking", "what happened"],
+                "booking_modification": ["reschedule", "change booking", "change date", "change time", "modify booking", "postpone", "move booking", "book different"],
+                "booking_cancellation": ["cancel", "cancel booking", "want to cancel", "need to cancel", "cannot go", "cannot attend", "cannot make it", "want refund"],
+            }
+            
+            # Check each existing booking intent
+            for intent_type, keywords in existing_booking_keywords.items():
+                for keyword in keywords:
+                    if keyword in user_input_lower:
+                        logger.info(f"[SemanticSearch] 🔍 EXISTING BOOKING detected via keyword: '{keyword}'")
+                        logger.info(f"[SemanticSearch]    ├─ Intent: {intent_type}")
+                        logger.info(f"[SemanticSearch]    └─ Confidence: HIGH (keyword match)")
+                        
+                        return {
+                            'intent': intent_type,
+                            'confidence': 0.95,  # High confidence for keyword match
+                            'category': 'existing_booking',
+                            'matched_keyword': keyword
+                        }
+            
+            # 🔥 NEW BOOKING KEYWORDS - quick check to avoid false positives
+            new_booking_keywords = ["want", "need", "book", "booking", "appointment", "test", "checkup", "health", "i need", "i want", "can i"]
+            has_new_booking_keyword = any(kw in user_input_lower for kw in new_booking_keywords)
+            
+            # Fall back to semantic search only if has new booking keyword
+            if has_new_booking_keyword or not user_input.strip():
+                logger.info(f"[SemanticSearch] 🔍 Performing semantic intent detection...")
+                results = VectorDatabase.search_intent(
+                    query=user_input,
+                    language=language,
+                    n_results=1
+                )
+                if results:
+                    intent = results
+                    logger.info(f"[SemanticSearch] ✓ Detected intent: {intent.get('intent')} (confidence: {intent.get('confidence', 0):.2f})")
+                    return intent
+            
+            # No keyword match and no semantic match
+            logger.warning(f"[SemanticSearch] ⚠️ Could not detect intent from: '{user_input}'")
             return None
+            
         except Exception as e:
             logger.error(f"[SemanticSearch] Error detecting intent: {e}")
             return None
+
 
 
 class LLMTools:
