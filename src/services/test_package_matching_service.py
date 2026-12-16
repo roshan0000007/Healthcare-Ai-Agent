@@ -184,6 +184,46 @@ class TestPackageMatchingService:
             
             logger.debug(f"[ServiceMatch] Keyword matching: original='{caller_query}' → cleaned='{query_clean}'")
             
+            # 🔥 NEW: Hindi-to-English package name mapping
+            hindi_package_map = {
+                'सुपर': 'super',
+                'executive': 'executive',
+                'exec': 'executive',
+                'regal': 'regal',
+                'heart': 'heart',
+                'child': 'child',
+                'बाल': 'child',
+                'हृदय': 'heart',
+            }
+            
+            # Apply hindi-to-english mapping
+            normalized_query = query_lower
+            for hindi_word, english_equiv in hindi_package_map.items():
+                if hindi_word.lower() in normalized_query:
+                    normalized_query = normalized_query.replace(hindi_word.lower(), english_equiv)
+            
+            logger.debug(f"[ServiceMatch] Normalized query: '{query_lower}' → '{normalized_query}'")
+            
+            # 🔥 NEW: Extract only relevant words from Hindi query (remove filler words)
+            # This improves matching score for queries like "मुझे सुपर पैकेज लेना है"
+            hindi_fillers = {
+                'मुझे', 'को', 'के', 'का', 'की', 'है', 'हो', 'हैं', 'लेना', 'करना', 'चाहिए', 
+                'पैकेज', 'टेस्ट', 'बुक', 'करना', 'दो', 'लो', 'दें', 'दिजिए'
+            }
+            
+            # Extract only non-filler Hindi words from normalized query
+            normalized_words = []
+            for word in normalized_query.split():
+                # Keep word if it's translated to English OR if it's already English
+                is_translated = any(hindi_word in query_lower and word == english for hindi_word, english in hindi_package_map.items())
+                is_english = not any(ord(c) > 127 for c in word)  # Simple check: English chars have ASCII < 128
+                
+                if word not in hindi_fillers and (is_translated or is_english):
+                    normalized_words.append(word)
+            
+            filtered_query = ' '.join(normalized_words)
+            logger.debug(f"[ServiceMatch] Filtered query (removed fillers): '{normalized_query}' → '{filtered_query}'")
+            
             # Search tests
             if service_type in [None, 'test']:
                 tests = Test.query.filter(
@@ -204,9 +244,9 @@ class TestPackageMatchingService:
                     if not test_name:
                         continue
                     
-                    # Calculate match score
+                    # Calculate match score using filtered query
                     score = TestPackageMatchingService._calculate_match_score(
-                        query_lower, test_name.lower()
+                        filtered_query if filtered_query else normalized_query, test_name.lower()
                     )
                     
                     if score > best_score:
@@ -238,18 +278,41 @@ class TestPackageMatchingService:
                 best_score = 0
                 
                 for package in packages:
-                    package_name = package.name  # Packages don't have language variants
-                    
-                    score = TestPackageMatchingService._calculate_match_score(
-                        query_lower, package_name.lower()
+                    # 🔥 FIX: Try matching against multiple fields for packages
+                    # English name
+                    score1 = TestPackageMatchingService._calculate_match_score(
+                        filtered_query if filtered_query else normalized_query, package.name.lower()
                     )
+                    
+                    # Also check package code
+                    score_code = TestPackageMatchingService._calculate_match_score(
+                        filtered_query if filtered_query else normalized_query, package.code.lower()
+                    )
+                    score1 = max(score1, score_code)
+                    
+                    # Hindi description (might contain package name)
+                    score2 = 0
+                    if package.desc_hi:
+                        score2 = TestPackageMatchingService._calculate_match_score(
+                            filtered_query if filtered_query else normalized_query, package.desc_hi.lower()
+                        )
+                    
+                    # Hindi recommended (might contain package name)
+                    score3 = 0
+                    if package.recommended_hi:
+                        score3 = TestPackageMatchingService._calculate_match_score(
+                            filtered_query if filtered_query else normalized_query, package.recommended_hi.lower()
+                        )
+                    
+                    # Take best score from all fields
+                    score = max(score1, score2, score3)
                     
                     if score > best_score:
                         best_score = score
                         best_match = ServiceMatch(
                             service_type='package',
                             service_id=package.id,
-                            name=package_name,
+                            name=package.name,
                             price=float(package.price),
                             confidence=min(best_score, 1.0),
                             language=language,
@@ -257,7 +320,7 @@ class TestPackageMatchingService:
                 
                 # 🔥 FIX: Lower threshold for packages too
                 if best_match and best_score > 0.4:
-                    logger.info(f"[ServiceMatch] ✅ Keyword match: query='{query_lower}' matched {best_match.name} (score: {best_score:.2f})")
+                    logger.info(f"[ServiceMatch] ✅ Keyword match: query='{filtered_query if filtered_query else normalized_query}' matched package {best_match.name} (score: {best_score:.2f})")
                     return best_match
                 elif best_match:
                     logger.debug(f"[ServiceMatch] Keyword search found match but score too low: {best_match.name} ({best_score:.2f} < 0.4)")

@@ -1,0 +1,319 @@
+================================================================================
+                    BOOKING RESPONSE FLOW - EXECUTION DIAGRAM
+================================================================================
+
+TURN 1: SERVICE SELECTION (Hindi Package)
+════════════════════════════════════════════════════════════════════════════════
+
+Customer Voice: "मुझे सुपर पैकेज लेना है।"
+        ↓
+        ├─→ [STTProcessor] Speech to Text
+        │   └─→ Confidence: 0.80
+        │   └─→ Output: "मुझे सुपर पैकेज लेना है।"
+        ↓
+        ├─→ [BookingIntentDetection] Is this a booking?
+        │   └─→ Keywords: 'बुक', 'पैकेज', 'टेस्ट'
+        │   └─→ Result: YES - Booking Intent Detected ✅
+        ↓
+        ├─→ [BookingWorkflowOrchestrator] Initialize Booking
+        │   ├─→ Call ID: 1797421665.435608
+        │   ├─→ Tenant ID: 1
+        │   ├─→ Language: hi
+        │   └─→ Current Field: 'selected_service'
+        ↓
+        ├─→ [BookingContextManager] Extract Field
+        │   └─→ Call: TestPackageMatchingService.match_service()
+        ↓
+        ├─→ [TestPackageMatchingService] Match Service
+        │   ├─→ Input: "मुझे सुपर पैकेज लेना है।"
+        │   ├─→ Language: 'hi'
+        │   ├─→ Service Type: 'package'
+        │   ↓
+        │   ├─→ [Strategy 1: Alias Matching] Check test aliases
+        │   │   └─→ No exact alias match
+        │   ├─→ [Strategy 2: Keyword Matching] ⭐ ACTIVE
+        │   │   ├─→ Step 1: Clean query
+        │   │   │   Input: "मुझे सुपर पैकेज लेना है।"
+        │   │   │   Remove trailing punctuation (danda)
+        │   │   │   Output: "मुझे सुपर पैकेज लेना है"
+        │   │   ├─→ Step 2: Normalize (Hindi→English)
+        │   │   │   Input: "मुझे सुपर पैकेज लेना है"
+        │   │   │   Apply mapping: सुपर→super
+        │   │   │   Output: "मुझे super पैकेज लेना है"
+        │   │   ├─→ Step 3: Filter (Remove fillers) ⭐ KEY FIX
+        │   │   │   Hindi Fillers: {'मुझे', 'को', 'के', 'का', 'की', 'है', ...}
+        │   │   │   Input words: ['मुझे', 'super', 'पैकेज', 'लेना', 'है']
+        │   │   │   Filter out: 'मुझे', 'पैकेज', 'लेना', 'है'
+        │   │   │   Output: ['super'] → "super"
+        │   │   ├─→ Step 4: Score against packages
+        │   │   │   Query: "super"
+        │   │   │   Package 1: "apollo prohealth super"
+        │   │   │   Score: 1 common word ("super") / 2 total = 0.5
+        │   │   │   Threshold: > 0.4
+        │   │   │   Result: 0.5 > 0.4 ✅ MATCH FOUND
+        │   │   └─→ Return: ServiceMatch(
+        │   │       type='package',
+        │   │       name='Apollo ProHealth Super',
+        │   │       price=7400,
+        │   │       confidence=0.5
+        │   │   )
+        │   └─→ [Strategy 3: Vector Matching] Not needed (already matched)
+        ↓
+        ├─→ [BookingStateManager] Collect Response
+        │   ├─→ Store: selected_service = {
+        │   │       type: 'package',
+        │   │       id: 1,
+        │   │       name: 'Apollo ProHealth Super',
+        │   │       price: 7400
+        │   │   }
+        │   ├─→ Update phase: PATIENT_DETAILS (for new patients)
+        │   └─→ Persist to Redis: booking:call_id → {...}
+        ↓
+        ├─→ [ReceptionistFlow] Generate Response ⭐ NEW FEATURE
+        │   ├─→ Success: True
+        │   ├─→ Field extracted: 'selected_service'
+        │   ├─→ Call: generate_field_acknowledgment()
+        │   │   Input: (manager, 'selected_service', {type, id, name, price})
+        │   │   Language: 'hi'
+        │   │   Process:
+        │   │   - Identify field: 'selected_service'
+        │   │   - Format: "बढ़िया! आपने {name} पैकेज (₹{price}) चुना है। 
+        │   │            अब, आपका नाम क्या है?"
+        │   │   - Substitute: name='Apollo ProHealth Super', price='7400'
+        │   │   Output: "बढ़िया! आपने Apollo ProHealth Super पैकेज 
+        │   │           (₹7400) चुना है। अब, आपका नाम क्या है?"
+        │   ├─→ Add to conversation history
+        │   └─→ Return acknowledgment
+        ↓
+        ├─→ [TTS Synthesis] Text to Speech
+        │   ├─→ Input: "बढ़िया! आपने Apollo ProHealth Super पैकेज..."
+        │   ├─→ Language: Hindi
+        │   └─→ Play to customer via phone
+        ↓
+        └─→ [System State]
+            ├─→ Conversation History Updated ✅
+            ├─→ Redis Session Saved ✅
+            ├─→ Next Expected Input: Patient Name
+            └─→ Waiting for Customer Response...
+
+
+TURN 2: PATIENT NAME
+════════════════════════════════════════════════════════════════════════════════
+
+Customer Voice: "राजेश कुमार"
+        ↓
+        ├─→ [STTProcessor] "राजेश कुमार"
+        ├─→ [BookingIntentDetection] Continue booking? YES ✅
+        ├─→ [BookingContextManager] Extract field: 'patient_name'
+        │   ├─→ Validate: Length check, special char check, etc.
+        │   ├─→ Extract: "राजेश कुमार"
+        │   └─→ Success ✅
+        ├─→ [BookingStateManager] Store patient_name = "राजेश कुमार"
+        ├─→ [ReceptionistFlow] Generate acknowledgment
+        │   ├─→ Field: 'patient_name'
+        │   ├─→ Language: 'hi'
+        │   ├─→ Format: "धन्यवाद, {name}। आप कितने साल के हैं?"
+        │   └─→ Output: "धन्यवाद, राजेश कुमार। आप कितने साल के हैं?"
+        ├─→ [TTS] Play: "धन्यवाद, राजेश कुमार। आप कितने साल के हैं?"
+        └─→ [System] Waiting for age...
+
+
+TURN 3: PATIENT AGE
+════════════════════════════════════════════════════════════════════════════════
+
+Customer Voice: "35"
+        ↓
+        ├─→ [STTProcessor] "35"
+        ├─→ [BookingContextManager] Extract: regex \d+ → 35
+        ├─→ Validate: 1 <= 35 <= 120 ✅
+        ├─→ [BookingStateManager] Store patient_age = 35
+        ├─→ [ReceptionistFlow] Generate acknowledgment
+        │   └─→ Output: "ठीक है, आप 35 साल के हैं। आपका लिंग क्या है?"
+        ├─→ [TTS] Play acknowledgment
+        └─→ [System] Waiting for gender...
+
+
+TURN 4: PATIENT GENDER
+════════════════════════════════════════════════════════════════════════════════
+
+Customer Voice: "पुरुष"
+        ↓
+        ├─→ [BookingContextManager] Extract: Match hindi gender list → 'M'
+        ├─→ [BookingStateManager]
+        │   ├─→ Store patient_gender = 'M'
+        │   ├─→ All patient details collected
+        │   └─→ Advance phase: DATE_SELECTION
+        ├─→ [ReceptionistFlow] Generate acknowledgment
+        │   └─→ Output: "बहुत अच्छा! अब, आप परीक्षण कब बुक करना चाहते हैं?"
+        ├─→ [TTS] Play acknowledgment
+        └─→ [System] Waiting for date...
+
+
+TURN 5: PREFERRED DATE
+════════════════════════════════════════════════════════════════════════════════
+
+Customer Voice: "कल"
+        ↓
+        ├─→ [BookingContextManager] Extract: SlotQueryService.parse_date()
+        │   └─→ "कल" (tomorrow) → 2026-12-17
+        ├─→ [BookingWorkflowOrchestrator] get_available_slots_for_date()
+        │   ├─→ Query database for available slots
+        │   ├─→ Found: 5 slots available ✅
+        │   └─→ Store available_slots
+        ├─→ [BookingStateManager]
+        │   ├─→ Store preferred_date = "2026-12-17"
+        │   └─→ Advance phase: TIME_SELECTION
+        ├─→ [ReceptionistFlow] Generate acknowledgment
+        │   └─→ Output: "बढ़िया! तारीख 2026-12-17 पर सेट कर दी गई है। 
+        │            आप कौन सा समय पसंद करते हैं?"
+        ├─→ [TTS] Play acknowledgment with available times
+        └─→ [System] Waiting for time...
+
+
+TURN 6: PREFERRED TIME
+════════════════════════════════════════════════════════════════════════════════
+
+Customer Voice: "09:00"
+        ↓
+        ├─→ [BookingContextManager] Extract: regex (\d{1,2}):?(\d{2})? → 09:00
+        ├─→ Validate: Slot exists in available_slots ✅
+        ├─→ [BookingStateManager]
+        │   ├─→ Store preferred_time = "09:00"
+        │   ├─→ Store slot_id = slot.slot_id
+        │   └─→ Advance phase: COLLECTION_MODE
+        ├─→ [ReceptionistFlow] Generate acknowledgment
+        │   └─→ Output: "शानदार! समय 09:00 पर सेट कर दिया गया है। 
+        │            क्या आप घर पर संग्रह या केंद्र पर जाना पसंद करते हैं?"
+        ├─→ [TTS] Play acknowledgment
+        └─→ [System] Waiting for collection mode...
+
+
+TURN 7: COLLECTION MODE
+════════════════════════════════════════════════════════════════════════════════
+
+Customer Voice: "घर"
+        ↓
+        ├─→ [BookingContextManager] Extract: Match hindi → 'home'
+        ├─→ [BookingStateManager]
+        │   ├─→ Store collection_mode = 'home'
+        │   └─→ Advance phase: ADDRESS_COLLECTION (because mode=='home')
+        ├─→ [ReceptionistFlow] Generate acknowledgment
+        │   └─→ Output: "ठीक है! घर पर संग्रह की पुष्टि की गई। 
+        │            क्या आप अपना पता दे सकते हैं?"
+        ├─→ [TTS] Play acknowledgment
+        └─→ [System] Waiting for address...
+
+
+TURN 8: COLLECTION ADDRESS
+════════════════════════════════════════════════════════════════════════════════
+
+Customer Voice: "1234, MG Road, नई दिल्ली"
+        ↓
+        ├─→ [BookingContextManager] Extract: Use full response as address
+        ├─→ Validate: Length > 5 ✅
+        ├─→ [BookingStateManager]
+        │   ├─→ Store collection_address = "1234, MG Road, नई दिल्ली"
+        │   └─→ Next field: collection_pin
+        ├─→ [ReceptionistFlow] Generate acknowledgment
+        │   └─→ Output: "Thank you! Now, please provide your PIN code."
+        ├─→ [TTS] Play acknowledgment
+        └─→ [System] Waiting for PIN...
+
+
+TURN 9: COLLECTION PIN
+════════════════════════════════════════════════════════════════════════════════
+
+Customer Voice: "110001"
+        ↓
+        ├─→ [BookingContextManager] Extract: regex \d{6} → "110001"
+        ├─→ Validate: Valid PIN format ✅
+        ├─→ [BookingStateManager]
+        │   ├─→ Store collection_pin = "110001"
+        │   ├─→ All fields collected
+        │   └─→ Advance phase: CONFIRMATION
+        ├─→ [BookingWorkflowOrchestrator] confirm_and_persist_booking()
+        │   ├─→ Step 1: Validate all required fields ✅
+        │   ├─→ Step 2: Create patient (new)
+        │   │   ├─→ Generate UHID
+        │   │   ├─→ Save to database
+        │   │   └─→ Patient ID: 12345
+        │   ├─→ Step 3: Create booking record
+        │   │   ├─→ Booking status: CONFIRMED
+        │   │   └─→ Booking ID: 56789
+        │   ├─→ Step 4: Create booking items (for package tests)
+        │   ├─→ Step 5: Reserve slot
+        │   │   └─→ Increment booked_count
+        │   ├─→ Step 6: Generate booking reference
+        │   │   └─→ BK-20261216-XXXXX
+        │   └─→ Database: ✅ ALL SAVED
+        ├─→ [BookingConfirmationGenerator] generate_confirmation()
+        │   └─→ Format: Multilingual summary with all details
+        ├─→ [ReceptionistFlow] No specific acknowledgment
+        │   └─→ Play full confirmation
+        ├─→ [TTS] Play: Complete booking summary in Hindi
+        │   ├─→ शुक्रिया! आपकी बुकिंग सफल हुई।
+        │   ├─→ बुकिंग संदर्भ: BK-20261216-XXXXX
+        │   ├─→ [All booking details]
+        │   └─→ तैयारी: खाली पेट आना चाहिए।
+        └─→ [System] Booking Complete ✅
+            ├─→ Database: ✅ Saved
+            ├─→ Redis: ✅ Cleared
+            └─→ Conversation: ✅ Logged
+
+
+================================================================================
+                              DATA FLOW SUMMARY
+================================================================================
+
+Input Stream:
+  "मुझे सुपर पैकेज लेना है।" → "राजेश कुमार" → "35" → "पुरुष" → "कल" → 
+  "09:00" → "घर" → "1234, MG Road, नई दिल्ली" → "110001"
+
+Processing:
+  ├─→ STT Conversion
+  ├─→ Intent Detection (Booking?)
+  ├─→ Field Extraction (Type-specific)
+  ├─→ Validation & Persistence (Redis)
+  ├─→ Acknowledgment Generation (NEW)
+  ├─→ TTS Synthesis & Playback
+  └─→ Conversation History Logging
+
+Output Stream:
+  "बढ़िया! आपने Apollo ProHealth Super पैकेज (₹7400) चुना है। अब, आपका नाम क्या है?"
+  → "धन्यवाद, राजेश कुमार। आप कितने साल के हैं?"
+  → "ठीक है, आप 35 साल के हैं। आपका लिंग क्या है?"
+  → "बहुत अच्छा! अब, आप परीक्षण कब बुक करना चाहते हैं?"
+  → "बढ़िया! तारीख 2026-12-17 पर सेट कर दी गई है। आप कौन सा समय पसंद करते हैं?"
+  → "शानदार! समय 09:00 पर सेट कर दिया गया है। क्या आप घर पर संग्रह या केंद्र पर जाना पसंद करते हैं?"
+  → "ठीक है! घर पर संग्रह की पुष्टि की गई। क्या आप अपना पता दे सकते हैं?"
+  → "Thank you! Now, please provide your PIN code."
+  → [Complete Booking Summary with Reference]
+
+Database State:
+  MySQL: ✅ Patient record created (UHID: XXXX)
+         ✅ Booking record created (ID: 56789, Status: CONFIRMED)
+         ✅ Booking items created (5 tests from package)
+         ✅ Slot reserved (2026-12-17, 09:00)
+         ✅ Call audit logged
+
+  Redis: ✅ Session saved (24hr TTL)
+         ✅ Cleared after final confirmation
+
+
+================================================================================
+                            KEY IMPROVEMENTS
+================================================================================
+
+✅ BEFORE:
+   - Hindi queries failed to match (score: 0.14)
+   - No field acknowledgments
+   - Generic responses ("What is your name?")
+   - Customer felt unheard
+
+✅ AFTER:
+   - Hindi queries match correctly (score: 0.5+)
+   - Specific field acknowledgments
+   - Contextual responses with confirmation
+   - Customer feels understood and confident
+
+================================================================================

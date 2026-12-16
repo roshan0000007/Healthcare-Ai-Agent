@@ -576,6 +576,130 @@ class BookingWorkflowOrchestrator:
             return "Your booking has been confirmed. Thank you!"
     
     @staticmethod
+    def generate_field_acknowledgment(
+        manager: BookingStateManager,
+        field_name: str,
+        field_data: Dict[str, Any],
+    ) -> Optional[str]:
+        """
+        Generate contextual acknowledgment after field extraction
+        Confirms what was extracted so customer knows their input was understood
+        
+        Args:
+            manager: BookingStateManager instance
+            field_name: Name of field that was extracted (e.g., 'selected_service', 'patient_name')
+            field_data: Extracted data (depends on field type)
+        
+        Returns:
+            Acknowledgment message text, or None if no specific acknowledgment needed
+        """
+        
+        try:
+            language = manager.state.language or 'en'
+            logger.info(f"[BookingOrch] 📢 Generating acknowledgment for field: {field_name}")
+            
+            if field_name == 'selected_service':
+                # Confirm service selection with name and price
+                if not isinstance(field_data, dict):
+                    return None
+                
+                service_name = field_data.get('name', 'your selected service')
+                service_price = field_data.get('price', 0)
+                
+                acknowledgments = {
+                    'en': f"Great! You selected the {service_name} package (₹{service_price}). Now, what's your name?",
+                    'hi': f"बढ़िया! आपने {service_name} पैकेज (₹{service_price}) चुना है। अब, आपका नाम क्या है?",
+                    'bn': f"দুর্দান্ত! আপনি {service_name} প্যাকেজ (₹{service_price}) নির্বাচন করেছেন। এখন, আপনার নাম কী?",
+                }
+                return acknowledgments.get(language, acknowledgments['en'])
+            
+            elif field_name == 'patient_name':
+                # Confirm name
+                name = field_data.get('value') if isinstance(field_data, dict) else field_data
+                
+                acknowledgments = {
+                    'en': f"Thank you, {name}. How old are you?",
+                    'hi': f"धन्यवाद, {name}। आप कितने साल के हैं?",
+                    'bn': f"ধন্যবাদ, {name}। আপনার বয়স কত?",
+                }
+                return acknowledgments.get(language, acknowledgments['en'])
+            
+            elif field_name == 'patient_age':
+                # Confirm age
+                age = field_data.get('value') if isinstance(field_data, dict) else field_data
+                
+                acknowledgments = {
+                    'en': f"Got it, you're {age} years old. What's your gender?",
+                    'hi': f"ठीक है, आप {age} साल के हैं। आपका लिंग क्या है?",
+                    'bn': f"বুঝেছি, আপনি {age} বছর বয়সী। আপনার লিঙ্গ কী?",
+                }
+                return acknowledgments.get(language, acknowledgments['en'])
+            
+            elif field_name == 'patient_gender':
+                # Confirm gender
+                gender_map = {'M': 'Male', 'F': 'Female', 'O': 'Other',
+                             'hi_M': 'पुरुष', 'hi_F': 'महिला', 'hi_O': 'अन्य',
+                             'bn_M': 'পুরুষ', 'bn_F': 'মহিলা', 'bn_O': 'অন্য'}
+                gender_display = gender_map.get(f"{language}_{field_data}" if isinstance(field_data, str) else field_data)
+                gender_display = gender_display or field_data
+                
+                acknowledgments = {
+                    'en': f"Perfect! Now, when would you like to book the test?",
+                    'hi': f"बहुत अच्छा! अब, आप परीक्षण कब बुक करना चाहते हैं?",
+                    'bn': f"নিখুঁত! এখন, আপনি পরীক্ষা কখন বুক করতে চান?",
+                }
+                return acknowledgments.get(language, acknowledgments['en'])
+            
+            elif field_name == 'preferred_date':
+                # Confirm date
+                date_str = field_data.get('value') if isinstance(field_data, dict) else field_data
+                
+                acknowledgments = {
+                    'en': f"Great! Date set to {date_str}. What time would you prefer?",
+                    'hi': f"बढ़िया! तारीख {date_str} पर सेट कर दी गई है। आप कौन सा समय पसंद करते हैं?",
+                    'bn': f"দুর্দান্ত! তারিখ {date_str} তে সেট করা হয়েছে। আপনি কোন সময় পছন্দ করেন?",
+                }
+                return acknowledgments.get(language, acknowledgments['en'])
+            
+            elif field_name == 'preferred_time':
+                # Confirm time
+                time_str = field_data.get('value') if isinstance(field_data, dict) else field_data
+                
+                acknowledgments = {
+                    'en': f"Perfect! Time set to {time_str}. Do you prefer home collection or center visit?",
+                    'hi': f"शानदार! समय {time_str} पर सेट कर दिया गया है। क्या आप घर पर संग्रह या केंद्र पर जाना पसंद करते हैं?",
+                    'bn': f"নিখুঁত! সময় {time_str} তে সেট করা হয়েছে। আপনি বাড়িতে সংগ্রহ বা কেন্দ্র পরিদর্শন পছন্দ করেন?",
+                }
+                return acknowledgments.get(language, acknowledgments['en'])
+            
+            elif field_name == 'collection_mode':
+                # Confirm collection mode
+                mode = field_data.get('value') if isinstance(field_data, dict) else field_data
+                mode_display = 'home collection' if mode == 'home' else 'center'
+                
+                acknowledgments = {
+                    'en': f"Good! {mode_display} confirmed. Can you provide your address?",
+                    'hi': f"ठीक है! {mode_display} की पुष्टि की गई। क्या आप अपना पता दे सकते हैं?",
+                    'bn': f"ভাল! {mode_display} নিশ্চিত করা হয়েছে। আপনি আপনার ঠিকানা দিতে পারেন?",
+                }
+                
+                if mode == 'center':
+                    acknowledgments = {
+                        'en': f"Great! Center visit confirmed. Let me summarize your booking.",
+                        'hi': f"बहुत अच्छा! केंद्र पर जाने की पुष्टि की गई। मैं आपकी बुकिंग का सारांश दूंगा।",
+                        'bn': f"দুর্দান্ত! কেন্দ্র পরিদর্শন নিশ্চিত করা হয়েছে। আমি আপনার বুকিং সংক্ষিপ্ত করছি।",
+                    }
+                
+                return acknowledgments.get(language, acknowledgments['en'])
+            
+            # No specific acknowledgment for other fields
+            return None
+        
+        except Exception as e:
+            logger.error(f"[BookingOrch] Error generating acknowledgment: {e}")
+            return None
+    
+    @staticmethod
     def save_session_state(manager: BookingStateManager, redis_client) -> bool:
         """
         Save booking state to Redis for persistence across turns

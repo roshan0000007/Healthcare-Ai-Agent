@@ -373,27 +373,49 @@ class ReceptionistFlow:
                     
                     # 🔥 SUCCESS: Field extracted properly - move to next
                     logger.info(f"[ReceptionistFlow] ✅ Field extracted successfully: {field_name}")
-                    # Ask next question
-                    next_question = BookingWorkflowOrchestrator.get_next_question(self.booking_manager)
+                    logger.info(f"[ReceptionistFlow]    Data: {field_data}")
                     
-                    if next_question:
-                        logger.info(f"[ReceptionistFlow] ❓ NEXT BOOKING QUESTION: {next_question[:80]}...")
+                    # 🔥 NEW: Generate contextual acknowledgment message (combined with next question for better UX)
+                    acknowledgment = BookingWorkflowOrchestrator.generate_field_acknowledgment(
+                        self.booking_manager, field_name, field_data
+                    )
+                    
+                    if acknowledgment:
+                        logger.info(f"[ReceptionistFlow] 📢 FIELD ACKNOWLEDGMENT: {acknowledgment[:80]}...")
                         self.context.conversation_history.append({
                             "turn": self.context.turn_count,
                             "speaker": "assistant",
-                            "text": next_question
+                            "text": acknowledgment
                         })
-                        self.context.full_conversation_text += f"Assistant: {next_question}\n"
+                        self.context.full_conversation_text += f"Assistant: {acknowledgment}\n"
                         
-                        # Play question
-                        logger.info(f"[ReceptionistFlow] 🎙️ Playing booking question via TTS")
-                        await self._synthesize_and_send(next_question, "booking_question")
-                        logger.info(f"[ReceptionistFlow] ✅ Booking question played, waiting for caller response")
+                        # Play acknowledgment (which includes next question)
+                        logger.info(f"[ReceptionistFlow] 🎙️ Playing field acknowledgment and next question via TTS")
+                        await self._synthesize_and_send(acknowledgment, "booking_response")
+                        logger.info(f"[ReceptionistFlow] ✅ Response played, waiting for caller response")
                         
-                        return next_question
+                        return acknowledgment
                     else:
-                        logger.warning(f"[ReceptionistFlow] ⚠️ No next question available")
-                        return "Thank you. We have all the information we need."
+                        # No specific acknowledgment - just ask next question directly
+                        next_question = BookingWorkflowOrchestrator.get_next_question(self.booking_manager)
+                        
+                        if next_question:
+                            logger.info(f"[ReceptionistFlow] ❓ NEXT BOOKING QUESTION: {next_question[:80]}...")
+                            self.context.conversation_history.append({
+                                "turn": self.context.turn_count,
+                                "speaker": "assistant",
+                                "text": next_question
+                            })
+                            self.context.full_conversation_text += f"Assistant: {next_question}\n"
+                            
+                            # Play question
+                            logger.info(f"[ReceptionistFlow] 🎙️ Playing booking question via TTS")
+                            await self._synthesize_and_send(next_question, "booking_question")
+                            logger.info(f"[ReceptionistFlow] ✅ Booking question played, waiting for caller response")
+                            
+                            return next_question
+                        else:
+                            logger.warning(f"[ReceptionistFlow] ⚠️ No next question available")
                 
                 except Exception as booking_error:
                     logger.error(f"[ReceptionistFlow] ❌ BOOKING WORKFLOW ERROR: {booking_error}", exc_info=True)
