@@ -47,9 +47,9 @@ RECEPTIONIST_FLOW = {
 }
 
 RECEPTIONIST_VOICE = {
-    'en': {'voice': 'en-US-Neural2-A'},
-    'hi': {'voice': 'hi-IN-Neural2-A'},
-    'bn': {'voice': 'bn-IN-Neural2-A'}
+    'en': {'voice': 'shubh'},
+    'hi': {'voice': 'shubh'},
+    'bn': {'voice': 'shubh'}
 }
 
 CONVERSATION_TIMINGS = {
