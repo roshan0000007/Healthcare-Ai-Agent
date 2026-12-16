@@ -1,0 +1,475 @@
+"""
+Intent-Based Routing Engine
+Routes conversations to appropriate workflows based on detected customer intent
+Supports: booking flow, test inquiry flow, service inquiry flow, preparation inquiry flow, etc.
+"""
+
+import logging
+import json
+from typing import Optional, Dict, Tuple, List
+from dataclasses import dataclass
+from enum import Enum
+
+logger = logging.getLogger(__name__)
+
+
+class IntentType(Enum):
+    """All supported intent types"""
+    BOOK_TEST = "book_test"
+    BOOK_APPOINTMENT = "book_appointment"
+    CHECK_AVAILABILITY = "check_availability"
+    TEST_INQUIRY = "test_inquiry"
+    SERVICE_INQUIRY = "service_inquiry"
+    PREPARATION_INQUIRY = "preparation_inquiry"
+    HEALTH_CHECKUP = "health_checkup"
+    HOME_COLLECTION = "home_collection"
+    GENERAL_INQUIRY = "general_inquiry"
+    PRICING_INQUIRY = "pricing_inquiry"
+    FAQ_INQUIRY = "faq_inquiry"
+    BOOKING_MODIFICATION = "booking_modification"
+    UNKNOWN = "unknown"
+
+
+@dataclass
+class RoutingContext:
+    """Context for routing decision"""
+    intent: str  # Intent type
+    service: Optional[str]  # Service category (pathology_lab, doctor_appointment, etc.)
+    confidence: float  # Confidence score (0-1)
+    customer_input: str  # Original customer query
+    language: str  # Language code
+    call_id: str  # Call identifier
+    tenant_id: int  # Tenant/organization ID
+    conversation_history: List[Dict]  # Multi-turn conversation context
+    current_state: str  # Current conversation state
+
+
+class IntentRouter:
+    """Routes conversations to appropriate workflows based on detected intent"""
+    
+    @staticmethod
+    def route(routing_context: RoutingContext) -> Tuple[str, Dict]:
+        """
+        Route conversation to appropriate workflow handler
+        
+        Args:
+            routing_context: Routing context with intent and metadata
+        
+        Returns:
+            (workflow_type, workflow_config)
+        """
+        intent = routing_context.intent.lower()
+        confidence = routing_context.confidence
+        
+        logger.info(f"[IntentRouter] 🔀 Routing decision for call {routing_context.call_id}:")
+        logger.info(f"[IntentRouter]    ├─ Intent: {intent}")
+        logger.info(f"[IntentRouter]    ├─ Confidence: {confidence:.2f}")
+        logger.info(f"[IntentRouter]    ├─ Language: {routing_context.language}")
+        logger.info(f"[IntentRouter]    └─ Service: {routing_context.service}")
+        
+        # Route based on intent and confidence
+        if confidence < 0.3:
+            # Low confidence - use general LLM conversation
+            logger.warning(f"[IntentRouter] ⚠️ Low confidence ({confidence:.2f}) - routing to general flow")
+            return "general_llm_conversation", {}
+        
+        # High confidence - route to specific workflow
+        if intent in ["book_test", "book_appointment"]:
+            logger.info(f"[IntentRouter] 📅 Routing to BOOKING workflow")
+            return "booking_workflow", IntentRouter._get_booking_config(routing_context)
+        
+        elif intent in ["test_inquiry", "pricing_inquiry"]:
+            logger.info(f"[IntentRouter] 🔬 Routing to TEST_INQUIRY workflow")
+            return "test_inquiry_workflow", IntentRouter._get_test_inquiry_config(routing_context)
+        
+        elif intent in ["health_checkup", "service_inquiry"]:
+            logger.info(f"[IntentRouter] 💊 Routing to HEALTH_CHECKUP workflow")
+            return "health_checkup_workflow", IntentRouter._get_checkup_config(routing_context)
+        
+        elif intent == "preparation_inquiry":
+            logger.info(f"[IntentRouter] 📋 Routing to PREPARATION workflow")
+            return "preparation_workflow", IntentRouter._get_preparation_config(routing_context)
+        
+        elif intent == "home_collection":
+            logger.info(f"[IntentRouter] 🏠 Routing to HOME_COLLECTION workflow")
+            return "home_collection_workflow", IntentRouter._get_home_collection_config(routing_context)
+        
+        elif intent == "check_availability":
+            logger.info(f"[IntentRouter] 📍 Routing to AVAILABILITY workflow")
+            return "availability_workflow", IntentRouter._get_availability_config(routing_context)
+        
+        else:
+            # Default to general LLM conversation
+            logger.info(f"[IntentRouter] 🤖 Routing to GENERAL workflow")
+            return "general_llm_conversation", {}
+    
+    @staticmethod
+    def _get_booking_config(routing_context: RoutingContext) -> Dict:
+        """Get configuration for booking workflow"""
+        return {
+            "workflow_type": "booking",
+            "required_fields": ["patient_name", "phone_number", "tests", "appointment_date", "appointment_slot", "collection_type"],
+            "optional_fields": ["customer_email", "health_conditions", "special_instructions"],
+            "language": routing_context.language,
+            "service": routing_context.service or "pathology_lab",
+            "initial_prompt": IntentRouter._get_booking_prompt(routing_context),
+            "data_capture": {
+                "patient_name": {"type": "string", "prompt": "What is your full name?"},
+                "phone_number": {"type": "phone", "prompt": "What is your contact number?"},
+                "tests": {"type": "list", "prompt": "Which tests would you like to book?"},
+                "appointment_date": {"type": "date", "prompt": "When would you like the appointment?"},
+                "appointment_slot": {"type": "choice", "options": ["morning", "afternoon", "evening"], "prompt": "Preferred time?"},
+                "collection_type": {"type": "choice", "options": ["center", "home"], "prompt": "Center or home collection?"},
+                "collection_address": {"type": "string", "prompt": "What is your collection address?", "conditional": True},
+            }
+        }
+    
+    @staticmethod
+    def _get_test_inquiry_config(routing_context: RoutingContext) -> Dict:
+        """Get configuration for test inquiry workflow"""
+        return {
+            "workflow_type": "test_inquiry",
+            "search_queries": [
+                routing_context.customer_input,
+                f"test about {routing_context.customer_input}",
+                f"blood test {routing_context.customer_input}"
+            ],
+            "language": routing_context.language,
+            "response_format": {
+                "include_name": True,
+                "include_description": True,
+                "include_pricing": True,
+                "include_preparation": True,
+                "include_fasting": True,
+                "include_booking_link": True,
+            },
+            "initial_prompt": IntentRouter._get_test_inquiry_prompt(routing_context),
+        }
+    
+    @staticmethod
+    def _get_checkup_config(routing_context: RoutingContext) -> Dict:
+        """Get configuration for health checkup workflow"""
+        return {
+            "workflow_type": "health_checkup",
+            "search_queries": [
+                routing_context.customer_input,
+                "health checkup package",
+                "complete wellness package"
+            ],
+            "language": routing_context.language,
+            "capture_health_conditions": True,
+            "capture_age": True,
+            "capture_gender": True,
+            "response_format": {
+                "include_package_name": True,
+                "include_package_tests": True,
+                "include_package_price": True,
+                "include_health_benefits": True,
+                "include_preparation": True,
+            },
+            "initial_prompt": IntentRouter._get_checkup_prompt(routing_context),
+        }
+    
+    @staticmethod
+    def _get_preparation_config(routing_context: RoutingContext) -> Dict:
+        """Get configuration for preparation inquiry workflow"""
+        return {
+            "workflow_type": "preparation",
+            "search_type": "faq",
+            "language": routing_context.language,
+            "response_format": {
+                "include_fasting_requirements": True,
+                "include_timing": True,
+                "include_medication_instructions": True,
+                "include_diet_restrictions": True,
+                "include_sample_collection": True,
+            },
+            "initial_prompt": IntentRouter._get_preparation_prompt(routing_context),
+        }
+    
+    @staticmethod
+    def _get_home_collection_config(routing_context: RoutingContext) -> Dict:
+        """Get configuration for home collection workflow"""
+        return {
+            "workflow_type": "home_collection",
+            "required_fields": ["address", "preferred_time"],
+            "language": routing_context.language,
+            "response_format": {
+                "include_coverage_areas": True,
+                "include_timing_options": True,
+                "include_pricing_info": True,
+                "include_how_to_book": True,
+            },
+            "initial_prompt": IntentRouter._get_home_collection_prompt(routing_context),
+        }
+    
+    @staticmethod
+    def _get_availability_config(routing_context: RoutingContext) -> Dict:
+        """Get configuration for availability checking workflow"""
+        return {
+            "workflow_type": "availability",
+            "language": routing_context.language,
+            "query_backend": True,  # Query actual availability from backend
+            "response_format": {
+                "include_available_dates": True,
+                "include_available_slots": True,
+                "include_locations": True,
+            },
+            "initial_prompt": IntentRouter._get_availability_prompt(routing_context),
+        }
+    
+    # Prompt generation methods
+    
+    @staticmethod
+    def _get_booking_prompt(context: RoutingContext) -> str:
+        """Generate initial prompt for booking workflow"""
+        language = context.language
+        
+        if language == "hi":
+            return "बहुत अच्छा! मैं आपके लिए अपॉइंटमेंट बुक करने में मदद करूंगा। कृपया अपना नाम बताइए?"
+        elif language == "bn":
+            return "চমৎকার! আমি আপনার জন্য অ্যাপয়েন্টমেন্ট বুক করতে সাহায্য করব। দয়া করে আপনার নাম বলুন?"
+        else:  # English
+            return "Great! I'll help you book an appointment. Could you please provide your full name?"
+    
+    @staticmethod
+    def _get_test_inquiry_prompt(context: RoutingContext) -> str:
+        """Generate initial prompt for test inquiry workflow"""
+        language = context.language
+        
+        if language == "hi":
+            return "बिल्कुल! मैं आपको इस टेस्ट के बारे में विस्तृत जानकारी दूंगा - कीमत, तैयारी और अन्य विवरण।"
+        elif language == "bn":
+            return "নিশ্চিত! এই পরীক্ষা সম্পর্কে আমি আপনাকে বিস্তারিত তথ্য প্রদান করব - মূল্য, প্রস্তুতি এবং অন্যান্য বিবরণ।"
+        else:  # English
+            return "Of course! Let me give you detailed information about this test - pricing, preparation requirements, and more."
+    
+    @staticmethod
+    def _get_checkup_prompt(context: RoutingContext) -> str:
+        """Generate initial prompt for health checkup workflow"""
+        language = context.language
+        
+        if language == "hi":
+            return "बहुत अच्छा! मेरे पास आपके लिए कुछ शानदार स्वास्थ्य जांच पैकेज हैं। पहले बताइए आप कितने साल के हैं?"
+        elif language == "bn":
+            return "দুর্দান্ত! আমার কাছে আপনার জন্য কিছু দুর্দান্ত স্বাস্থ্য পরীক্ষার প্যাকেজ রয়েছে। প্রথমে বলুন আপনার বয়স কত?"
+        else:  # English
+            return "Excellent! I have some wonderful health checkup packages for you. First, could you tell me your age?"
+    
+    @staticmethod
+    def _get_preparation_prompt(context: RoutingContext) -> str:
+        """Generate initial prompt for preparation inquiry workflow"""
+        language = context.language
+        
+        if language == "hi":
+            return "बिल्कुल! टेस्ट की तैयारी के बारे में मैं आपको सभी जानकारी दूंगा - खान-पान, समय, दवाइयां, सब कुछ।"
+        elif language == "bn":
+            return "নিশ্চিত! পরীক্ষার প্রস্তুতি সম্পর্কে আমি আপনাকে সমস্ত তথ্য প্রদান করব - খাদ্য, সময়, ওষুধ, সবকিছু।"
+        else:  # English
+            return "Absolutely! I'll provide you with complete preparation information - diet, timing, medications, everything you need to know."
+    
+    @staticmethod
+    def _get_home_collection_prompt(context: RoutingContext) -> str:
+        """Generate initial prompt for home collection workflow"""
+        language = context.language
+        
+        if language == "hi":
+            return "बहुत बढ़िया! हम होम कलेक्शन सुविधा प्रदान करते हैं। आपका पता क्या है?"
+        elif language == "bn":
+            return "খুব ভালো! আমরা হোম কালেকশন সুবিধা প্রদান করি। আপনার ঠিকানা কী?"
+        else:  # English
+            return "Great! We offer home collection service. Could you provide your address?"
+    
+    @staticmethod
+    def _get_availability_prompt(context: RoutingContext) -> str:
+        """Generate initial prompt for availability checking workflow"""
+        language = context.language
+        
+        if language == "hi":
+            return "निश्चित! आइए उपलब्ध स्लॉट देखते हैं। कौन सी तारीख आपके लिए सुविधाजनक है?"
+        elif language == "bn":
+            return "নিশ্চিত! উপলব্ধ স্লট দেখি। কোন তারিখ আপনার জন্য সুবিধাজনক?"
+        else:  # English
+            return "Sure! Let me check available slots for you. What date works best for you?"
+
+
+class WorkflowHandler:
+    """Handles different workflow types"""
+    
+    @staticmethod
+    async def handle_booking_workflow(call_id: str, routing_context: RoutingContext, vector_db) -> str:
+        """Handle booking workflow"""
+        logger.info(f"[WorkflowHandler] 📅 Starting BOOKING workflow for {call_id}")
+        
+        # Get initial prompt
+        config = IntentRouter._get_booking_config(routing_context)
+        
+        # Return workflow-specific system prompt
+        return f"""You are a healthcare appointment booking specialist.
+        
+Your role: Help customer book tests or appointments with ALL required details:
+1. Patient full name
+2. Phone number (10 digits)
+3. Test/service selection (get specific test names from Vector DB)
+4. Appointment date (today, tomorrow, or specific date)
+5. Preferred time slot (morning/afternoon/evening)
+6. Collection type (center or home)
+7. Collection address (if home collection)
+
+WORKFLOW STEPS:
+- Ask for each field one at a time
+- Confirm each detail before moving forward
+- For test selection, search Vector DB and provide specific test names with prices
+- Once all details collected, present confirmation summary
+- Ask "Should I proceed with booking?" and wait for confirmation
+- If confirmed, guide customer through booking completion
+
+CURRENT COLLECTED DATA:
+{json.dumps(routing_context.__dict__, indent=2)}
+
+VECTOR DB AVAILABLE TESTS:
+- Blood Sugar Test (₹300, 8-hour fasting)
+- Complete Blood Count (₹200, no fasting)
+- Lipid Profile (₹500, 12-hour fasting)
+- Liver Function Tests (₹400, no fasting)
+- Thyroid Profile (₹600, no fasting)
+- Kidney Function Tests (₹350, no fasting)
+
+TONE: Professional, warm, and efficient. Help customer complete booking smoothly.
+"""
+    
+    @staticmethod
+    async def handle_test_inquiry_workflow(call_id: str, routing_context: RoutingContext, vector_db) -> str:
+        """Handle test inquiry workflow"""
+        logger.info(f"[WorkflowHandler] 🔬 Starting TEST_INQUIRY workflow for {call_id}")
+        
+        # Search Vector DB for test information
+        from src.vector_db import VectorDatabase
+        
+        test_results = VectorDatabase.search_tests(
+            routing_context.customer_input,
+            language=routing_context.language,
+            n_results=3
+        )
+        
+        logger.info(f"[WorkflowHandler] 🔬 Found {len(test_results)} relevant tests")
+        
+        # Build test information string
+        test_info = ""
+        for test in test_results:
+            test_info += f"\n- {test.get('name')}: {test.get('description')}"
+        
+        return f"""You are a healthcare test information specialist.
+
+Your role: Provide comprehensive information about blood tests and diagnostics.
+
+CUSTOMER QUERY: {routing_context.customer_input}
+
+AVAILABLE TESTS (from database):
+{test_info}
+
+INFORMATION TO PROVIDE:
+1. Test name and what it measures
+2. Why this test is important
+3. Normal reference ranges (if applicable)
+4. Fasting requirements
+5. Preparation instructions
+6. Typical turnaround time
+7. Sample collection process
+8. Cost/pricing information
+9. Option to book the test
+
+TONE: Informative, reassuring, and medical-accurate but simple language.
+Avoid jargon. Use patient-friendly explanations.
+"""
+    
+    @staticmethod
+    async def handle_health_checkup_workflow(call_id: str, routing_context: RoutingContext, vector_db) -> str:
+        """Handle health checkup workflow"""
+        logger.info(f"[WorkflowHandler] 💊 Starting HEALTH_CHECKUP workflow for {call_id}")
+        
+        return f"""You are a preventive health specialist recommending wellness packages.
+
+Your role: Recommend appropriate health checkup packages based on customer's:
+- Age and health status
+- Specific health concerns
+- Budget
+- Lifestyle
+
+WORKFLOW:
+1. Ask customer's age
+2. Ask if they have any existing health conditions
+3. Ask about specific health concerns
+4. Ask budget range (optional)
+5. Recommend 2-3 specific packages:
+   - Basic Wellness Package (₹5000)
+   - Standard Health Checkup (₹8000)
+   - Premium Comprehensive Checkup (₹12000)
+6. Explain what each package includes
+7. Help with booking if customer is interested
+
+TONE: Caring, preventive-focused, non-alarmist but thorough.
+Emphasize importance of preventive health check-ups.
+"""
+
+
+# Routing decision maker
+class RoutingDecision:
+    """Makes routing decision based on intent"""
+    
+    @staticmethod
+    async def make_decision(
+        customer_input: str,
+        language: str,
+        call_id: str,
+        tenant_id: int,
+        conversation_history: List[Dict],
+        vector_db
+    ) -> Tuple[str, Dict, str]:
+        """
+        Make routing decision and return workflow info
+        
+        Returns:
+            (workflow_type, workflow_config, system_prompt)
+        """
+        from src.llm.orchestrator import SemanticSearchEngine
+        
+        # Detect intent using Vector DB
+        intent_result = SemanticSearchEngine.detect_intent_semantically(
+            customer_input,
+            language=language
+        )
+        
+        logger.info(f"[RoutingDecision] 🎯 Intent detected: {intent_result}")
+        
+        # Build routing context
+        routing_context = RoutingContext(
+            intent=intent_result.get('intent', 'general_inquiry'),
+            service=intent_result.get('service'),
+            confidence=intent_result.get('confidence', 0),
+            customer_input=customer_input,
+            language=language,
+            call_id=call_id,
+            tenant_id=tenant_id,
+            conversation_history=conversation_history,
+            current_state="processing"
+        )
+        
+        # Route to appropriate workflow
+        workflow_type, workflow_config = IntentRouter.route(routing_context)
+        
+        logger.info(f"[RoutingDecision] 🔀 Routed to: {workflow_type}")
+        logger.info(f"[RoutingDecision] ⚙️ Config: {json.dumps(workflow_config, indent=2)}")
+        
+        # Get workflow-specific system prompt
+        if workflow_type == "booking_workflow":
+            system_prompt = await WorkflowHandler.handle_booking_workflow(call_id, routing_context, vector_db)
+        elif workflow_type == "test_inquiry_workflow":
+            system_prompt = await WorkflowHandler.handle_test_inquiry_workflow(call_id, routing_context, vector_db)
+        elif workflow_type == "health_checkup_workflow":
+            system_prompt = await WorkflowHandler.handle_health_checkup_workflow(call_id, routing_context, vector_db)
+        else:
+            # Default LLM conversation
+            system_prompt = None
+        
+        return workflow_type, workflow_config, system_prompt
