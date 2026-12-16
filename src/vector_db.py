@@ -607,6 +607,9 @@ class VectorDatabase:
             VectorDatabase._populate_intent_examples()
             VectorDatabase._populate_prep_rules()
             
+            # 🔥 NEW: Load Excel knowledge base
+            VectorDatabase.populate_from_excel()
+            
             logger.info("[ChromaDB] ✅ All collections populated with data")
             
         except Exception as e:
