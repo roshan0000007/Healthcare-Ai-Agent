@@ -320,12 +320,25 @@ class ReceptionistFlow:
                         
                         # 🔥 CRITICAL FIX: PLAY AUDIO for booking workflow responses
                         # This was missing - booking responses were generated but not played!
-                        try:
-                            await self._synthesize_and_send(next_question, "booking_question")
-                            logger.info(f"[ReceptionistFlow] ✅ Booking question TTS complete")
-                        except Exception as booking_tts_error:
-                            logger.error(f"[ReceptionistFlow] ❌ Error sending booking question audio: {booking_tts_error}")
+                        logger.info(f"[ReceptionistFlow] 🎙️ BOOKING_RESPONSE: Starting TTS synthesis")
+                        logger.info(f"[ReceptionistFlow]    Call ID: {self.call_id}")
+                        logger.info(f"[ReceptionistFlow]    Language: {self.language}")
+                        logger.info(f"[ReceptionistFlow]    Response Text: '{next_question[:100]}'")
                         
+                        try:
+                            logger.info(f"[ReceptionistFlow] ⏳ BOOKING: Calling _synthesize_and_send with await...")
+                            await self._synthesize_and_send(next_question, "booking_question")
+                            logger.info(f"[ReceptionistFlow] ✅ BOOKING_RESPONSE: TTS synthesis and playback COMPLETE")
+                            logger.info(f"[ReceptionistFlow]    Status: Response played successfully")
+                            logger.info(f"[ReceptionistFlow]    Next: Listening resumed for caller response")
+                        except Exception as booking_tts_error:
+                            logger.error(f"[ReceptionistFlow] ❌ BOOKING_RESPONSE: TTS synthesis FAILED")
+                            logger.error(f"[ReceptionistFlow]    Error: {booking_tts_error}")
+                            logger.error(f"[ReceptionistFlow]    Type: {type(booking_tts_error).__name__}")
+                            import traceback
+                            logger.error(f"[ReceptionistFlow]    Traceback: {traceback.format_exc()}")
+                        
+                        logger.info(f"[ReceptionistFlow] 📋 Returning from booking workflow")
                         return next_question
                 
                 except Exception as booking_error:
@@ -423,9 +436,14 @@ class ReceptionistFlow:
                 if query_type == "package":
                     logger.info(f"[ReceptionistFlow] 📦 Building context for PACKAGE query")
                     
-                    # 1. Vector DB search for similar services/packages
+                    # 1. Vector DB search for similar services/packages (including Excel data)
                     vector_results = VectorDatabase.search_services(customer_input, language, n_results=3)
-                    logger.info(f"[ReceptionistFlow]    ├─ Vector DB found {len(vector_results)} similar packages")
+                    logger.info(f"[ReceptionistFlow] 🔍 VECTOR_DB_SEARCH: Packages/Services")
+                    logger.info(f"[ReceptionistFlow]    ├─ Query: '{customer_input}' (language={language})")
+                    logger.info(f"[ReceptionistFlow]    ├─ Found: {len(vector_results)} similar packages")
+                    for idx, result in enumerate(vector_results[:3], 1):
+                        logger.info(f"[ReceptionistFlow]    │  {idx}. {result.get('name', 'Unknown')} (score={result.get('score', 'N/A')}, source={result.get('source', 'unknown')})")
+                    logger.info(f"[ReceptionistFlow]    └─ Vector DB search complete")
                     
                     # 2. Fetch full package details from MySQL
                     packages_context = []
@@ -469,9 +487,14 @@ class ReceptionistFlow:
                 elif query_type == "test":
                     logger.info(f"[ReceptionistFlow] 🧪 Building context for TEST query")
                     
-                    # 1. Vector DB search for similar tests
+                    # 1. Vector DB search for similar tests (including Excel data)
                     vector_results = VectorDatabase.search_tests(customer_input, language, n_results=5)
-                    logger.info(f"[ReceptionistFlow]    ├─ Vector DB found {len(vector_results)} similar tests")
+                    logger.info(f"[ReceptionistFlow] 🔍 VECTOR_DB_SEARCH: Blood Tests")
+                    logger.info(f"[ReceptionistFlow]    ├─ Query: '{customer_input}' (language={language})")
+                    logger.info(f"[ReceptionistFlow]    ├─ Found: {len(vector_results)} similar tests")
+                    for idx, result in enumerate(vector_results[:5], 1):
+                        logger.info(f"[ReceptionistFlow]    │  {idx}. {result.get('name', 'Unknown')} (score={result.get('score', 'N/A')}, source={result.get('source', 'unknown')})")
+                    logger.info(f"[ReceptionistFlow]    └─ Vector DB search complete")
                     
                     # 2. Fetch full test details from MySQL
                     tests_context = []
@@ -506,6 +529,9 @@ class ReceptionistFlow:
                     
                     # Add FAQ context for preparation
                     faq_results = VectorDatabase.search_faq(customer_input, language, n_results=2)
+                    logger.info(f"[ReceptionistFlow] 🔍 VECTOR_DB_SEARCH: FAQs (Test context)")
+                    logger.info(f"[ReceptionistFlow]    ├─ Query: '{customer_input}' (language={language})")
+                    logger.info(f"[ReceptionistFlow]    ├─ Found: {len(faq_results)} relevant FAQs")
                     if faq_results:
                         test_text += "\n❓ PREPARATION INFO:\n"
                         for faq in faq_results:
