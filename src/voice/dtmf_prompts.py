@@ -11,6 +11,7 @@ Generates pre-recorded audio prompts for DTMF menu and language-specific greetin
 
 import logging
 import math
+import os
 from typing import Optional
 from io import BytesIO
 from src.tts import get_tts_service
@@ -165,7 +166,8 @@ async def init_dtmf_prompts():
             
             # 2. Generate English greeting
             logger.info("[DTMFPrompts] 🎙️ Generating English greeting...")
-            greeting_en_text = "Hello! Welcome to Apollo Healthcare. I'm here to help you understand our health packages and book your wellness checkup. How can I assist you today?"
+            # 🔥 FIX: Use CLIENT_GREETING from .env instead of hardcoded text
+            greeting_en_text = os.getenv("CLIENT_GREETING") or "Hello! Welcome to Apollo Healthcare. I'm here to help you understand our health packages and book your wellness checkup. How can I assist you today?"
             
             try:
                 result = await tts_service.convert_response_to_speech(

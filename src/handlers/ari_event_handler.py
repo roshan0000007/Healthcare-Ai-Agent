@@ -437,6 +437,32 @@ async def handle_channel_dtmf_received(event: Dict[str, Any]) -> bool:
             await audio_session.unlock_audio_input_atomic()  # Use atomic unlock
             log.info(f"[DTMF] ✅ Audio input gate RELEASED after language lock")
         
+        # 🔥 NEW: Play greeting after DTMF selection based on selected language
+        try:
+            from ..voice.dtmf_prompts import get_greeting_audio
+            from ..services.media_service import get_media_session
+            
+            greeting_audio = get_greeting_audio(selected_language)
+            if greeting_audio:
+                media_session = await get_media_session(call_id)
+                if media_session:
+                    # Transmit greeting audio
+                    success = await media_session.send_audio_stream(
+                        greeting_audio,
+                        audio_duration_ms=len(greeting_audio) * 1000 // 8000  # µ-law at 8kHz
+                    )
+                    if success:
+                        log.info(f"[DTMF] ✅ Greeting sent in {selected_language}")
+                    else:
+                        log.warning(f"[DTMF] ⚠️ Failed to send greeting")
+                else:
+                    log.warning(f"[DTMF] ⚠️ Media session not found for greeting playback")
+            else:
+                log.warning(f"[DTMF] ⚠️ Greeting audio not available for {selected_language}")
+        except Exception as e:
+            log.warning(f"[DTMF] ⚠️ Error playing greeting: {e}")
+            # Continue even if greeting fails
+        
         # NOTE: Greeting already played during call setup - do NOT send it again here
         # The conversation orchestrator will handle the full conversation flow
 
