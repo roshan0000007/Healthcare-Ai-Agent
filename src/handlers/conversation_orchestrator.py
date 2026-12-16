@@ -273,7 +273,11 @@ async def _transcribe_utterance(stt_manager, call_id: str, audio_data: bytes) ->
             return result.text
         elif result and result.text:
             logger.warning(f"[ConvOrch] ⚠️ Low confidence: '{result.text}' (conf: {result.confidence:.2f})")
-            return result.text  # Return anyway - better than empty
+            # 🔥 FIX: If confidence is below 0.6, ask caller to repeat
+            if result.confidence < 0.6:
+                logger.warning(f"[ConvOrch] ❌ Transcription confidence too low ({result.confidence:.2f}), should request repeat")
+                return None  # Return None to trigger repeat prompt
+            return result.text  # Return anyway if 0.6-0.8
         
         logger.warning(f"[ConvOrch] ⚠️ No transcription result")
         return None
