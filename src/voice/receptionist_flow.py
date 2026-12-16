@@ -548,7 +548,7 @@ class ReceptionistFlow:
                 else:
                     enhanced_history = conversation_history
                 
-                ai_response, updated_history = ConversationManager.process_message(
+                ai_response = ConversationManager.process_message(
                     call_id=self.call_id,
                     tenant_id=tenant_id,
                     language=self.language,
@@ -562,9 +562,10 @@ class ReceptionistFlow:
                     tts_text = ai_response.get('tts_text', ai_response.get('display_text', ''))
                     display_text = ai_response.get('display_text', tts_text)
                     tts_params = ai_response.get('tts_params', {})
-                    updated_history = ai_response.get('conversation_history', updated_history)
+                    updated_history = ai_response.get('conversation_history', enhanced_history)
                     
                     logger.info(f"[ReceptionistFlow] ✅ LLM Response Generated (structured)")
+                    logger.info(f"[ReceptionistFlow]    Language: {self.language}")
                     logger.info(f"[ReceptionistFlow]    TTS text: '{tts_text[:60]}...'")
                     logger.info(f"[ReceptionistFlow]    Display text: '{display_text[:60]}...'")
                 else:
@@ -572,6 +573,7 @@ class ReceptionistFlow:
                     tts_text = ai_response
                     display_text = ai_response
                     tts_params = {}
+                    updated_history = enhanced_history
                 
                 logger.info(f"[ReceptionistFlow]    Updated history: {len(updated_history)} messages (was {len(conversation_history)})")
                 

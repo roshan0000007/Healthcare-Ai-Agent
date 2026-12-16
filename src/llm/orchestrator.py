@@ -755,7 +755,18 @@ class ConversationManager:
         
         tenant_config = TenantResolver.get_tenant_config(tenant_id)
         
-        system_prompt = f"""You are a professional healthcare receptionist for {tenant_config.get('name', 'Apollo Healthcare')}.
+        # 🔥 PHASE 14 FIX: Add explicit language instruction at the beginning
+        language_instruction = ""
+        if language == "hi":
+            language_instruction = "🇮🇳 LANGUAGE: HINDI (हिंदी)\n⚠️ CRITICAL: You MUST respond ONLY in Hindi. Every single response must be in proper Hindi, never English or mixed language. हिंदी में जवाब दें।\n"
+        elif language == "bn":
+            language_instruction = "🇧🇩 LANGUAGE: BENGALI (বাংলা)\n⚠️ CRITICAL: You MUST respond ONLY in Bengali. Every single response must be in proper Bengali, never English or mixed language. বাংলায় উত্তর দিন।\n"
+        else:
+            language_instruction = "🇬🇧 LANGUAGE: ENGLISH\nRespond in English only.\n"
+        
+        system_prompt = f"""{language_instruction}
+
+You are a professional healthcare receptionist for {tenant_config.get('name', 'Apollo Healthcare')}.
 
 Language: {language}
 Tenant ID: {tenant_id}
