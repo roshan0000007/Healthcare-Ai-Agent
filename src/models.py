@@ -36,6 +36,7 @@ class Test(db.Model):
     __tablename__ = 'tests'
     __table_args__ = (
         Index('idx_tenant_code', 'tenant_id', 'code'),
+        Index('idx_service_type', 'service_type'),
     )
     
     id = db.Column(db.Integer, primary_key=True)
@@ -52,6 +53,10 @@ class Test(db.Model):
     prep_bn = db.Column(db.Text)
     tat_hours = db.Column(db.Integer, default=24)
     home_ok = db.Column(db.Boolean, default=True)
+    service_type = db.Column(db.Enum('pathology', 'radiology', 'imaging', 'general_info', 'other'), default='pathology')
+    description_en = db.Column(db.Text, default='')
+    description_hi = db.Column(db.Text, default='')
+    description_bn = db.Column(db.Text, default='')
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
     
     aliases = db.relationship('TestAlias', backref='test', lazy=True, cascade='all, delete-orphan')
@@ -88,6 +93,7 @@ class Package(db.Model):
     __tablename__ = 'packages'
     __table_args__ = (
         Index('idx_tenant_code', 'tenant_id', 'code'),
+        Index('idx_service_type', 'service_type'),
     )
     
     id = db.Column(db.Integer, primary_key=True)
@@ -103,6 +109,7 @@ class Package(db.Model):
     desc_en = db.Column(db.Text)
     desc_hi = db.Column(db.Text)
     desc_bn = db.Column(db.Text)
+    service_type = db.Column(db.Enum('pathology', 'radiology', 'imaging', 'general_info', 'other'), default='pathology')
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
     
     items = db.relationship('PackageItem', backref='package', lazy=True, cascade='all, delete-orphan')

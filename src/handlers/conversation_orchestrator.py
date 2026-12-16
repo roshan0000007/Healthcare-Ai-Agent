@@ -465,6 +465,18 @@ async def _transcribe_utterance(stt_manager, call_id: str, audio_data: bytes) ->
         
         if result and result.text and result.confidence > 0.1:
             logger.info(f"[ConvOrch] ✅ STT result: '{result.text}' (conf: {result.confidence:.2f})")
+            
+            # 🔥 NEW: Auto-detect language from transcribed text on first utterance
+            if session and not session.language_locked and not session.preferred_language:
+                from ..services.language_detection_service import LanguageDetectionService
+                lang_detection = LanguageDetectionService.detect_from_text(result.text)
+                final_lang = LanguageDetectionService.update_language_preference(
+                    session,
+                    lang_detection.language,
+                    lang_detection.confidence
+                )
+                logger.info(f"[ConvOrch] 🌍 Language auto-detected: {final_lang} (confidence: {lang_detection.confidence:.2f})")
+            
             return result.text
         elif result and result.text:
             logger.warning(f"[ConvOrch] ⚠️ Low confidence: '{result.text}' (conf: {result.confidence:.2f})")

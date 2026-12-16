@@ -74,6 +74,8 @@ class ConversationStateMachine:
             from ..llm.orchestrator import ConversationManager
             from ..voice.receptionist_flow import ReceptionistFlow
             from ..session_manager import CallState  # Update import
+            from ..services.language_detection_service import LanguageDetectionService
+            from ..services.patient_lookup_service import PatientLookupService
             
             stt_manager = get_stt_manager()
             tts_manager = get_tts_manager()
@@ -82,14 +84,21 @@ class ConversationStateMachine:
                 logger.error(f"[StateMachine] {self.call_id}: Required managers not available")
                 return
             
+            # Determine language for this call
+            # Priority: DTMF-locked > auto-detected > default
+            call_language = self.session.language_locked or self.session.preferred_language or "en"
+            
             # Create TTS session for this call
-            tts_manager.create_session(self.call_id, language=self.session.language_locked or "en")
+            tts_manager.create_session(self.call_id, language=call_language)
             
             # Create receptionist for LLM and response generation
-            receptionist = ReceptionistFlow(self.call_id, self.session.language_locked or "en")
+            receptionist = ReceptionistFlow(self.call_id, call_language)
             
             # Play initial greeting
             await self._play_greeting(receptionist)
+            
+            # 🔥 NEW: Track if we've done patient lookup on first utterance
+            patient_lookup_done = False
             
             # Main loop: listen → transcribe → LLM → TTS → play → repeat
             loop_iteration = 0
@@ -118,6 +127,74 @@ class ConversationStateMachine:
                             purpose="repeat_prompt"
                         )
                         continue
+                    
+                    # 🔥 NEW: Language detection and locking after first utterance
+                    if not self.session.language_locked:
+                        lang_detection = LanguageDetectionService.detect_from_text(caller_text)
+                        final_lang = LanguageDetectionService.update_language_preference(
+                            self.session,
+                            lang_detection.language,
+                            lang_detection.confidence
+                        )
+                        
+                        # Update call language if changed
+                        if final_lang != call_language:
+                            call_language = final_lang
+                            logger.info(f"[StateMachine] {self.call_id}: 🌍 Switching language to {call_language}")
+                            # Update TTS manager language
+                            tts_manager.create_session(self.call_id, language=call_language)
+                            # Update receptionist language
+                            receptionist.language = call_language
+                    
+                    # 🔥 NEW: Patient lookup on first utterance (after language detection)
+                    if not patient_lookup_done and loop_iteration == 1:
+                        logger.info(f"[StateMachine] {self.call_id}: 👤 Performing patient lookup on first utterance")
+                        
+                        # Try to extract phone number from caller's first utterance
+                        import re
+                        phone_match = re.search(r'\b(\d{10})\b', caller_text)  # Extract 10-digit number
+                        
+                        if phone_match:
+                            caller_phone = phone_match.group(1)
+                            # Normalize to E164 format
+                            if not caller_phone.startswith('+'):
+                                caller_phone = f"+91{caller_phone}"
+                            
+                            # Lookup patient
+                            lookup_result = PatientLookupService.lookup_by_phone(caller_phone, self.session.tenant_id)
+                            
+                            if lookup_result.found:
+                                logger.info(f"[StateMachine] {self.call_id}: ✅ Existing patient found: {lookup_result.name}")
+                                self.session.patient_id = lookup_result.patient_id
+                                self.session.patient_name = lookup_result.name
+                                self.session.patient_phone = lookup_result.phone
+                                self.session.is_existing_patient = True
+                                
+                                # Send personalized greeting
+                                greeting = PatientLookupService.get_patient_greeting(lookup_result, call_language)
+                                await receptionist._synthesize_and_send(
+                                    greeting,
+                                    purpose="existing_patient_greeting"
+                                )
+                            else:
+                                logger.info(f"[StateMachine] {self.call_id}: 🆕 New patient (phone not found in database)")
+                                self.session.is_existing_patient = False
+                                
+                                # Trigger new patient registration flow
+                                reg_message = {
+                                    'en': "Thank you for registering with us. I'll help you with your appointment.",
+                                    'hi': "हमारे साथ रजिस्टर करने के लिए धन्यवाद। मैं आपकी अपॉइंटमेंट में मदद करूंगा।",
+                                    'bn': "আমাদের সাথে নিবন্ধন করার জন্য ধন্যবাদ। আমি আপনার অ্যাপয়েন্টমেন্টে সহায়তা করব।"
+                                }
+                                await receptionist._synthesize_and_send(
+                                    reg_message.get(call_language, reg_message['en']),
+                                    purpose="new_patient_greeting"
+                                )
+                        else:
+                            logger.warning(f"[StateMachine] {self.call_id}: ⚠️ No phone number found in first utterance")
+                            self.session.is_existing_patient = None  # Unknown yet
+                        
+                        patient_lookup_done = True
                     
                     # ==== PHASE 3: LLM RESPONSE GENERATION ====
                     ai_response = await self._generate_llm_response(receptionist, caller_text)
