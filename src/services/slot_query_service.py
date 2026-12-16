@@ -6,7 +6,7 @@ Checks slot capacity vs booked count
 """
 
 import logging
-from typing import Optional, Dict, Any, List
+from typing import Optional, Dict, Any, List, Tuple
 from datetime import datetime, timedelta
 import re
 

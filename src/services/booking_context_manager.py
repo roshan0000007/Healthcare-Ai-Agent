@@ -6,7 +6,7 @@ Provides structured prompts for natural, one-turn-at-a-time questioning
 
 import logging
 import json
-from typing import Optional, Dict, Any
+from typing import Optional, Dict, Any, Tuple
 
 from .booking_state_manager import BookingStateManager, BookingPhase
 
