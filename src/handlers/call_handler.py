@@ -713,7 +713,7 @@ class CallHandler:
                                         customer_phone=context.customer_phone,
                                         total_turns=context.turn_count,
                                         total_customer_messages=len([t for t in context.conversation_history if t.get("speaker") == "customer"]),
-                                        total_priya_messages=len([t for t in context.conversation_history if t.get("speaker") == "assistant"]),
+                                        total_shubh_messages=len([t for t in context.conversation_history if t.get("speaker") == "assistant"]),
                                     )
                                     log.info(f"[CallHandler] ✅ Conversation saved (retry): {result.uuid if result else 'failed'}")
                                 except Exception as retry_error:

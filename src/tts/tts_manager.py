@@ -165,7 +165,7 @@ class TTSManager:
             logger.warning(f"[TTSManager] No session found for {call_id}, creating new session")
             # Auto-create session if missing (can happen with async operations)
             language = language or "en"
-            voice = voice or "priya"
+            voice = voice or "shubh"
             session = self.create_session(call_id, language=language, voice=voice)
             
             if not session:
