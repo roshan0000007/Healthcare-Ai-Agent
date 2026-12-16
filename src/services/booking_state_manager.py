@@ -330,8 +330,10 @@ class BookingStateManager:
         """
         Get the prompt for the next field to collect
         
+        🔥 PHASE 12 FIX: Add service suggestions when asking for service selection
+        
         Returns:
-            Dict with 'field' and 'prompt', or None if all done
+            Dict with 'field', 'prompt', and optional 'suggestions', or None if all done
         """
         field = self.get_next_field_to_collect()
         if not field:
@@ -342,11 +344,60 @@ class BookingStateManager:
             self.FIELD_PROMPTS[field].get('en')
         )
         
-        return {
+        result = {
             'field': field,
             'prompt': prompt,
             'language': self.state.language,
         }
+        
+        # 🔥 PHASE 12 FIX: Add service suggestions when asking for selected_service
+        if field == 'selected_service':
+            # Get list of popular services to suggest
+            try:
+                from ..models import db, Test, Package
+                
+                # Get top 5 popular tests
+                popular_tests = db.session.query(Test).filter_by(
+                    tenant_id=self.state.tenant_id,
+                    is_active=True
+                ).limit(5).all()
+                
+                suggestions = []
+                for test in popular_tests:
+                    suggestions.append({
+                        'type': 'test',
+                        'name': test.name,
+                        'price': test.price
+                    })
+                
+                # Get top 3 popular packages
+                popular_packages = db.session.query(Package).filter_by(
+                    tenant_id=self.state.tenant_id,
+                    is_active=True
+                ).limit(3).all()
+                
+                for pkg in popular_packages:
+                    suggestions.append({
+                        'type': 'package',
+                        'name': pkg.name,
+                        'price': pkg.price
+                    })
+                
+                if suggestions:
+                    result['suggestions'] = suggestions
+                    # Add suggestion text to prompt
+                    service_names = [s['name'] for s in suggestions[:3]]
+                    if self.state.language == 'en':
+                        result['prompt_with_suggestions'] = f"{prompt} Popular options: {', '.join(service_names)}, and more."
+                    elif self.state.language == 'hi':
+                        result['prompt_with_suggestions'] = f"{prompt} लोकप्रिय विकल्प: {', '.join(service_names)} और अधिक।"
+                    else:
+                        result['prompt_with_suggestions'] = prompt
+                
+            except Exception as e:
+                logger.warning(f"[BookingStateManager] Could not load service suggestions: {e}")
+        
+        return result
     
     def advance_phase(self, new_phase: BookingPhase) -> None:
         """Move to next phase in booking workflow"""
