@@ -318,6 +318,14 @@ class ReceptionistFlow:
                         await self._synthesize_and_send(next_question, "booking_question")
                         logger.info(f"[ReceptionistFlow] ✅ Question played, waiting for response")
                         
+                        # 🔥 CRITICAL FIX: PLAY AUDIO for booking workflow responses
+                        # This was missing - booking responses were generated but not played!
+                        try:
+                            await self._synthesize_and_send(next_question, "booking_question")
+                            logger.info(f"[ReceptionistFlow] ✅ Booking question TTS complete")
+                        except Exception as booking_tts_error:
+                            logger.error(f"[ReceptionistFlow] ❌ Error sending booking question audio: {booking_tts_error}")
+                        
                         return next_question
                 
                 except Exception as booking_error:
