@@ -81,10 +81,18 @@ async def start_conversation_orchestrator(call_id: str, language: str = "en") ->
             logger.warning(f"[ConvOrch] ⚠️ No audio session found for {call_id}")
         
         # ========== MAIN CONVERSATION LOOP ==========
+        # 🔥 PHASE 2 FIX: Use language-aware VAD config from config.py
+        from ..config import SilenceDetectionConfig
+        
         turn_number = 0
-        MIN_SPEECH_MS = 200           # Minimum 200ms of speech (more lenient)
-        SILENCE_TIMEOUT_MS = 500      # 500ms silence = end utterance (FAST!)
-        MAX_UTTERANCE_MS = 15000      # 15 second max (not 30)
+        MIN_SPEECH_MS = SilenceDetectionConfig.get_min_speech_duration(language)
+        SILENCE_TIMEOUT_MS = SilenceDetectionConfig.get_silence_timeout(language)
+        MAX_UTTERANCE_MS = SilenceDetectionConfig.get_max_utterance_duration(language)
+        
+        logger.info(f"[ConvOrch] 🔧 VAD Configuration for {language}:")
+        logger.info(f"[ConvOrch]    ├─ Min speech: {MIN_SPEECH_MS}ms")
+        logger.info(f"[ConvOrch]    ├─ Silence timeout: {SILENCE_TIMEOUT_MS}ms")
+        logger.info(f"[ConvOrch]    └─ Max utterance: {MAX_UTTERANCE_MS}ms")
         
         while True:
             turn_number += 1

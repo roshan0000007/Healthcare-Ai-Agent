@@ -73,6 +73,7 @@ class ConversationContext:
     conversation_history: list = field(default_factory=list)
     full_conversation_text: str = ""
     customer_name: str = None
+    customer_phone: str = None  # 🔥 PHASE 7 FIX: Add customer_phone field (from call_handler.on_call_end line 699)
     selected_package: str = None
     appointment_date: str = None
     preferred_location: str = None
@@ -84,6 +85,7 @@ class ConversationContext:
             'language': self.language,
             'turn_count': self.turn_count,
             'customer_name': self.customer_name,
+            'customer_phone': self.customer_phone,  # 🔥 PHASE 7 FIX: Include in dict
             'conversation_history': self.conversation_history,
             'full_text': self.full_conversation_text
         }
