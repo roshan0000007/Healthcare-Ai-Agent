@@ -224,8 +224,13 @@ class BookingWorkflowOrchestrator:
                     manager.state.selected_service_name = field_value.get('name')
                     manager.state.selected_service_price = field_value.get('price')
                     # For new patients, next is patient_name; for existing, next is date
-                    if not manager.state.is_new_patient:
-                        manager.advance_phase(BookingPhase.DATE_SELECTION)
+                    # 🔥 BUG FIX: Properly advance phase for BOTH new and existing patients
+                    if manager.state.is_new_patient:
+                        manager.advance_phase(BookingPhase.PATIENT_DETAILS)  # Move to patient details collection
+                        logger.info(f"[BookingOrch] ✅ Service selected for NEW patient → advancing to PATIENT_DETAILS phase")
+                    else:
+                        manager.advance_phase(BookingPhase.DATE_SELECTION)  # Existing patient, skip to date
+                        logger.info(f"[BookingOrch] ✅ Service selected for EXISTING patient → advancing to DATE_SELECTION phase")
                 
                 elif next_field == 'patient_age':
                     manager.state.patient_age = field_value
