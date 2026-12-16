@@ -35,7 +35,8 @@ db.init_app(app)
 with app.app_context():
     db.create_all()
     logger.info("✓ Database initialized")
-    VectorDatabase.initialize_collections()
+    # Note: VectorDatabase.initialize_collections() commented out - methods not available in this deployment
+    # VectorDatabase.initialize_collections()
 
 
 # ============================================================================
