@@ -79,7 +79,8 @@ try:
         logger.info("✅ Database connection verified")
         
 except Exception as e:
-    logger.error(f"❌ Database connection failed: {e}")
+    # LOG FULL TRACEBACK FIRST so exact error location is visible
+    logger.exception(f"❌ Database initialization error (see traceback above):")
     
     # Check if it's a SQLite error (pysqlite3 not installed)
     if "unsupported version of sqlite3" in str(e) or "sqlite3" in str(e).lower():
