@@ -401,22 +401,33 @@ class ReceptionistFlow:
                     conversation_history_json = call_state.get('conversation_history', '[]')
                     conversation_history = json.loads(conversation_history_json)
                     
-                    logger.info(f"[ReceptionistFlow] 📋 Retrieved conversation history: {len(conversation_history)} previous messages")
+                    logger.info(f"[ReceptionistFlow] 📋 Retrieved conversation history from Redis: {len(conversation_history)} previous messages")
                     
                     # Log conversation context for debugging
                     if conversation_history:
-                        logger.info(f"[ReceptionistFlow]    Previous turns:")
+                        logger.info(f"[ReceptionistFlow]    📊 Conversation context (last 4 messages):")
                         for i, msg in enumerate(conversation_history[-4:]):  # Show last 2 exchanges (4 messages)
                             role = msg.get('role', 'unknown')
-                            content = msg.get('content', '')[:50]
-                            logger.debug(f"[ReceptionistFlow]    [{i}] {role}: {content}...")
+                            content = msg.get('content', '')[:60]
+                            logger.info(f"[ReceptionistFlow]       [{i}] {role}: {content}...")
+                    else:
+                        logger.info(f"[ReceptionistFlow]    📊 This is the first message (no previous history)")
                 except Exception as redis_error:
                     logger.warning(f"[ReceptionistFlow] ⚠️ Could not retrieve conversation history from Redis: {redis_error}")
+                    logger.warning(f"[ReceptionistFlow]    Redis host: {REDIS_HOST}:{REDIS_PORT}")
+                    logger.warning(f"[ReceptionistFlow]    Call ID: {self.call_id}")
                     conversation_history = []
                 
                 # 🔥 CALL LLM TO GENERATE RESPONSE
                 # This replaces the old keyword-matching logic
                 # Now includes full conversation history for context-aware responses
+                logger.info(f"[ReceptionistFlow] 🤖 Calling LLM with context:")
+                logger.info(f"[ReceptionistFlow]    ├─ Tenant ID: {tenant_id}")
+                logger.info(f"[ReceptionistFlow]    ├─ Language: {self.language}")
+                logger.info(f"[ReceptionistFlow]    ├─ Customer input: '{customer_input}'")
+                logger.info(f"[ReceptionistFlow]    ├─ Conversation history: {len(conversation_history)} messages")
+                logger.info(f"[ReceptionistFlow]    └─ Call ID: {self.call_id}")
+                
                 ai_response, updated_history = ConversationManager.process_message(
                     call_id=self.call_id,
                     tenant_id=tenant_id,
@@ -425,7 +436,8 @@ class ReceptionistFlow:
                     conversation_history=conversation_history
                 )
                 
-                logger.info(f"[ReceptionistFlow] 🤖 LLM Response Generated: '{ai_response[:60]}...'")
+                logger.info(f"[ReceptionistFlow] ✅ LLM Response Generated: '{ai_response[:60]}...'")
+                logger.info(f"[ReceptionistFlow]    Updated history: {len(updated_history)} messages (was {len(conversation_history)})")
                 
                 # 🔥 FIX: Save updated conversation history back to Redis
                 try:
@@ -437,9 +449,9 @@ class ReceptionistFlow:
                             'last_update': str(datetime.now()),
                         }
                     )
-                    logger.debug(f"[ReceptionistFlow] ✅ Saved updated conversation history ({len(updated_history)} messages)")
+                    logger.info(f"[ReceptionistFlow] ✅ Saved updated conversation history to Redis ({len(updated_history)} messages)")
                 except Exception as redis_save_error:
-                    logger.warning(f"[ReceptionistFlow] ⚠️ Could not save conversation history to Redis: {redis_save_error}")
+                    logger.error(f"[ReceptionistFlow] ❌ Could not save conversation history to Redis: {redis_save_error}")
                 
                 return ai_response
         
@@ -551,9 +563,11 @@ class ReceptionistFlow:
         audio_session = None
         try:
             if not text or not self.tts_service:
+                logger.warning(f"[ReceptionistFlow] ⚠️  TTS skipped: text={bool(text)}, tts_service={bool(self.tts_service)}")
                 return
             
-            logger.info(f"[ReceptionistFlow] 🎵 TTS: {purpose} ({len(text)} chars)")
+            logger.info(f"[ReceptionistFlow] 🎵 TTS task starting: {purpose} ({len(text)} chars)")
+            logger.info(f"[ReceptionistFlow]    Text preview: {text[:80]}...")
             
             # ========== STEP 1: PAUSE LISTENING (gate audio input) ==========
             from ..voice.audio_session import get_audio_session
@@ -571,6 +585,15 @@ class ReceptionistFlow:
                 voice=self.voice_config['voice'],
                 timeout_seconds=15
             )
+            
+            logger.info(f"[ReceptionistFlow] 📊 TTS result: {result.get('success', False)}")
+            if not result.get('success'):
+                logger.error(f"[ReceptionistFlow] ❌ TTS failed: {result.get('error', 'unknown error')}")
+                # Resume listening even if TTS failed
+                if audio_session:
+                    audio_session.unlock_audio_input()
+                    logger.info(f"[ReceptionistFlow] 🔊 Listening RESUMED after TTS failure")
+                return
             
             if result.get('success'):
                 audio_data = result.get('audio_data')
