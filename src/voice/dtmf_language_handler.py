@@ -111,9 +111,35 @@ class DTMFLanguageHandler:
         """
         try:
             logger.info(f"[DTMF-Handler] 🔊 Playing language selection prompt (EN/HI/BN)")
-            # TODO: Integrate with TTS manager to play actual audio
-            # For now: Return success
-            return True
+            
+            from ..voice.dtmf_prompts import get_language_selection_audio
+            from ..services.media_service import MediaService
+            
+            # Get cached DTMF menu audio
+            dtmf_audio = get_language_selection_audio()
+            
+            if not dtmf_audio:
+                logger.warning(f"[DTMF-Handler] ⚠️ Language selection audio not available")
+                return False
+            
+            logger.info(f"[DTMF-Handler] 📢 DTMF audio retrieved: {len(dtmf_audio)} bytes")
+            
+            # Send audio via media service
+            media_service = MediaService.get_instance()
+            if media_service:
+                media_session = await media_service.get_session(self.call_id)
+                if media_session:
+                    logger.info(f"[DTMF-Handler] 📡 Streaming DTMF menu to caller...")
+                    await media_session.send_audio_response(dtmf_audio)
+                    logger.info(f"[DTMF-Handler] ✅ DTMF menu sent successfully")
+                    return True
+                else:
+                    logger.warning(f"[DTMF-Handler] ⚠️ Media session not found")
+                    return False
+            else:
+                logger.warning(f"[DTMF-Handler] ⚠️ Media service not available")
+                return False
+                
         except Exception as e:
             logger.error(f"[DTMF-Handler] Error playing prompt: {e}")
             return False
@@ -140,8 +166,34 @@ class DTMFLanguageHandler:
             greeting = greetings.get(lang_code, greetings[LanguageCode.ENGLISH])
             logger.info(f"[DTMF-Handler] 🔊 Playing greeting ({language}): {greeting[:50]}...")
             
-            # TODO: Integrate with TTS manager to play actual audio
-            return True
+            from ..voice.dtmf_prompts import get_greeting_audio
+            from ..services.media_service import MediaService
+            
+            # Get cached greeting audio
+            greeting_audio = get_greeting_audio(language)
+            
+            if not greeting_audio:
+                logger.warning(f"[DTMF-Handler] ⚠️ Greeting audio not available for {language}")
+                return False
+            
+            logger.info(f"[DTMF-Handler] 🎙️ Greeting audio retrieved: {len(greeting_audio)} bytes")
+            
+            # Send audio via media service
+            media_service = MediaService.get_instance()
+            if media_service:
+                media_session = await media_service.get_session(self.call_id)
+                if media_session:
+                    logger.info(f"[DTMF-Handler] 📡 Streaming greeting to caller ({language})...")
+                    await media_session.send_audio_response(greeting_audio)
+                    logger.info(f"[DTMF-Handler] ✅ Greeting sent successfully")
+                    return True
+                else:
+                    logger.warning(f"[DTMF-Handler] ⚠️ Media session not found")
+                    return False
+            else:
+                logger.warning(f"[DTMF-Handler] ⚠️ Media service not available")
+                return False
+                
         except Exception as e:
             logger.error(f"[DTMF-Handler] Error playing greeting: {e}")
             return False
