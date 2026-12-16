@@ -422,61 +422,6 @@ class ConversationStateMachine:
                     logger.error(f"[StateMachine] {self.call_id}: Error in loop iteration {loop_iteration}: {e}", exc_info=True)
                     await asyncio.sleep(0.5)
                     continue
-                        logger.info(f"[StateMachine] {self.call_id}: 👤 Performing patient lookup on first utterance")
-                        
-                        # Try to extract phone number from caller's first utterance
-                        import re
-                        phone_match = re.search(r'\b(\d{10})\b', caller_text)  # Extract 10-digit number
-                        
-                        if phone_match:
-                            caller_phone = phone_match.group(1)
-                            # Normalize to E164 format
-                            if not caller_phone.startswith('+'):
-                                caller_phone = f"+91{caller_phone}"
-                            
-                            # Lookup patient
-                            lookup_result = PatientLookupService.lookup_by_phone(caller_phone, self.session.tenant_id)
-                            
-                            if lookup_result.found:
-                                logger.info(f"[StateMachine] {self.call_id}: ✅ Existing patient found: {lookup_result.name}")
-                                self.session.patient_id = lookup_result.patient_id
-                                self.session.patient_name = lookup_result.name
-                                self.session.patient_phone = lookup_result.phone
-                                self.session.is_existing_patient = True
-                                
-                                # 🔥 FIX: Use only CLIENT_GREETING, no personalized greetings
-                                # Personalized greeting already sent after DTMF selection
-                                logger.info(f"[StateMachine] {self.call_id}: ✅ Existing patient recognized (greeting already sent)")
-                            else:
-                                logger.info(f"[StateMachine] {self.call_id}: 🆕 New patient (phone not found in database)")
-                                self.session.is_existing_patient = False
-                                
-                                # 🔥 FIX: Use only CLIENT_GREETING, no extra new patient greeting
-                                logger.info(f"[StateMachine] {self.call_id}: ✅ New patient (CLIENT_GREETING already sent)")
-                        else:
-                            logger.warning(f"[StateMachine] {self.call_id}: ⚠️ No phone number found in first utterance")
-                            self.session.is_existing_patient = None  # Unknown yet
-                        
-                        patient_lookup_done = True
-                    
-                    # ==== PHASE 3: LLM RESPONSE GENERATION ====
-                    ai_response = await self._generate_llm_response(receptionist, caller_text)
-                    
-                    if not ai_response:
-                        ai_response = "I'm having trouble processing that. Can you try again?"
-                    
-                    # ==== PHASE 4: TTS SYNTHESIS & PLAYBACK ====
-                    await self._synthesize_and_play_response(receptionist, ai_response)
-                    
-                    # ==== PHASE 5: RECORD TURN ====
-                    await self._record_turn(caller_text, ai_response)
-                    
-                    # Loop continues to next iteration (back to LISTENING)
-                
-                except Exception as e:
-                    logger.error(f"[StateMachine] {self.call_id}: Error in loop iteration {loop_iteration}: {e}", exc_info=True)
-                    await asyncio.sleep(0.5)
-                    continue
             
             logger.info(f"[StateMachine] {self.call_id}: Conversation loop ended (state={self.session.state})")
             
