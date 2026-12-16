@@ -700,7 +700,6 @@ class CallHandler:
                                     result = ConversationService.save_conversation(
                                         dnid=dnid,
                                         userid=tenant_id,
-                                        tenant_id=tenant_id,
                                         campid=0,
                                         caller_number=ari_caller_number or "unknown",
                                         conversation_text=conversation_text,
