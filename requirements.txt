@@ -67,10 +67,10 @@ protobuf>=4.21.1,<=4.23.4
 # ============================================================
 # AUDIO PROCESSING
 # ============================================================
-numpy==1.26.2
-librosa==0.10.0
+numpy==2.0.0
+librosa==0.10.1  # Compatible with NumPy 2.0
 soundfile==0.12.1
-scipy==1.11.4
+scipy==1.14.0  # Compatible with NumPy 2.0
 
 # ============================================================
 # DATA HANDLING & SERIALIZATION
