@@ -117,7 +117,8 @@ async def start_conversation_orchestrator(call_id: str, language: str = "en") ->
                 
                 # Analyze query and check if clarification is needed BEFORE LLM processing
                 # This prevents wasted LLM calls and provides faster user feedback
-                stt_confidence = getattr(stt_session.audio_buffer, 'confidence', 1.0) if hasattr(stt_manager, 'get_session') else 0.9
+                stt_session = stt_manager.get_session(call_id) if hasattr(stt_manager, 'get_session') else None
+                stt_confidence = getattr(stt_session.audio_buffer, 'confidence', 1.0) if stt_session else 0.9
                 
                 try:
                     # Check if audio quality is sufficient (low STT confidence = background noise)
