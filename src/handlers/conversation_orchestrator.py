@@ -139,15 +139,15 @@ async def start_conversation_orchestrator(call_id: str, language: str = "en") ->
 
 
 async def _wait_for_complete_utterance(call_id: str, stt_manager, min_speech_ms: int = 300, 
-                                      silence_timeout_ms: int = 800, max_utterance_ms: int = 30000) -> bytes:
+                                      silence_timeout_ms: int = 800, max_utterance_ms: int = 15000) -> bytes:
     """
-    Wait for complete caller utterance using VAD + silence detection
+    Wait for complete caller utterance using silence detection
     
     🔥 KEY CHANGES:
-    1. REMOVES hard 15s max cutoff while caller is speaking (has_speech: True from VAD)
-    2. Only returns on 550-700ms silence detection (indicates end of thought)
+    1. REMOVES hard max-utterance cutoff (15s) - only use for safety fallback
+    2. Only returns on 500-800ms silence detection (indicates end of thought)
     3. Allows natural long utterances for healthcare context (symptoms, medical history)
-    4. Max 30s fallback only if connection drops or VAD fails
+    4. Max 15s fallback for safety (prevents infinite waiting)
     """
     try:
         stt_session = stt_manager.get_session(call_id)
@@ -164,10 +164,9 @@ async def _wait_for_complete_utterance(call_id: str, stt_manager, min_speech_ms:
         last_frame_time = None
         poll_count = 0
         last_frame_count = 0
-        has_active_speech = False  # 🔥 Track if VAD detected active speech
         
         logger.info(f"[ConvOrch] 🎤 Waiting for utterance (min={min_speech_ms}ms, silence={silence_timeout_ms}ms, max={max_utterance_ms}ms)")
-        logger.info(f"[ConvOrch]    ⚠️ CONTINUOUS SPEECH MODE: Will allow caller to speak beyond 15s if VAD detects speech")
+        logger.info(f"[ConvOrch]    ⚠️ CONTINUOUS SPEECH MODE: Caller can speak as long as needed. Returns on {silence_timeout_ms}ms silence.")
         
         while True:
             await asyncio.sleep(0.1)  # Check every 100ms (responsive)
@@ -179,24 +178,8 @@ async def _wait_for_complete_utterance(call_id: str, stt_manager, min_speech_ms:
             
             # Debug log on frame change or every 10 polls
             if frame_count != last_frame_count or poll_count % 10 == 0:
-                logger.debug(f"[ConvOrch] Poll {poll_count} ({elapsed_since_start:.0f}ms): frames={frame_count}, duration={duration_ms:.0f}ms, active_speech={has_active_speech}")
+                logger.debug(f"[ConvOrch] Poll {poll_count} ({elapsed_since_start:.0f}ms): frames={frame_count}, duration={duration_ms:.0f}ms")
                 last_frame_count = frame_count
-            
-            # 🔥 CHECK VAD STATUS: Is caller actively speaking?
-            # This is the key to allowing continuous speech without hard cutoff
-            if hasattr(stt_session, 'vad_processor') and stt_session.vad_processor:
-                try:
-                    # Get VAD status from noise cancellation pipeline
-                    has_active_speech = stt_session.vad_processor.has_active_speech()
-                    if has_active_speech:
-                        logger.debug(f"[ConvOrch]    🗣️ VAD: Caller speaking detected")
-                except Exception as vad_error:
-                    logger.debug(f"[ConvOrch]    ⚠️ Could not get VAD status: {vad_error}")
-                    # Fallback: check if frames are arriving
-                    has_active_speech = frame_count > 0
-            else:
-                # Fallback: assume speaking if frames are arriving
-                has_active_speech = frame_count > 0
             
             if frame_count > 0:
                 # Audio detected
@@ -220,51 +203,37 @@ async def _wait_for_complete_utterance(call_id: str, stt_manager, min_speech_ms:
                         logger.info(f"[ConvOrch] 🛑 Caller INTERRUPTING bot! ({frame_count} frames, {silence_duration:.0f}ms silence)")
                         return audio
                     
-                    # 🔥 KEY LOGIC: Check silence timeout
-                    # If 550-700ms silence detected, caller finished speaking
+                    # 🔥 KEY LOGIC: Return on silence timeout (normal end of utterance)
                     if silence_duration >= silence_timeout_ms:
                         audio = stt_session.audio_buffer.get_buffer_data()
                         stt_session.audio_buffer.clear()
                         logger.info(f"[ConvOrch] ✅ Utterance complete: {duration_ms:.0f}ms speech + {silence_duration:.0f}ms silence")
                         logger.info(f"[ConvOrch]    📦 Captured {len(audio)} bytes")
                         return audio
-                    
-                    # 🔥 NO HARD 15s CUTOFF: Allow continuous speech if VAD says caller is speaking
-                    # This enables healthcare context: symptoms, medical history, questions
-                    if has_active_speech and duration_ms > 15000:
-                        logger.debug(f"[ConvOrch]    ✅ Long utterance detected ({duration_ms:.0f}ms) but VAD shows active speech - CONTINUE LISTENING")
-                    
-                    # Only return on hard timeout (30s) if connection actually drops
-                    if elapsed_since_start >= max_utterance_ms:
-                        logger.warning(f"[ConvOrch] ⚠️ Max utterance duration reached ({max_utterance_ms}ms) - hard timeout")
-                        audio = stt_session.audio_buffer.get_buffer_data()
-                        stt_session.audio_buffer.clear()
-                        logger.info(f"[ConvOrch]    📦 Returned {len(audio)} bytes from hard timeout")
-                        return audio
             
             else:
-                # No frames available right now
+                # No frames available right now - check for silence timeout
                 if last_frame_time and duration_ms > 0:
                     silence_duration = (time.time() - last_frame_time) * 1000
                     
-                    # 🔥 NO VAD = SILENCE: If we have min speech + silence timeout, return
+                    # 🔥 NO FRAMES = SILENCE: If we have min speech + silence timeout, return
                     if duration_ms >= min_speech_ms and silence_duration >= silence_timeout_ms:
                         audio = stt_session.audio_buffer.get_buffer_data()
                         stt_session.audio_buffer.clear()
                         logger.info(f"[ConvOrch] ✅ Utterance complete (no frames): {duration_ms:.0f}ms speech + {silence_duration:.0f}ms silence")
                         return audio
-                    
-                    # Hard timeout fallback
-                    if elapsed_since_start >= max_utterance_ms:
-                        logger.warning(f"[ConvOrch] ⚠️ Max utterance duration reached ({max_utterance_ms}ms)")
-                        audio = stt_session.audio_buffer.get_buffer_data()
-                        stt_session.audio_buffer.clear()
-                        if audio:
-                            logger.info(f"[ConvOrch]    📦 Returned {len(audio)} bytes")
-                            return audio
-                        else:
-                            logger.warning(f"[ConvOrch] ⚠️ No audio received during {max_utterance_ms}ms window")
-                            return None
+            
+            # 🔥 HARD TIMEOUT: Fallback safety (prevents infinite waiting)
+            if elapsed_since_start >= max_utterance_ms:
+                logger.warning(f"[ConvOrch] ⚠️ Max utterance duration reached ({max_utterance_ms}ms) - hard timeout")
+                audio = stt_session.audio_buffer.get_buffer_data()
+                stt_session.audio_buffer.clear()
+                if audio:
+                    logger.info(f"[ConvOrch]    📦 Returned {len(audio)} bytes from hard timeout")
+                    return audio
+                else:
+                    logger.warning(f"[ConvOrch] ⚠️ No audio received during {max_utterance_ms}ms window")
+                    return None
     
     except Exception as e:
         logger.error(f"[ConvOrch] Error waiting for utterance: {e}", exc_info=True)
