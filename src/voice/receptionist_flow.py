@@ -1024,7 +1024,7 @@ Use real data provided above. Never make up information."""
             
             audio_session = await get_audio_session(self.call_id)
             if audio_session and not audio_session.audio_input_gated:
-                audio_session.gate_audio_input_atomic()
+                await audio_session.gate_audio_input_atomic()
                 logger.info(f"[ReceptionistFlow] 🔇 Listening PAUSED")
             
             # ========== STEP 2: SYNTHESIZE TTS ==========
@@ -1103,7 +1103,7 @@ Use real data provided above. Never make up information."""
                 
                 # ========== STEP 5: RESUME LISTENING ==========
                 if audio_session:
-                    audio_session.unlock_audio_input()
+                    await audio_session.unlock_audio_input_atomic()
                     logger.info(f"[ReceptionistFlow] 🔊 Listening RESUMED")
             
             # ========== STEP 2: PAUSE LISTENING JUST BEFORE TRANSMISSION ==========
@@ -1204,12 +1204,18 @@ Use real data provided above. Never make up information."""
             else:
                 logger.warning(f"[ReceptionistFlow] ⚠️ TTS failed: {result.get('error')}")
                 if audio_session:
-                    audio_session.unlock_audio_input_atomic()
+                    try:
+                        await audio_session.unlock_audio_input_atomic()
+                    except Exception as unlock_error:
+                        logger.warning(f"[ReceptionistFlow] ⚠️ Failed to unlock audio: {unlock_error}")
         
         except Exception as e:
             logger.error(f"[ReceptionistFlow] Error in TTS: {e}", exc_info=True)
             if audio_session:
-                audio_session.unlock_audio_input_atomic()
+                try:
+                    await audio_session.unlock_audio_input_atomic()
+                except Exception as unlock_error:
+                    logger.warning(f"[ReceptionistFlow] ⚠️ Failed to unlock audio in exception handler: {unlock_error}")
     
     def get_context_snapshot(self) -> Dict[str, Any]:
         """Get current conversation context for logging/debugging"""
