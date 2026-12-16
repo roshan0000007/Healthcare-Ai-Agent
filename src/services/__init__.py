@@ -1,9 +1,9 @@
 """
 Apollo Healthcare Services Module
-Exports all booking workflow and support services
+Exports all booking workflow services
 """
 
-# Booking workflow services
+# Booking workflow services - these are the core services we created
 from .booking_state_manager import (
     BookingStateManager,
     BookingPhase,
@@ -17,17 +17,16 @@ from .booking_confirmation_generator import BookingConfirmationGenerator
 from .booking_context_manager import BookingContextManager
 from .booking_workflow_orchestrator import BookingWorkflowOrchestrator
 
-# Support services
+# Existing support services that are already in the codebase
 from .call_audit_logger import CallAuditLogger
 from .conversation_persistence_service import ConversationPersistenceService
 from .conversation_service import ConversationService
 from .lead_storage_service import LeadStorageService
 from .media_service import get_media_service
-from .resource_tracker import ResourceTracker
 from .response_transmission_service import ResponseTransmissionService
 
 __all__ = [
-    # Booking workflow
+    # Booking workflow services
     'BookingStateManager',
     'BookingPhase',
     'BookingState',
@@ -38,12 +37,11 @@ __all__ = [
     'BookingConfirmationGenerator',
     'BookingContextManager',
     'BookingWorkflowOrchestrator',
-    # Support
+    # Support services
     'CallAuditLogger',
     'ConversationPersistenceService',
     'ConversationService',
     'LeadStorageService',
     'get_media_service',
-    'ResourceTracker',
     'ResponseTransmissionService',
 ]
