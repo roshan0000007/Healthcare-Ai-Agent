@@ -34,6 +34,9 @@ async def start_conversation_orchestrator(call_id: str, language: str = "en") ->
     """
     try:
         logger.info(f"[ConvOrch] 🎙️ Starting conversation orchestrator for {call_id}")
+        logger.info(f"[ConvOrch]    ├─ Language: {language}")
+        logger.info(f"[ConvOrch]    ├─ Expected flow: Send greeting → Listen → Transcribe → LLM → Send response")
+        logger.info(f"[ConvOrch]    └─ Initializing managers and sessions...")
         
         from ..stt import get_stt_manager
         from ..tts import get_tts_manager
@@ -45,19 +48,57 @@ async def start_conversation_orchestrator(call_id: str, language: str = "en") ->
         
         if not stt_manager or not tts_manager:
             logger.error("[ConvOrch] ❌ Required managers not available")
+            logger.error(f"[ConvOrch]    ├─ STT Manager: {stt_manager}")
+            logger.error(f"[ConvOrch]    └─ TTS Manager: {tts_manager}")
             return
+        
+        logger.info(f"[ConvOrch] ✅ Managers initialized successfully")
         
         # Create sessions
         tts_manager.create_session(call_id, language=language)
         receptionist = ReceptionistFlow(call_id, language)
+        logger.info(f"[ConvOrch] ✅ Sessions created for receptionist flow")
         
-        # 🔥 FIX: Greeting was ALREADY played in ARI handler!
-        # Don't play it again - just verify audio is unblocked and start listening
-        logger.info(f"[ConvOrch] ✅ Greeting already played by ARI handler")
+        # 🔥 FIX: Send initial greeting response after DTMF language selection
+        # This ensures caller hears a response after pressing the language button
+        logger.info(f"[ConvOrch] 📢 Sending initial greeting after DTMF language selection...")
+        
+        try:
+            from ..services.response_transmission_service import get_transmission_service
+            transmission_service = get_transmission_service()
+            
+            # Map language to appropriate greeting
+            greetings = {
+                'en': "Hello! Welcome. How can I help you book a blood test today?",
+                'hi': "नमस्ते! आपका स्वागत है। आज आप रक्त परीक्षण बुक करने में मेरी कैसे मदद कर सकता हूँ?",
+                'bn': "আপনাকে স্বাগতম! কীভাবে আমি আপনাকে আজ রক্ত পরীক্ষা বুক করতে সাহায্য করতে পারি?"
+            }
+            
+            greeting_text = greetings.get(language, greetings['en'])
+            
+            response_result = await transmission_service.send_llm_response(
+                call_id=call_id,
+                response_text=greeting_text,
+                language=language,
+                pause_after_ms=500  # Give caller time to start speaking
+            )
+            
+            if response_result.get('success'):
+                logger.info(f"[ConvOrch] ✅ Initial greeting sent successfully")
+                logger.info(f"[ConvOrch]    ├─ Audio bytes: {response_result.get('audio_bytes', 'N/A')}")
+                logger.info(f"[ConvOrch]    ├─ Duration: {response_result.get('duration_ms', 'N/A')}ms")
+                logger.info(f"[ConvOrch]    └─ Waiting for caller response...")
+            else:
+                error_msg = response_result.get('error', 'Unknown') if response_result else 'No response'
+                logger.error(f"[ConvOrch] ❌ Failed to send greeting: {error_msg}")
+                logger.warning(f"[ConvOrch]    └─ Continuing - will listen for caller input")
+        
+        except Exception as e:
+            logger.error(f"[ConvOrch] ❌ Error sending initial greeting: {e}", exc_info=True)
         
         # 🔥 CRITICAL FIX: Ensure audio input is unblocked after greeting
         # (ReceptionistFlow._synthesize_and_send should do this, but verify)
-        await asyncio.sleep(0.2)  # Small delay to ensure greeting TTS completed
+        await asyncio.sleep(0.5)  # Small delay to ensure greeting TTS completed
         audio_session = await get_audio_session(call_id)
         if audio_session:
             if audio_session.audio_input_gated:
@@ -100,9 +141,13 @@ async def start_conversation_orchestrator(call_id: str, language: str = "en") ->
                 stt_result = await _transcribe_utterance(stt_manager, call_id, utterance_audio)
                 
                 if not stt_result or not stt_result.strip():
-                    logger.warning(f"[ConvOrch] ⚠️  Empty transcription, asking to repeat")
+                    logger.warning(f"[ConvOrch] ⚠️  Empty transcription")
+                    logger.warning(f"[ConvOrch]    ├─ Audio size: {len(utterance_audio)} bytes")
+                    logger.warning(f"[ConvOrch]    ├─ Possible causes: VAD too aggressive, speech too quiet, or no actual speech")
+                    logger.warning(f"[ConvOrch]    └─ Asking caller to repeat or speak up...")
+                    
                     await receptionist._synthesize_and_send(
-                        "I didn't hear anything. Could you please speak again?",
+                        "I didn't catch that. Could you please speak a bit louder or repeat?",
                         purpose="repeat_prompt"
                     )
                     continue

@@ -146,16 +146,43 @@ class STTProcessor:
                 logger.warning(f"[STTProcessor] ⚠️ No speech detected in audio (VAD confidence: {noise_stats.get('vad_confidence', 0):.2f})")
                 # Still try to process - VAD may be conservative
             
-            # 🔥 FIX #6: Check VAD confidence threshold
+            # 🔥 FIX #7: Lower VAD threshold - preprocessing destroys audio structure, reducing apparent confidence
+            # After aggressive filtering (87% removal), legitimate speech may show low confidence
             vad_confidence = noise_stats.get('vad_confidence', 1.0)
-            VAD_CONFIDENCE_THRESHOLD = 0.3  # Only process if at least 30% confident there's speech
+            audio_size_before = noise_stats.get('original_size', 0)
+            audio_size_after = noise_stats.get('processed_size', 0)
+            
+            # Calculate compression ratio to detect over-aggressive preprocessing
+            if audio_size_before > 0:
+                compression_ratio = audio_size_after / audio_size_before
+            else:
+                compression_ratio = 1.0
+            
+            # 🔥 ADAPTIVE THRESHOLD: Lower if aggressive preprocessing detected
+            if compression_ratio < 0.2:  # Over 80% removed = too aggressive
+                VAD_CONFIDENCE_THRESHOLD = 0.05  # Very lenient - preprocessing already removed noise
+                logger.warning(f"[STTProcessor] ⚠️ Aggressive preprocessing detected ({compression_ratio:.1%} remaining)")
+                logger.warning(f"[STTProcessor]    Lowering VAD threshold to {VAD_CONFIDENCE_THRESHOLD:.2f} to recover caller speech")
+            elif compression_ratio < 0.5:  # 50-80% removed
+                VAD_CONFIDENCE_THRESHOLD = 0.1
+                logger.info(f"[STTProcessor] 📊 Moderate preprocessing ({compression_ratio:.1%} remaining)")
+            else:
+                VAD_CONFIDENCE_THRESHOLD = 0.2  # Normal case
+            
+            logger.info(f"[STTProcessor]    ├─ VAD confidence: {vad_confidence:.2f}")
+            logger.info(f"[STTProcessor]    ├─ Compression ratio: {compression_ratio:.1%}")
+            logger.info(f"[STTProcessor]    └─ Threshold: {VAD_CONFIDENCE_THRESHOLD:.2f}")
             
             if vad_confidence < VAD_CONFIDENCE_THRESHOLD:
-                logger.warning(f"[STTProcessor] ⚠️ VAD confidence too low: {vad_confidence:.2f} < {VAD_CONFIDENCE_THRESHOLD}")
-                logger.warning(f"[STTProcessor]    Skipping STT - likely not caller speech")
-                return None  # Don't waste API call on noise
+                logger.warning(f"[STTProcessor] ⚠️ VAD confidence too low: {vad_confidence:.2f} < {VAD_CONFIDENCE_THRESHOLD:.2f}")
+                # 🔥 FIX: If audio size is non-zero, still try STT (audio may have speech despite low confidence)
+                if audio_size_after > 0:
+                    logger.info(f"[STTProcessor]    ℹ️ Audio still present ({audio_size_after} bytes), attempting STT anyway")
+                else:
+                    logger.warning(f"[STTProcessor]    Skipping STT - no audio data remaining")
+                    return None
             else:
-                logger.info(f"[STTProcessor]    ✅ VAD confidence acceptable: {vad_confidence:.2f} ≥ {VAD_CONFIDENCE_THRESHOLD}")
+                logger.info(f"[STTProcessor]    ✅ VAD confidence acceptable: {vad_confidence:.2f} ≥ {VAD_CONFIDENCE_THRESHOLD:.2f}")
             
             # Use processed audio for transcription
             audio_to_transcribe = processed_audio
