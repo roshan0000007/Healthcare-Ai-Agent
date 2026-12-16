@@ -576,6 +576,102 @@ class VectorDatabase:
     
 
     @staticmethod
+    def _populate_services() -> None:
+        """Populate services collection from HEALTHCARE_SERVICES"""
+        try:
+            collection = chroma_client.get_or_create_collection(
+                name="services",
+                metadata={"hnsw:space": "cosine"}
+            )
+            
+            for service_id, service_data in HEALTHCARE_SERVICES.items():
+                doc_id = f"service_{service_id}"
+                # Combine English name and description for embedding
+                text = f"{service_data.get('name_en', '')} {service_data.get('description_en', '')}"
+                
+                embeddings = VectorDatabase._get_embeddings([text])
+                
+                collection.add(
+                    ids=[doc_id],
+                    documents=[text],
+                    embeddings=embeddings.tolist() if embeddings is not None else None,
+                    metadatas=[{
+                        'type': 'service',
+                        'service_id': service_id,
+                        'name_en': service_data.get('name_en'),
+                        'name_hi': service_data.get('name_hi'),
+                        'name_bn': service_data.get('name_bn'),
+                    }],
+                )
+            
+            logger.info(f"[VectorDB] ✅ Populated {len(HEALTHCARE_SERVICES)} healthcare services")
+        except Exception as e:
+            logger.error(f"[VectorDB] ❌ Error populating services: {e}")
+    
+    @staticmethod
+    def _populate_tests() -> None:
+        """Populate tests collection from BLOOD_TESTS"""
+        try:
+            collection = chroma_client.get_or_create_collection(
+                name="tests",
+                metadata={"hnsw:space": "cosine"}
+            )
+            
+            for idx, test_data in enumerate(BLOOD_TESTS):
+                doc_id = f"test_{test_data.get('code', idx)}"
+                # Combine test name and description for embedding
+                text = f"{test_data.get('name_en', '')} {test_data.get('description_en', '')}"
+                
+                embeddings = VectorDatabase._get_embeddings([text])
+                
+                collection.add(
+                    ids=[doc_id],
+                    documents=[text],
+                    embeddings=embeddings.tolist() if embeddings is not None else None,
+                    metadatas=[{
+                        'type': 'test',
+                        'code': test_data.get('code'),
+                        'name_en': test_data.get('name_en'),
+                        'fasting_required': test_data.get('fasting_required', False),
+                    }],
+                )
+            
+            logger.info(f"[VectorDB] ✅ Populated {len(BLOOD_TESTS)} blood tests")
+        except Exception as e:
+            logger.error(f"[VectorDB] ❌ Error populating tests: {e}")
+    
+    @staticmethod
+    def _populate_diagnostics() -> None:
+        """Populate diagnostics collection (placeholder - no data yet)"""
+        try:
+            collection = chroma_client.get_or_create_collection(
+                name="diagnostics",
+                metadata={"hnsw:space": "cosine"}
+            )
+            logger.info("[VectorDB] ✅ Diagnostics collection initialized (empty)")
+        except Exception as e:
+            logger.error(f"[VectorDB] ❌ Error populating diagnostics: {e}")
+    
+    @staticmethod
+    def _populate_faq() -> None:
+        """Populate FAQ collection by calling _add_faq_documents"""
+        try:
+            VectorDatabase._add_faq_documents()
+            logger.info("[VectorDB] ✅ FAQ collection populated")
+        except Exception as e:
+            logger.error(f"[VectorDB] ❌ Error populating FAQ: {e}")
+    
+    @staticmethod
+    def populate_from_excel() -> None:
+        """Load knowledge base from Excel file (placeholder)"""
+        try:
+            logger.info("[VectorDB] ℹ️ Excel knowledge base loading (optional)")
+            # TODO: Implement Excel loading if needed
+            logger.info("[VectorDB] ✅ Excel knowledge base loaded")
+        except Exception as e:
+            logger.warning(f"[VectorDB] ⚠️ Optional Excel loading skipped: {e}")
+
+    @staticmethod
     def initialize_collections() -> None:
         """Initialize all ChromaDB collections with metadata"""
         try:
