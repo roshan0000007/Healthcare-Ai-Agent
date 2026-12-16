@@ -681,26 +681,27 @@ class CallHandler:
                         conversation_text = context.full_conversation_text or stt_transcript or "No conversation recorded"
                         
                         # 🔥 SAVE WITH TENANT_ID
-                        result = ConversationService.save_conversation(
-                            dnid=dnid,
-                            userid=tenant_id,  # user_id = tenant_id (aliasing)
-                            tenant_id=tenant_id,  # Explicit tenant_id parameter for data isolation
-                            campid=0,  # Campaign ID (optional)
-                            caller_number=ari_caller_number or "unknown",
-                            conversation_text=conversation_text,
-                            call_id=call_id,
-                            call_duration=int((datetime.utcnow() - (call_log.created_at or datetime.utcnow())).total_seconds()),
-                            call_arrived_time=call_log.created_at,
-                            call_start_time=call_log.created_at,
-                            call_end_time=datetime.utcnow(),
-                            detected_language=context.language,
-                            customer_name=context.customer_name,
-                            customer_phone=context.customer_phone,
-                            selected_package=context.selected_package,
-                            total_turns=context.turn_count,
-                            total_customer_messages=len([t for t in context.conversation_history if t.get("speaker") == "customer"]),
-                            total_shubh_messages=len([t for t in context.conversation_history if t.get("speaker") == "assistant"]),
-                        )
+                        try:
+                            result = ConversationService.save_conversation(
+                                dnid=dnid,
+                                userid=tenant_id,  # user_id = tenant_id (aliasing)
+                                tenant_id=tenant_id,  # Explicit tenant_id parameter for data isolation
+                                campid=0,  # Campaign ID (optional)
+                                caller_number=ari_caller_number or "unknown",
+                                conversation_text=conversation_text,
+                                call_id=call_id,
+                                call_duration=int((datetime.utcnow() - (call_log.created_at or datetime.utcnow())).total_seconds()),
+                                call_arrived_time=call_log.created_at,
+                                call_start_time=call_log.created_at,
+                                call_end_time=datetime.utcnow(),
+                                detected_language=context.language,
+                                customer_name=context.customer_name,
+                                customer_phone=context.customer_phone,
+                                selected_package=context.selected_package,
+                                total_turns=context.turn_count,
+                                total_customer_messages=len([t for t in context.conversation_history if t.get("speaker") == "customer"]),
+                                total_shubh_messages=len([t for t in context.conversation_history if t.get("speaker") == "assistant"]),
+                            )
                         
                         except TypeError as e:
                             if "selected_package" in str(e):
