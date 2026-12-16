@@ -1063,6 +1063,9 @@ Please provide a natural, helpful response based on these results. Do NOT call a
                 }
                 response_type = workflow_map.get(routing_context["workflow_type"], "general")
             
+            # 🔥 PHASE 13 FIX: Store original response BEFORE aggressive processing
+            original_response_text = response_text
+            
             response_text, tts_params = AggressiveResponseProcessor.make_response_aggressive(
                 response_text,
                 language=language,
@@ -1072,14 +1075,21 @@ Please provide a natural, helpful response based on these results. Do NOT call a
             )
             
             logger.info(f"[ConversationManager] 💪 Applied aggressive response processing")
+            logger.info(f"[ConversationManager]    Original length: {len(original_response_text)}")
+            logger.info(f"[ConversationManager]    Processed length: {len(response_text)}")
             logger.info(f"[ConversationManager]    Speaking rate: {tts_params['speaking_rate']}x")
             logger.info(f"[ConversationManager]    Pitch: +{int(tts_params['pitch']*100)}%")
             logger.info(f"[ConversationManager]    Volume: {tts_params['volume']}x")
             
+            # 🔥 PHASE 13 FIX: Use original response for TTS, processed for display
+            tts_params['original_text'] = original_response_text
+            tts_params['display_text'] = response_text
+            
             # 🔥 EXISTING: Convert to natural female conversational style
             from ..llm.natural_speech_patterns import NaturalSpeechPatterns
             
-            response_text = NaturalSpeechPatterns.make_female_conversational(response_text, language)
+            # 🔥 PHASE 13 FIX: Use original response for conversion
+            response_text = NaturalSpeechPatterns.make_female_conversational(original_response_text, language)
             logger.info(f"[ConversationManager] 🎤 Applied natural female conversational style")
             
             # 🔥 EXISTING: Prepend acknowledgment based on workflow type
@@ -1106,13 +1116,19 @@ Please provide a natural, helpful response based on these results. Do NOT call a
             
             logger.info(f"[ConversationManager] ✅ Generated response: '{response_text[:60]}...'")
             
-            # Update conversation history
+            # Update conversation history with original response
             conversation_history.append({"role": "user", "content": caller_text})
-            conversation_history.append({"role": "assistant", "content": response_text})
+            conversation_history.append({"role": "assistant", "content": original_response_text})
             
             logger.info(f"[ConversationManager] 📚 Updated history: {len(conversation_history)} messages")
             
-            return response_text, conversation_history
+            # 🔥 PHASE 13 FIX: Return both original (for TTS) and processed (for display)
+            return {
+                'tts_text': original_response_text,  # Play this via TTS
+                'display_text': response_text,       # Show this in logs/UI
+                'tts_params': tts_params,            # TTS parameters
+                'conversation_history': conversation_history
+            }
         
         except Exception as e:
             logger.error(f"[ConversationManager] ❌ LLM processing error: {e}", exc_info=True)
@@ -1127,4 +1143,11 @@ Please provide a natural, helpful response based on these results. Do NOT call a
             conversation_history.append({"role": "user", "content": caller_text})
             conversation_history.append({"role": "assistant", "content": fallback})
             logger.info(f"[ConversationManager] 📚 Updated history with fallback: {len(conversation_history)} messages")
-            return fallback, conversation_history
+            
+            # 🔥 PHASE 13 FIX: Return structured response even on error
+            return {
+                'tts_text': fallback,
+                'display_text': fallback,
+                'tts_params': {},
+                'conversation_history': conversation_history
+            }
