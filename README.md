@@ -293,7 +293,7 @@ python main.py
 
 **Expected Output:**
 ```
-[Flask] Starting Flask app on 0.0.0.0:5000
+[Flask] Starting Flask app on 0.0.0.0:8118
 [ARI] Initializing ARI client...
 [ARI] ✅ HTTP Session initialized
 [ARI-WS] Connecting to ws://ASTERISK_IP:8088...
@@ -702,7 +702,7 @@ docker-compose up -d
 docker logs -f apollo-ai-agent
 
 # Access Flask app
-curl http://localhost:5000/health
+curl http://localhost:8118/health
 ```
 
 ---

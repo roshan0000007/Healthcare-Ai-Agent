@@ -117,7 +117,7 @@ cd d:\Apollo Healthcare
 python app.py
 ```
 
-Backend will run on `http://localhost:5000`
+Backend will run on `http://localhost:8118`
 
 ### Step 2: Activate in Kiro
 
@@ -225,7 +225,7 @@ In Kiro command palette:
   "tools": ["blood-test-agent-tools"],
   "prompt": "blood-test-agent-prompt.md",
   "settings": {
-    "baseUrl": "http://localhost:5000/api",
+    "baseUrl": "http://localhost:8118/api",
     "timeout": 30,
     "cacheEnabled": true,
     "cacheTTL": 300,
@@ -387,7 +387,7 @@ python app.py
 
 ### Kiro Can't Connect
 ```bash
-# Verify backend running on :5000
+# Verify backend running on :8118
 # Check .env configuration
 # Review backend logs
 # Run python test_agent.py to verify
