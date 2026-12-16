@@ -30,7 +30,7 @@ async def handle_incoming_call_dtmf_flow(
     1. Create AudioSession with strict gating
     2. Create DTMF handler
     3. Transition audio state to DTMF_SELECTION
-    4. Play language selection prompt
+    4. Play language selection prompt (English, Hindi, Bengali)
     5. Wait for DTMF digit (with timeout and retry)
     6. Process language selection
     7. Play greeting in selected language
@@ -76,8 +76,9 @@ async def handle_incoming_call_dtmf_flow(
             logger.error(f"[DTMF-FLOW] ❌ {msg}")
             return False, None, msg
         
-        # ===== STEP 3: Play Language Selection Prompt =====
+        # ===== STEP 3: Play Language Selection Prompt (Updated for Hindi & Bengali) =====
         try:
+            # Play prompt in multiple languages for caller to understand
             success = await dtmf_handler.play_language_selection_prompt()
             if not success:
                 logger.warning(
@@ -87,7 +88,8 @@ async def handle_incoming_call_dtmf_flow(
                 # Continue anyway - will default to English
             else:
                 logger.info(
-                    f"[DTMF-FLOW] Step 3/7: Language selection prompt played"
+                    f"[DTMF-FLOW] Step 3/7: Language selection prompt played "
+                    f"(Press 1 for English, 2 for Hindi, 3 for Bengali)"
                 )
         except Exception as e:
             logger.warning(f"[DTMF-FLOW] ⚠️ Error playing prompt: {e}")
