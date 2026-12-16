@@ -315,10 +315,10 @@ TONE: Professional, warm. E.g., "Let me confirm your booking details..."
                         return 'O'
             
                 elif next_field == 'selected_service':
-                    # This should be matched by TestPackageMatchingService
-                    # Extract will be done separately and provided to collect_response
+                    # 🔥 CRITICAL: Try to extract service from response
                     from .test_package_matching_service import TestPackageMatchingService
                     
+                    # First try direct service matching
                     service_match = TestPackageMatchingService.match_service(
                         caller_response, booking_manager.state.tenant_id, language
                     )
@@ -331,13 +331,14 @@ TONE: Professional, warm. E.g., "Let me confirm your booking details..."
                             'name': service_match.name,
                             'price': service_match.price,
                         }
-                    else:
-                        # 🔥 PHASE 12 FIX: Service not matched - check if caller is describing intent
-                        # E.g., "I want to book a" = incomplete utterance
-                        # Provide helpful suggestion instead of just rejecting
-                        logger.warning(f"[BookingExtract] ⚠️  Service not matched: '{caller_response}'")
-                        logger.warning(f"[BookingExtract]    This might be incomplete - caller may need service suggestions")
-                        return None
+                    
+                    # 🔥 NEW: If service not found but response contains booking intent,
+                    # try to extract date/time that might be mentioned
+                    # E.g., "कल के लिए बुकिंग चाहिए" = "I want booking for tomorrow"
+                    # Return None to trigger suggestions, NOT trying to extract something not asked
+                    logger.warning(f"[BookingExtract] ⚠️  Service not matched: '{caller_response}'")
+                    logger.warning(f"[BookingExtract]    Caller may need service suggestions")
+                    return None
             
                 elif next_field == 'preferred_date':
                     # Parse date expression
