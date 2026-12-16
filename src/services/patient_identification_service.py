@@ -82,7 +82,7 @@ class PatientIdentificationService:
         tenant_id: int
     ) -> PatientIdentificationResult:
         """
-        Look up patient by mobile number.
+        Look up patient by mobile number using raw SQL to avoid Flask app context issues.
         
         Args:
             mobile: Mobile number (any format)
@@ -92,7 +92,7 @@ class PatientIdentificationService:
             PatientIdentificationResult
         """
         try:
-            from ..models import Patient, db
+            from ..models import db
             
             # Normalize mobile number
             normalized_mobile = PatientIdentificationService.normalize_mobile_number(mobile)
@@ -102,41 +102,32 @@ class PatientIdentificationService:
                 f"mobile={normalized_mobile} tenant_id={tenant_id}"
             )
             
-            # Ensure we have an app context for database query
-            try:
-                # Try to get existing app context
-                from flask import current_app
-                current_app
-                has_context = True
-            except RuntimeError:
-                # No app context, create one
-                has_context = False
-                from ..app import app
-                app_context = app.app_context()
-                app_context.push()
-            
-            try:
-                # Query database for patient
-                patient = Patient.query.filter(
-                    and_(
-                        Patient.mobile_e164 == normalized_mobile,
-                        Patient.tenant_id == tenant_id
-                    )
-                ).first()
+            # Use raw SQL query - this avoids Flask app context requirement
+            with db.engine.connect() as connection:
+                result = connection.execute(
+                    db.text(
+                        "SELECT id, name, mobile_e164, uhid FROM patients "
+                        "WHERE mobile_e164 = :mobile AND tenant_id = :tenant_id LIMIT 1"
+                    ),
+                    {"mobile": normalized_mobile, "tenant_id": tenant_id}
+                )
                 
-                if patient:
+                row = result.fetchone()
+                
+                if row:
+                    patient_id, name, mobile_e164, uhid = row
                     logger.info(
                         f"[PATIENT-LOOKUP] ✅ Found existing patient: "
-                        f"patient_id={patient.id} name={patient.name} uhid={patient.uhid}"
+                        f"patient_id={patient_id} name={name} uhid={uhid}"
                     )
                     
                     return PatientIdentificationResult(
                         found=True,
-                        patient_id=patient.id,
-                        name=patient.name,
-                        mobile=patient.mobile_e164,
+                        patient_id=patient_id,
+                        name=name,
+                        mobile=mobile_e164,
                         is_new=False,
-                        message=f"Welcome back, {patient.name}!"
+                        message=f"Welcome back, {name}!"
                     )
                 else:
                     logger.info(
@@ -147,13 +138,6 @@ class PatientIdentificationService:
                         found=False,
                         message="New patient - registration required"
                     )
-            finally:
-                # Pop context if we created it
-                if not has_context:
-                    from flask import _app_ctx_stack
-                    ctx = _app_ctx_stack.top
-                    if ctx is not None:
-                        ctx.pop()
         
         except Exception as e:
             logger.error(f"[PATIENT-LOOKUP] ❌ Error looking up patient: {e}", exc_info=True)
