@@ -64,39 +64,43 @@ class TestPackageMatchingService:
         Returns:
             ServiceMatch object or None if no match
         """
-        try:
-            logger.info(f"[ServiceMatch] Matching: '{caller_query}' (lang: {language})")
-            
-            # Strategy 1: Try exact alias matching first (fastest)
-            alias_match = TestPackageMatchingService._match_by_alias(
-                caller_query, tenant_id, language, service_type
-            )
-            if alias_match:
-                logger.info(f"[ServiceMatch] ✅ Alias match: {alias_match.name}")
-                return alias_match
-            
-            # Strategy 2: Try keyword matching
-            keyword_match = TestPackageMatchingService._match_by_keyword(
-                caller_query, tenant_id, language, service_type
-            )
-            if keyword_match:
-                logger.info(f"[ServiceMatch] ✅ Keyword match: {keyword_match.name}")
-                return keyword_match
-            
-            # Strategy 3: Try vector DB semantic search
-            vector_match = TestPackageMatchingService._match_by_vector(
-                caller_query, tenant_id, language, service_type
-            )
-            if vector_match:
-                logger.info(f"[ServiceMatch] ✅ Vector match: {vector_match.name} (confidence: {vector_match.confidence:.2f})")
-                return vector_match
-            
-            logger.warning(f"[ServiceMatch] ❌ No match found for: {caller_query}")
-            return None
+        from ..app import app
         
-        except Exception as e:
-            logger.error(f"[ServiceMatch] Error matching service: {e}")
-            return None
+        # 🔥 FIX: Wrap ALL database operations with app context
+        with app.app_context():
+            try:
+                logger.info(f"[ServiceMatch] Matching: '{caller_query}' (lang: {language})")
+                
+                # Strategy 1: Try exact alias matching first (fastest)
+                alias_match = TestPackageMatchingService._match_by_alias(
+                    caller_query, tenant_id, language, service_type
+                )
+                if alias_match:
+                    logger.info(f"[ServiceMatch] ✅ Alias match: {alias_match.name}")
+                    return alias_match
+                
+                # Strategy 2: Try keyword matching
+                keyword_match = TestPackageMatchingService._match_by_keyword(
+                    caller_query, tenant_id, language, service_type
+                )
+                if keyword_match:
+                    logger.info(f"[ServiceMatch] ✅ Keyword match: {keyword_match.name}")
+                    return keyword_match
+                
+                # Strategy 3: Try vector DB semantic search
+                vector_match = TestPackageMatchingService._match_by_vector(
+                    caller_query, tenant_id, language, service_type
+                )
+                if vector_match:
+                    logger.info(f"[ServiceMatch] ✅ Vector match: {vector_match.name} (confidence: {vector_match.confidence:.2f})")
+                    return vector_match
+                
+                logger.warning(f"[ServiceMatch] ❌ No match found for: {caller_query}")
+                return None
+            
+            except Exception as e:
+                logger.error(f"[ServiceMatch] Error matching service: {e}")
+                return None
     
     @staticmethod
     def _match_by_alias(caller_query: str, tenant_id: int, language: str,
