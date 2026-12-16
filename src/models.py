@@ -36,7 +36,6 @@ class Test(db.Model):
     __tablename__ = 'tests'
     __table_args__ = (
         Index('idx_tenant_code', 'tenant_id', 'code'),
-        Index('idx_service_type', 'service_type'),
     )
     
     id = db.Column(db.Integer, primary_key=True)
@@ -53,7 +52,8 @@ class Test(db.Model):
     prep_bn = db.Column(db.Text)
     tat_hours = db.Column(db.Integer, default=24)
     home_ok = db.Column(db.Boolean, default=True)
-    service_type = db.Column(db.Enum('pathology', 'radiology', 'imaging', 'general_info', 'other'), default='pathology')
+    # service_type column removed - doesn't exist in production database
+    # service_type = db.Column(db.Enum('pathology', 'radiology', 'imaging', 'general_info', 'other'), default='pathology')
     description_en = db.Column(db.Text, default='')
     description_hi = db.Column(db.Text, default='')
     description_bn = db.Column(db.Text, default='')
