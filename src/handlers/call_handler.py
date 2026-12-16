@@ -256,27 +256,38 @@ class CallHandler:
             
             # 🔥 CRITICAL: In-memory cache for ARI extracted caller numbers
             # This is ESSENTIAL - ensures we have the actual caller number even if session fails
-            # ✅ CRITICAL FIX #2: Store caller_number from ARI at call start
-            # This ensures mobile_number never becomes 'unknown' or 'N/A'
+            # ✅ CRITICAL FIX #2: Store caller_number from ARI at call start in E.164 format
+            # This ensures mobile_number never becomes 'unknown' or 'N/A' or placeholder
             if caller_number and caller_number != "unknown" and str(caller_number).strip():
-                # Normalize phone number: remove leading 0, keep only digits
-                normalized_caller = ''.join(c for c in str(caller_number) if c.isdigit())
-                if normalized_caller.startswith('0'):
-                    normalized_caller = normalized_caller[1:]
+                # Normalize phone number to E.164 format (+91XXXXXXXXXX for India)
+                digits_only = ''.join(c for c in str(caller_number) if c.isdigit())
+                
+                # Remove leading 0 if present
+                if digits_only.startswith('0'):
+                    digits_only = digits_only[1:]
+                
+                # Add +91 country code for India if not present
+                if len(digits_only) == 10:
+                    normalized_caller_e164 = f"+91{digits_only}"
+                elif len(digits_only) == 12 and digits_only.startswith("91"):
+                    normalized_caller_e164 = f"+{digits_only}"
+                else:
+                    # Fallback: assume 10-digit Indian
+                    normalized_caller_e164 = f"+91{digits_only[-10:]}" if len(digits_only) >= 10 else f"+91{digits_only}"
                 
                 log.info(f"[CallHandler] 📱 Original caller_number: {repr(caller_number)}")
-                log.info(f"[CallHandler] 📱 Normalized caller_number: {repr(normalized_caller)}")
+                log.info(f"[CallHandler] 📱 Normalized E.164: {repr(normalized_caller_e164)}")
                 
                 # 🔥 CRITICAL: Cache in memory immediately
-                cache_ari_caller_number(call_id, normalized_caller)
+                cache_ari_caller_number(call_id, normalized_caller_e164)
                 
                 # Store in session for later retrieval at call end
                 try:
                     await session_mgr.update_session(
                         call_id,
-                        {"caller_number": normalized_caller}
+                        {"caller_number": normalized_caller_e164}
                     )
-                    log.info(f"[CallHandler] ✅ Stored in session: caller_number = {repr(normalized_caller)}")
+                    log.info(f"[CallHandler] ✅ Stored in session: caller_number = {repr(normalized_caller_e164)}")
                 except Exception as e:
                     log.warning(f"[CallHandler] ⚠️ Could not store caller_number in session: {e}")
                 
@@ -682,10 +693,38 @@ class CallHandler:
                             total_shubh_messages=len([t for t in context.conversation_history if t.get("speaker") == "assistant"]),
                         )
                         
-                        if result:
-                            log.info(f"[CallHandler] ✅ Conversation saved with tenant_id={tenant_id}: {result.uuid}")
-                        else:
-                            log.warning(f"[CallHandler] ⚠️ Failed to save conversation for {call_id}")
+                        except TypeError as e:
+                            if "selected_package" in str(e):
+                                log.warning(f"[CallHandler] ⚠️ Parameter mismatch (selected_package), retrying without it")
+                                try:
+                                    result = ConversationService.save_conversation(
+                                        dnid=dnid,
+                                        userid=tenant_id,
+                                        tenant_id=tenant_id,
+                                        campid=0,
+                                        caller_number=ari_caller_number or "unknown",
+                                        conversation_text=conversation_text,
+                                        call_id=call_id,
+                                        call_duration=int((datetime.utcnow() - (call_log.created_at or datetime.utcnow())).total_seconds()),
+                                        call_arrived_time=call_log.created_at,
+                                        call_start_time=call_log.created_at,
+                                        call_end_time=datetime.utcnow(),
+                                        detected_language=context.language,
+                                        customer_name=context.customer_name,
+                                        customer_phone=context.customer_phone,
+                                        total_turns=context.turn_count,
+                                        total_customer_messages=len([t for t in context.conversation_history if t.get("speaker") == "customer"]),
+                                        total_priya_messages=len([t for t in context.conversation_history if t.get("speaker") == "assistant"]),
+                                    )
+                                    log.info(f"[CallHandler] ✅ Conversation saved (retry): {result.uuid if result else 'failed'}")
+                                except Exception as retry_error:
+                                    log.error(f"[CallHandler] ❌ Retry failed: {retry_error}")
+                            else:
+                                log.error(f"[CallHandler] ❌ Error saving conversation: {e}")
+                        except Exception as e:
+                            log.error(f"[CallHandler] ❌ Error saving conversation: {e}", exc_info=True)
+                            # Never block hangup on persistence failure
+                            # Queue for retry (TODO: implement retry queue)
             
             except Exception as e:
                 log.warning(f"[CallHandler] ⚠️ Error saving conversation: {e}", exc_info=True)

@@ -31,16 +31,17 @@ class PersonalizedGreetingConfig:
     """Configuration for personalized greetings by language"""
     
     # English greetings
-    EN_PERSONALIZED = "Hello, {patient_name}! Welcome to Apollo Healthcare. I'm here to help you understand our health packages and book your wellness checkup. How can I assist you today?"
-    EN_GENERIC = "Hello! Welcome to Apollo Healthcare. I'm here to help you understand our health packages and book your wellness checkup. How can I assist you today?"
+    # 🔥 FIX E2: Shortened greeting from 163 chars to <90 chars to reduce TTS latency
+    EN_PERSONALIZED = "Welcome back, {patient_name}! What can I help with today?"
+    EN_GENERIC = "Welcome to Apollo Healthcare. How can I help you?"
     
-    # Hindi greetings (with proper grammar)
-    HI_PERSONALIZED = "नमस्ते {patient_name} जी! Apollo Healthcare में आपका स्वागत है। मैं आपको हमारे हेल्थ पैकेज और वेलनेस चेकअप की जानकारी देने और अपॉइंटमेंट बुक करने में मदद कर सकती हूँ। बताइए, मैं आपकी क्या सहायता कर सकती हूँ?"
-    HI_GENERIC = "नमस्ते! Apollo Healthcare में आपका स्वागत है। मैं आपको हमारे हेल्थ पैकेज और वेलनेस चेकअप की जानकारी देने और अपॉइंटमेंट बुक करने में मदद कर सकती हूँ। बताइए, मैं आपकी क्या सहायता कर सकती हूँ?"
+    # Hindi greetings (shortened for latency)
+    HI_PERSONALIZED = "स्वागत है, {patient_name}! मैं आपकी क्या सहायता कर सकती हूँ?"
+    HI_GENERIC = "Apollo Healthcare में आपका स्वागत है। मैं आपकी क्या सहायता कर सकती हूँ?"
     
-    # Bengali greetings
-    BN_PERSONALIZED = "নমস্কার {patient_name} জী! Apollo Healthcare-এ আপনাকে স্বাগতম। আমি আপনাকে আমাদের স্বাস্থ্য প্যাকেজ এবং ওয়েলনেস চেকআপ সম্পর্কে তথ্য প্রদান এবং অ্যাপয়েন্টমেন্ট বুক করতে সাহায্য করতে এখানে আছি। আমি আপনাকে কীভাবে সাহায্য করতে পারি?"
-    BN_GENERIC = "নমস্কার! Apollo Healthcare-এ আপনাকে স্বাগতম। আমি আপনাকে আমাদের স্বাস্থ্য প্যাকেজ এবং ওয়েলনেস চেকআপ সম্পর্কে তথ্য প্রদান এবং অ্যাপয়েন্টমেন্ট বুক করতে সাহায্য করতে এখানে আছি। আমি আপনাকে কীভাবে সাহায্য করতে পারি?"
+    # Bengali greetings (shortened for latency)
+    BN_PERSONALIZED = "স্বাগতম, {patient_name}! আমি আপনাকে কীভাবে সাহায্য করতে পারি?"
+    BN_GENERIC = "Apollo Healthcare-এ স্বাগতম। আমি আপনাকে কীভাবে সাহায্য করতে পারি?"
 
 
 class PersonalizedGreetingGenerator:
