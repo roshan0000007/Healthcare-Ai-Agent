@@ -345,6 +345,32 @@ class ReceptionistFlow:
                     
                     # Still collecting details - ask next question
                     logger.info(f"[ReceptionistFlow] 📝 Still collecting booking details...")
+                    logger.info(f"[ReceptionistFlow]    Success: {success}, Field: {field_name}, Data: {field_data}")
+                    
+                    # 🔥 CRITICAL FIX: If field extraction failed, provide appropriate feedback
+                    if not success and field_name:
+                        # Check if this is a "needs_suggestions" response (incomplete service selection)
+                        if field_data and field_data.get('needs_suggestions'):
+                            logger.info(f"[ReceptionistFlow] 💡 Offering service suggestions for field: {field_name}")
+                            # TODO: Get list of available services and offer suggestions
+                            suggestions_message = "Let me help you choose. Here are some popular tests: Blood Test, Thyroid Test, Sugar Test, ECG, Ultrasound. Which one would you like?"
+                            if self.language == 'hi':
+                                suggestions_message = "आपको मदद करने दीजिए। यहाँ कुछ लोकप्रिय टेस्ट हैं: रक्त परीक्षण, थायराइड परीक्षण, शुगर परीक्षण, ईसीजी, अल्ट्रासाउंड। आप कौन सा चाहते हैं?"
+                            
+                            await self._synthesize_and_send(suggestions_message, "suggestions")
+                            return suggestions_message
+                        
+                        # If validation error, ask same field again with feedback
+                        error_msg = field_data.get('error', 'Please try again') if field_data else 'Please try again'
+                        logger.info(f"[ReceptionistFlow]  Validation error: {error_msg}")
+                        
+                        # Ask same field again
+                        next_question = BookingWorkflowOrchestrator.get_next_question(self.booking_manager)
+                        if next_question:
+                            await self._synthesize_and_send(next_question, "booking_question")
+                            return next_question
+                    
+                    # Field extraction succeeded - ask next question
                     next_question = BookingWorkflowOrchestrator.get_next_question(self.booking_manager)
                     
                     if next_question:

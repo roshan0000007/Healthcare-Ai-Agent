@@ -198,7 +198,10 @@ class BookingWorkflowOrchestrator:
                 
                 if field_value is None:
                     logger.warning(f"[BookingOrch] ❌ Could not extract {next_field}")
-                    return False, next_field, None
+                    return False, next_field, {
+                        'error': f'{next_field}_not_extracted',
+                        'tried_text': caller_response
+                    }
                 
                 # Validate field
                 is_valid, error = BookingContextManager.validate_field_value(next_field, field_value)
