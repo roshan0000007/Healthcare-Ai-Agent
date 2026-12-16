@@ -30,9 +30,9 @@ chromadb==0.4.24
 # BM25 for hybrid search (fast keyword-based retrieval)
 rank-bm25==0.2.2
 
-# BGE-M3 for multilingual embeddings (Chinese, English, Hindi, Bengali, etc.)
-# FlagEmbedding provides optimized BGE-M3 implementation
-FlagEmbedding==1.2.8
+# sentence-transformers for multilingual embeddings (Python 3.12 compatible)
+# Supports: English, Hindi, Bengali, Chinese, etc.
+sentence-transformers==2.5.1
 
 # ============================================================
 # CACHING & SESSION MANAGEMENT

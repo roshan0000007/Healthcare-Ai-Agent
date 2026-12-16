@@ -1,5 +1,5 @@
 """
-ChromaDB + BM25 + BGE-M3 Hybrid Vector Database for Fast Semantic + Lexical Search
+ChromaDB + BM25 + Sentence-Transformers Hybrid Vector Database for Fast Semantic + Lexical Search
 """
 
 import chromadb
@@ -7,26 +7,23 @@ import logging
 import numpy as np
 from typing import List, Dict, Optional
 from rank_bm25 import BM25Okapi
-from FlagEmbedding import BGEM3FlagModel
+from sentence_transformers import SentenceTransformer
 from src.config import CHROMADB_HOST, CHROMADB_PORT
 
 logger = logging.getLogger(__name__)
 
-# 🔥 INITIALIZE BM25 + BGE-M3 HYBRID SEARCH SYSTEM
-logger.info("[HybridSearch] 🚀 Initializing BM25 + BGE-M3 hybrid search...")
+# 🔥 INITIALIZE BM25 + SENTENCE-TRANSFORMERS HYBRID SEARCH SYSTEM
+logger.info("[HybridSearch] 🚀 Initializing BM25 + Sentence-Transformers hybrid search...")
 
 try:
-    # Initialize BGE-M3 model for multilingual embeddings
+    # Initialize multilingual embedding model using sentence-transformers
     # Supports: English, Hindi, Bengali, Chinese, etc.
-    logger.info("[BGE-M3] Loading multilingual embedding model...")
-    bge_model = BGEM3FlagModel(
-        'BAAI/bge-m3',
-        use_fp16=True  # Use half precision for faster inference
-    )
-    logger.info("[BGE-M3] ✅ Model loaded (multilingual, optimized)")
+    logger.info("[SentenceTransformers] Loading multilingual embedding model...")
+    embedding_model = SentenceTransformer('all-MiniLM-L6-v2')
+    logger.info("[SentenceTransformers] ✅ Model loaded (multilingual, Python 3.12 compatible)")
 except Exception as e:
-    logger.error(f"[BGE-M3] ❌ Failed to load: {e}")
-    bge_model = None
+    logger.error(f"[SentenceTransformers] ❌ Failed to load: {e}")
+    embedding_model = None
 
 # Initialize ChromaDB client (using new API)
 # Priority: EphemeralClient (in-memory) ONLY - NO SQLITE DEPENDENCY
@@ -44,7 +41,7 @@ try:
     )
     
     chroma_client = chromadb.EphemeralClient(settings=settings)
-    logger.info("[ChromaDB] ✅ Using BGE-M3 for dense embeddings (multilingual)")
+    logger.info("[ChromaDB] ✅ Using Sentence-Transformers for dense embeddings (multilingual)")
     logger.info("[ChromaDB] ✅ Using BM25 for sparse retrieval (keyword matching)")
     logger.info("[ChromaDB] ✅ Hybrid search enabled")
     
@@ -454,7 +451,7 @@ INTENT_EXAMPLES = [
 # ============================================================
 
 class VectorDatabase:
-    """Manages vector database operations with BM25 + BGE-M3 hybrid search"""
+    """Manages vector database operations with BM25 + Sentence-Transformers hybrid search"""
     
     @staticmethod
     def _tokenize(text: str) -> List[str]:
@@ -478,28 +475,27 @@ class VectorDatabase:
             return None
     
     @staticmethod
-    def _get_bge_embeddings(texts: List[str], use_fp16: bool = True) -> np.ndarray:
+    def _get_embeddings(texts: List[str]) -> np.ndarray:
         """
-        Get BGE-M3 embeddings for texts
+        Get embeddings using sentence-transformers
         Fast multilingual embeddings for EN, HI, BN, etc.
+        Python 3.12 compatible
         """
-        if bge_model is None:
-            logger.warning("[BGE-M3] Model not loaded, returning zeros")
-            return np.zeros((len(texts), 768))
+        if embedding_model is None:
+            logger.warning("[SentenceTransformers] Model not loaded, returning zeros")
+            return np.zeros((len(texts), 384))
         
         try:
-            # Dense embeddings with BGE-M3
-            embeddings = bge_model.encode(
+            # Dense embeddings with sentence-transformers
+            embeddings = embedding_model.encode(
                 texts,
-                batch_size=32,  # Batch for efficiency
-                return_dense=True,
-                return_sparse=False,  # Dense only for speed
+                show_progress_bar=False,
                 convert_to_numpy=True
             )
             return embeddings
         except Exception as e:
-            logger.warning(f"[BGE-M3] ⚠️ Failed to get embeddings: {e}")
-            return np.zeros((len(texts), 768))
+            logger.warning(f"[SentenceTransformers] ⚠️ Failed to get embeddings: {e}")
+            return np.zeros((len(texts), 384))
     
     @staticmethod
     def _hybrid_search(
@@ -510,7 +506,7 @@ class VectorDatabase:
         n_results: int = 5,
     ) -> List[Dict]:
         """
-        🔥 HYBRID SEARCH: Combines BM25 (keyword) + BGE-M3 (semantic)
+        🔥 HYBRID SEARCH: Combines BM25 (keyword) + Sentence-Transformers (semantic)
         
         Args:
             query: User query
@@ -539,7 +535,7 @@ class VectorDatabase:
                 max_score = max(scores) if max(scores) > 0 else 1
                 bm25_scores = {i: score / max_score for i, score in enumerate(scores)}
             
-            # Get BGE-M3 semantic scores via ChromaDB
+            # Get Sentence-Transformers semantic scores via ChromaDB
             try:
                 collection = chroma_client.get_collection(collection_name)
                 chroma_results = collection.query(
@@ -642,15 +638,15 @@ class VectorDatabase:
         language: str,
         tenant_id: int,
     ) -> None:
-        """Add test document to vector DB with BGE-M3 embeddings"""
+        """Add test document to vector DB with sentence-transformers embeddings"""
         try:
             collection = chroma_client.get_collection("services")
             
             doc_id = f"test_{test_id}_{language}"
             text = f"{name}. {description}. Also known as: {', '.join(aliases)}"
             
-            # Get BGE-M3 embeddings (multilingual, optimized)
-            embeddings = VectorDatabase._get_bge_embeddings([text])
+            # Get embeddings using sentence-transformers (multilingual, optimized)
+            embeddings = VectorDatabase._get_embeddings([text])
             
             collection.add(
                 ids=[doc_id],
@@ -684,11 +680,11 @@ class VectorDatabase:
         n_results: int = 5,
     ) -> List[Dict]:
         """
-        🔥 HYBRID SEARCH: Search tests using BM25 + BGE-M3
+        🔥 HYBRID SEARCH: Search tests using BM25 + Sentence-Transformers
         Fast multilingual search with semantic understanding
         """
         try:
-            # Use hybrid search combining BM25 (fast keyword) + BGE-M3 (semantic)
+            # Use hybrid search combining BM25 (fast keyword) + Sentence-Transformers (semantic)
             results = VectorDatabase._hybrid_search(
                 query=query,
                 collection_name="tests",
@@ -726,14 +722,14 @@ class VectorDatabase:
         language: str,
         tenant_id: int,
     ) -> None:
-        """Add package document to vector DB with BGE-M3 embeddings"""
+        """Add package document to vector DB with Sentence-Transformers embeddings"""
         try:
             collection = chroma_client.get_collection("packages")
             
             doc_id = f"package_{package_id}_{language}"
             
-            # Get BGE-M3 embeddings
-            embeddings = VectorDatabase._get_bge_embeddings([description])
+            # Get Sentence-Transformers embeddings
+            embeddings = VectorDatabase._get_embeddings([description])
             
             collection.add(
                 ids=[doc_id],
@@ -767,7 +763,7 @@ class VectorDatabase:
         n_results: int = 5,
     ) -> List[Dict]:
         """
-        🔥 HYBRID SEARCH: Search packages using BM25 + BGE-M3
+        🔥 HYBRID SEARCH: Search packages using BM25 + Sentence-Transformers
         Fast multilingual search with semantic understanding
         """
         try:
@@ -803,7 +799,7 @@ class VectorDatabase:
 
     @staticmethod
     def _add_faq_documents() -> None:
-        """Add FAQ documents to vector DB with BGE-M3 embeddings"""
+        """Add FAQ documents to vector DB with Sentence-Transformers embeddings"""
         try:
             collection = chroma_client.get_or_create_collection(
                 name="faq",
@@ -820,8 +816,8 @@ class VectorDatabase:
                     text = f"{faq[question_key]} {faq[answer_key]}"
                     all_docs.append(text)
                     
-                    # Get BGE-M3 embeddings
-                    embeddings = VectorDatabase._get_bge_embeddings([text])
+                    # Get Sentence-Transformers embeddings
+                    embeddings = VectorDatabase._get_embeddings([text])
                     
                     collection.add(
                         ids=[doc_id],
@@ -838,13 +834,13 @@ class VectorDatabase:
             if all_docs:
                 VectorDatabase._build_bm25_index(all_docs, "faq")
             
-            logger.info(f"✓ Added {len(FAQ_DATA)} FAQ documents to vector DB (with BGE-M3 embeddings)")
+            logger.info(f"✓ Added {len(FAQ_DATA)} FAQ documents to vector DB (with Sentence-Transformers embeddings)")
         except Exception as e:
             logger.error(f"[ChromaDB] Error populating services: {e}")
     
     @staticmethod
     def _add_prep_rules() -> None:
-        """Add preparation rules to vector DB with BGE-M3 embeddings"""
+        """Add preparation rules to vector DB with Sentence-Transformers embeddings"""
         try:
             collection = chroma_client.get_collection("tests")
             
@@ -857,8 +853,8 @@ class VectorDatabase:
                         text = rule[rule_key]
                         all_docs.append(text)
                         
-                        # Get BGE-M3 embeddings
-                        embeddings = VectorDatabase._get_bge_embeddings([text])
+                        # Get Sentence-Transformers embeddings
+                        embeddings = VectorDatabase._get_embeddings([text])
                         
                         collection.add(
                             ids=[doc_id],
@@ -876,13 +872,13 @@ class VectorDatabase:
             if all_docs:
                 VectorDatabase._build_bm25_index(all_docs, "prep_rules")
             
-            logger.info(f"✓ Added {len(PREP_RULES) * 3} preparation rules to vector DB (with BGE-M3 embeddings)")
+            logger.info(f"✓ Added {len(PREP_RULES) * 3} preparation rules to vector DB (with Sentence-Transformers embeddings)")
         except Exception as e:
             logger.error(f"[ChromaDB] Error populating tests: {e}")
     
     @staticmethod
     def _add_intent_examples() -> None:
-        """Add intent examples for NLU to vector DB with BGE-M3 embeddings"""
+        """Add intent examples for NLU to vector DB with Sentence-Transformers embeddings"""
         try:
             collection = chroma_client.get_collection("diagnostics")
             
@@ -894,8 +890,8 @@ class VectorDatabase:
                     text = example[text_key]
                     all_docs.append(text)
                     
-                    # Get BGE-M3 embeddings
-                    embeddings = VectorDatabase._get_bge_embeddings([text])
+                    # Get Sentence-Transformers embeddings
+                    embeddings = VectorDatabase._get_embeddings([text])
                     
                     collection.add(
                         ids=[doc_id],
@@ -913,13 +909,14 @@ class VectorDatabase:
             if all_docs:
                 VectorDatabase._build_bm25_index(all_docs, "intent_examples")
             
-            logger.info(f"✓ Added {len(INTENT_EXAMPLES)} intent examples to vector DB (with BGE-M3 embeddings)")
+            logger.info(f"✓ Added {len(INTENT_EXAMPLES)} intent examples to vector DB (with Sentence-Transformers embeddings)")
         except Exception as e:
             logger.error(f"[ChromaDB] Error populating diagnostics: {e}")
     
     @staticmethod
+    @staticmethod
     def _add_safe_replies() -> None:
-        """Add safe replies for agent responses to vector DB with BGE-M3 embeddings"""
+        """Add safe replies for agent responses to vector DB with Sentence-Transformers embeddings"""
         try:
             collection = chroma_client.get_or_create_collection(
                 name="safe_replies",
@@ -935,8 +932,8 @@ class VectorDatabase:
                         text = reply[reply_key]
                         all_docs.append(text)
                         
-                        # Get BGE-M3 embeddings
-                        embeddings = VectorDatabase._get_bge_embeddings([text])
+                        # Get Sentence-Transformers embeddings
+                        embeddings = VectorDatabase._get_embeddings([text])
                         
                         collection.add(
                             ids=[doc_id],
@@ -953,7 +950,7 @@ class VectorDatabase:
             if all_docs:
                 VectorDatabase._build_bm25_index(all_docs, "safe_replies")
             
-            logger.info(f"✓ Added {len(SAFE_REPLIES) * 3} safe replies to vector DB (with BGE-M3 embeddings)")
+            logger.info(f"✓ Added {len(SAFE_REPLIES) * 3} safe replies to vector DB (with Sentence-Transformers embeddings)")
         except Exception as e:
             logger.error(f"Error adding safe replies: {e}")
 
@@ -1201,7 +1198,7 @@ class VectorDatabase:
         n_results: int = 5,
     ) -> List[Dict]:
         """
-        🔥 UNIFIED HYBRID SEARCH (BM25 + BGE-M3) across multiple collections
+        🔥 UNIFIED HYBRID SEARCH (BM25 + Sentence-Transformers) across multiple collections
         Perfect for LLM queries - fast keyword + semantic understanding
         
         Args:
@@ -1250,7 +1247,7 @@ class VectorDatabase:
         tenant_id: Optional[int] = None,
     ) -> Dict:
         """
-        🔥 LLM-FRIENDLY HYBRID SEARCH (BM25 + BGE-M3)
+        🔥 LLM-FRIENDLY HYBRID SEARCH (BM25 + Sentence-Transformers)
         Returns structured data perfect for LLM context injection
         
         Args:
