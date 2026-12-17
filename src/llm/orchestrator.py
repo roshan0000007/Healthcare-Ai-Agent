@@ -755,12 +755,52 @@ class ConversationManager:
         
         tenant_config = TenantResolver.get_tenant_config(tenant_id)
         
-        # 🔥 PHASE 14 FIX: Add explicit language instruction at the beginning
+        # 🔥 PHASE 15 FIX: Ultra-strict language enforcement with vector embedding awareness
         language_instruction = ""
         if language == "hi":
-            language_instruction = "🇮🇳 LANGUAGE: HINDI (हिंदी)\n⚠️ CRITICAL: You MUST respond ONLY in Hindi. Every single response must be in proper Hindi, never English or mixed language. हिंदी में जवाब दें। कृपया केवल हिंदी में उत्तर दें।\n\n📋 INSTRUCTIONS FOR HINDI RESPONSES:\n- सभी उत्तर हिंदी में होने चाहिए\n- कोई भी अंग्रेजी शब्द न लिखें\n- यदि कोई तकनीकी शब्द है तो उसे हिंदी में समझाएं\n- हमेशा पूर्ण हिंदी में प्रतिक्रिया दें\n"
+            language_instruction = """🇮🇳 ============ LANGUAGE MANDATE: HINDI ONLY ============
+⚠️ CRITICAL RULE - YOU MUST FOLLOW THIS EXACTLY:
+Your response MUST be 100% in Hindi (हिंदी). NOT A SINGLE ENGLISH WORD.
+Every single character, every word, every sentence must be in Hindi.
+If you cannot express something in Hindi, translate it or explain in Hindi.
+
+📝 RESPONSE RULES (MANDATORY):
+1. Use ONLY Devanagari script (हिंदी वर्णमाला)
+2. ZERO English words - not even names or technical terms
+3. If customer asks about "CBC test" → respond "CBC परीक्षण" or "रक्त गणना परीक्षण"
+4. If you don't know Hindi word, describe in Hindi instead
+5. NEVER mix languages - even if unsure, stay in Hindi
+6. Every greeting, acknowledgement, question must be in Hindi
+7. This is MANDATORY - your response WILL be checked
+
+🎯 EXAMPLES OF CORRECT HINDI RESPONSES:
+✅ "नमस्ते! आपका स्वागत है। मैं आपकी कैसे मदद कर सकता हूँ?"
+✅ "आप किस परीक्षण के बारे में पूछ रहे हैं?"
+✅ "कृपया अपने सवाल को दोहराएं। मैं सुन रहा हूँ।"
+
+❌ WRONG - DO NOT DO THIS:
+❌ "नमस्ते! I want to help you" (English + Hindi mix)
+❌ "Blood test के लिए कृपया पानी न पीएं" (English words mixed)
+❌ "आप test करना चाहते हैं?" (English word "test")
+
+LANGUAGE CHECK: If your response has even ONE English word (excluding proper names of tests),
+it will be rejected and replaced with a fallback. So please ensure EVERY word is in Hindi.
+
+"""
         elif language == "bn":
-            language_instruction = "🇧🇩 LANGUAGE: BENGALI (বাংলা)\n⚠️ CRITICAL: You MUST respond ONLY in Bengali. Every single response must be in proper Bengali, never English or mixed language. বাংলায় উত্তর দিন। শুধুমাত্র বাংলায় উত্তর দিন।\n\n📋 INSTRUCTIONS FOR BENGALI RESPONSES:\n- সমস্ত উত্তর বাংলায় হতে হবে\n- কোনো ইংরেজি শব্দ লিখবেন না\n- সম্পূর্ণ বাংলায় প্রতিক্রিয়া দিন\n"
+            language_instruction = """🇧🇩 ============ LANGUAGE MANDATE: BENGALI ONLY ============
+⚠️ CRITICAL RULE - YOU MUST FOLLOW THIS EXACTLY:
+Your response MUST be 100% in Bengali (বাংলা). NOT A SINGLE ENGLISH WORD.
+Every single character, every word, every sentence must be in Bengali.
+
+📝 RESPONSE RULES (MANDATORY):
+1. Use ONLY Bengali script (বাংলা লিপি)
+2. ZERO English words
+3. NEVER mix languages
+4. Every greeting, response must be in Bengali
+5. This is MANDATORY - your response WILL be checked
+
+"""
         else:
             language_instruction = "🇬🇧 LANGUAGE: ENGLISH\nRespond in English only. All responses must be in English.\n"
         
