@@ -1103,15 +1103,12 @@ USE THIS DATA IN YOUR RESPONSE:
 4. If customer wants something not in database, mention you can offer what we have
 5. NEVER make up data - only use what's retrieved from ChromaDB above
 """
-5. Ground all recommendations in actual database data - never make up test names or prices
-"""
         else:
             # No retrieval summary - still guide LLM appropriately
             if retrieval_results.get("is_healthcare_query"):
-                logger.warning(f"[ConversationManager] 🔥 Healthcare query with no database matches - enabling LLM generation mode")
+                logger.warning(f"[ConversationManager] Healthcare query with no database matches - enabling LLM generation mode")
                 system_prompt += """
-
-🔥 HEALTHCARE QUERY WITHOUT DATABASE MATCHES:
+HEALTHCARE QUERY WITHOUT DATABASE MATCHES:
 Customer asked about healthcare but no specific database matches were found.
 You can provide general healthcare information and guidance:
 - Explain health concepts and benefits
