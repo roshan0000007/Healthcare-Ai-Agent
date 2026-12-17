@@ -158,9 +158,9 @@ class DTMFLanguageHandler:
             lang_code = LanguageCode(language) if isinstance(language, str) else language
             
             greetings = {
-                LanguageCode.ENGLISH: "Welcome to Apollo Healthcare. How can I help you today?",
-                LanguageCode.HINDI: "अपोलो हेल्थकेयर में आपका स्वागत है। मैं आपकी कैसे मदद कर सकती हूँ?",
-                LanguageCode.BENGALI: "Apollo Healthcare-এ আপনাকে স্বাগতম। আমি আপনাকে কীভাবে সাহায্য করতে পারি?",
+                LanguageCode.ENGLISH: "Thank you for contacting Apollo Clinic. My name is Sandeep Dosi, your AI Virtual Assistant. How may I assist you today with doctor appointments, diagnostic tests, or clinic services?",
+                LanguageCode.HINDI: "अपोलो क्लिनिक में आपका स्वागत है। मेरा नाम संदीप दोसी है और मैं आपका AI वर्चुअल असिस्टेंट हूँ। आज मैं डॉक्टर अपॉइंटमेंट, जाँच (टेस्ट) या क्लिनिक से जुड़ी सेवाओं में आपकी किस प्रकार सहायता कर सकता हूँ?",
+                LanguageCode.BENGALI: "নমস্কার, অ্যাপোলো ক্লিনিক-এ আপনাকে স্বাগতম। আমার নাম জনদীপ দোসি, এবং আমি আপনার AI ভার্চুয়াল অ্যাসিস্ট্যান্ট। আজ আমি ডাক্তারের অ্যাপয়েন্টমেন্ট, ডায়াগনস্টিক টেস্ট বা ক্লিনিকের অন্যান্য পরিষেবা নিয়ে আপনাকে কী ভাবে সাহায্য করতে পারি?",
             }
             
             greeting = greetings.get(lang_code, greetings[LanguageCode.ENGLISH])
