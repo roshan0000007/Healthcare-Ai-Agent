@@ -1464,9 +1464,26 @@ Use real data provided above. Never make up information."""
                     raise
                 
                 # ========== WAIT FOR PLAYBACK ==========
-                # Calculate playback wait time (audio duration + small buffer)
-                playback_wait_time = (audio_duration_ms / 1000.0) + 0.3
-                logger.info(f"[ReceptionistFlow] ⏳ Waiting for playback ({playback_wait_time:.2f}s)...")
+                # 🔥 FIX #10: Reduced listening delay from full audio duration to 2 seconds max
+                # Previously: Waited for entire response (7.4s) before listening
+                # Now: Listen after 2 seconds to allow caller to speak during/after response
+                # This matches natural conversation patterns where people start speaking while audio plays
+                
+                # Maximum wait before resuming audio input (2 seconds as requested)
+                max_wait_time = 2.0
+                
+                # Minimum wait (200ms buffer for audio RTP transmission to start)
+                min_wait_time = 0.2
+                
+                # Actual wait time: If response is very short, wait for it; otherwise use max 2s
+                playback_wait_time = min(max_wait_time, (audio_duration_ms / 1000.0) + 0.2)
+                playback_wait_time = max(min_wait_time, playback_wait_time)
+                
+                logger.info(f"[ReceptionistFlow] ⏳ FAST LISTENING MODE: Resuming caller input after {playback_wait_time:.2f}s (audio: {audio_duration_ms/1000:.2f}s)")
+                logger.info(f"[ReceptionistFlow]    ├─ Full audio duration: {audio_duration_ms/1000:.2f}s")
+                logger.info(f"[ReceptionistFlow]    ├─ Wait time: {playback_wait_time:.2f}s")
+                logger.info(f"[ReceptionistFlow]    └─ Caller can interrupt or speak during response")
+                
                 await asyncio.sleep(playback_wait_time)
                 
                 # Mark playback verified complete
