@@ -210,7 +210,29 @@ WEBRTC_NS_ENABLED = os.getenv('WEBRTC_NS_ENABLED', 'false').lower() == 'true'
 # ============================================================
 CLIENT_BUSINESS_NAME = os.getenv('CLIENT_BUSINESS_NAME', 'Apollo Clinic')
 CLIENT_DEFAULT_LANGUAGE = os.getenv('CLIENT_DEFAULT_LANGUAGE', 'en')
-CLIENT_GREETING = os.getenv('CLIENT_GREETING', 'Good [Morning/Afternoon/Evening]! Thank you for contacting Apollo Clinic. My name is Sandeep Dosi, your AI Virtual Assistant. How may I assist you today with doctor appointments, diagnostic tests, or clinic services?')
+
+# 🔥 Dynamic greeting with Indian IST time-based greeting
+def get_time_based_greeting():
+    """Generate time-based greeting in English with IST timezone"""
+    from datetime import datetime
+    import pytz
+    
+    # IST timezone (UTC+5:30)
+    ist = pytz.timezone('Asia/Kolkata')
+    current_time_ist = datetime.now(ist)
+    hour = current_time_ist.hour
+    
+    # Determine greeting based on time
+    if 5 <= hour < 12:
+        time_greeting = "Good Morning"
+    elif 12 <= hour < 17:
+        time_greeting = "Good Afternoon"
+    else:
+        time_greeting = "Good Evening"
+    
+    return f"{time_greeting}! Thank you for contacting Apollo Clinic. My name is Sandeep Dosi, your AI Virtual Assistant. How may I assist you today with doctor appointments, diagnostic tests, or clinic services?"
+
+CLIENT_GREETING = os.getenv('CLIENT_GREETING', get_time_based_greeting())
 CLIENT_CLOSING_MESSAGE = os.getenv('CLIENT_CLOSING_MESSAGE', 'Thank you for your time! Our team will be in touch shortly.')
 
 # ============================================================

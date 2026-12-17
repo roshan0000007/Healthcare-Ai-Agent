@@ -614,10 +614,13 @@ async def _transcribe_utterance(stt_manager, call_id: str, audio_data: bytes) ->
             # 🔥 FIX #5: Apply caller voice isolation checks
             from ..stt.stt_detection_engine import CallerVoiceIsolator
             
+            # Get language from session for VAD analysis
+            lang = session.language if session else "en"
+            
             # Get audio data for VAD analysis
             vad_confidence = CallerVoiceIsolator.detect_vad_confidence(
                 transcript=result.text,
-                language=language,
+                language=lang,
                 audio_data=audio_data,  # Pass raw audio for spectral analysis
                 sample_rate=8000  # RTP audio is 8kHz
             )
