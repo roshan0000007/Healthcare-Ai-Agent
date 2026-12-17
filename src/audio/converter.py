@@ -8,12 +8,6 @@ CRITICAL FIXES:
 - Encode to µ-law via audioop.lin2ulaw (PROPER ITU-T G.711 codec)
 - Handle 20ms RTP frames (160 bytes at 8kHz)
 - DTMF prompts: Ensure always µ-law 8kHz with proper codec
-
-🔥 FIX #6: Audio Format Misdetection
-- Added AudioFormat dataclass to track: codec, sample_rate, channels, bit_depth
-- Replace ambiguous byte-alignment detection with explicit checks
-- Update all callers to pass metadata (not just heuristics)
-- Reject unknown formats safely instead of silently decoding
 """
 
 import io
@@ -22,87 +16,51 @@ import struct
 import audioop
 import logging
 from typing import Optional
-from dataclasses import dataclass
 import math
 
 log = logging.getLogger(__name__)
-
-
-@dataclass
-class AudioFormat:
-    """🔥 FIX #6: Explicit audio format metadata to prevent misdetection
-    
-    Tracks codec, sample rate, channels, and bit depth explicitly.
-    Prevents ambiguous format confusion (e.g., PCM16 vs µ-law).
-    """
-    codec: str  # 'wav', 'raw_pcm', 'ulaw_8k', or 'unknown'
-    sample_rate: int  # Hz
-    channels: int  # 1 (mono) or 2 (stereo)
-    bit_depth: int  # 8 or 16
-    
-    def __str__(self):
-        return f"{self.codec} @ {self.sample_rate}Hz {self.channels}ch {self.bit_depth}-bit"
-    
-    def __repr__(self):
-        return f"AudioFormat({self.codec}, {self.sample_rate}Hz, {self.channels}ch, {self.bit_depth}-bit)"
 
 RTP_FRAME_SIZE = 160  # 20ms at 8000 Hz = 160 samples = 160 bytes µ-law
 RTP_SILENCE_BYTE = 0xFF  # µ-law silence (all bits set)
 
 
-def detect_audio_format(audio_data: bytes) -> AudioFormat:
-    """🔥 FIX #6: Detect audio format with explicit metadata
-    
-    Returns AudioFormat dataclass with explicit codec, sample_rate, channels, bit_depth.
-    Avoids ambiguous byte-alignment heuristics that confuse PCM16 with µ-law.
-    
-    Key distinction:
-    - µ-law: Pre-encoded, 160-byte aligned (RTP frames @ 8kHz)
-    - PCM16: Raw samples from TTS, even byte count (not necessarily 160-aligned)
+def detect_audio_format(audio_data: bytes) -> tuple:
+    """
+    Detect audio format: WAV, raw PCM 16-bit mono, pre-encoded µ-law, or unknown
     
     Returns:
-        AudioFormat with format_type, sample_rate, channels, bit_depth
+        (format_type, sample_rate, channels, bit_depth)
         format_type: 'wav', 'raw_pcm', 'ulaw_8k', or 'unknown'
         sample_rate: Detected or assumed (default 16000 for raw PCM, 8000 for µ-law)
         channels: 1 (mono) or 2 (stereo), default 1 for raw/µ-law
         bit_depth: 16 (assumed for raw PCM), 8 (for µ-law)
     """
     if not audio_data or len(audio_data) < 4:
-        log.warning(f"[CODEC-DETECT] ⚠️ Audio data too short for detection: {len(audio_data) if audio_data else 0} bytes")
-        return AudioFormat('unknown', 0, 0, 0)
+        return ('unknown', 0, 0, 0)
     
-    # Check for WAV magic number (RIFF header)
-    if audio_data.startswith(b'RIFF') and len(audio_data) > 12 and audio_data[8:12] == b'WAVE':
-        log.debug(f"[CODEC-DETECT] ✅ Detected WAV format (RIFF header): {len(audio_data)} bytes")
-        return AudioFormat('wav', 0, 0, 0)  # Will parse header later in wav_to_ulaw_8k
+    # Check for WAV magic number
+    if audio_data.startswith(b'RIFF') and audio_data[8:12] == b'WAVE':
+        return ('wav', 0, 0, 0)  # Will parse header later
     
-    # 🔥 FIX #6: Improved µ-law detection with explicit checks
+    # 🔥 CRITICAL FIX: Improved µ-law detection
     # Pre-encoded µ-law characteristics:
-    # 1. MUST be divisible by 160 bytes (RTP frame @ 8kHz = 160 samples/20ms)
+    # 1. Exactly divisible by 160 bytes (RTP frame @ 8kHz = 160 samples/20ms)
     # 2. Reasonable size for pre-recorded audio (< 2MB, not streaming)
     # 3. DO NOT use byte-range check (all(0 <= b <= 0xFF)) - this ALWAYS TRUE for PCM too!
     #    PCM 16-bit samples also have byte values 0-255 when viewed as bytes
-    # 4. This prevents the "blurry audio" bug where PCM16 was misdetected as µ-law
     
-    if len(audio_data) >= 160 and len(audio_data) <= 2097152:  # 2MB max for pre-recorded
-        # Check if divisible by 160 (RTP frame boundary)
-        if len(audio_data) % 160 == 0:
-            log.debug(f"[CODEC-DETECT] ✅ Detected pre-encoded µ-law (160-byte RTP aligned): {len(audio_data)} bytes ({len(audio_data)//160} frames @ 8kHz)")
-            # µ-law: 1 byte = 1 sample @ 8kHz
-            return AudioFormat('ulaw_8k', 8000, 1, 8)
-        else:
-            # Not 160-aligned, so must be raw PCM
-            log.debug(f"[CODEC-DETECT] 📊 Not 160-byte aligned ({len(audio_data) % 160} bytes remainder), checking for raw PCM...")
+    # This PREVENTS the blurry audio bug where PCM was misdetected as µ-law
+    if (len(audio_data) >= 160 and len(audio_data) <= 2097152 and  # 2MB max for pre-recorded
+        len(audio_data) % 160 == 0):
+        log.debug(f"[CODEC-DETECT] ✅ Detected pre-encoded µ-law (160-byte aligned): {len(audio_data)} bytes ({len(audio_data)//160} frames)")
+        return ('ulaw_8k', 8000, 1, 8)
     
-    # Heuristic: if data looks like raw PCM (even length for 16-bit samples)
-    # Assume raw 16-bit PCM mono at 16kHz (Sarvam TTS default)
-    if len(audio_data) % 2 == 0 and len(audio_data) >= 160:  # At least 10ms @ 8kHz
-        log.debug(f"[CODEC-DETECT] ✅ Detected raw PCM (even byte count): assuming 16000Hz, 1ch, 16-bit")
-        return AudioFormat('raw_pcm', 16000, 1, 16)
+    # Heuristic: if data looks like PCM (reasonable size, even length for 16-bit)
+    # Assume raw 16-bit PCM mono at 16kHz (Sarvam default)
+    if len(audio_data) % 2 == 0 and len(audio_data) >= 160:  # At least 10ms
+        return ('raw_pcm', 16000, 1, 16)  # Assume 16kHz mono 16-bit
     
-    # Could not detect format
-    log.warning(f"[CODEC-DETECT] ⚠️ Unknown audio format: {len(audio_data)} bytes, odd byte count, not WAV, not RTP-aligned")
-    return AudioFormat('unknown', 0, 0, 0)
+    return ('unknown', 0, 0, 0)
 
 
 def pcm16_to_ulaw_8k(pcm_data: bytes, input_sample_rate: int = 16000, 
@@ -247,10 +205,6 @@ def wav_to_ulaw_8k(wav_bytes: bytes) -> bytes:
     - Encodes to µ-law via audioop.lin2ulaw
     - Returns µ-law bytes ready for RTP
     
-    🔥 FIX #6: Uses explicit AudioFormat metadata
-    - Replaces ambiguous byte-alignment heuristics
-    - Rejects unknown formats safely
-    
     Args:
         wav_bytes: WAV file bytes OR raw 16-bit PCM audio
         
@@ -263,12 +217,12 @@ def wav_to_ulaw_8k(wav_bytes: bytes) -> bytes:
     if not wav_bytes or len(wav_bytes) < 4:
         raise ValueError(f"Audio data too short: {len(wav_bytes) if wav_bytes else 0} bytes")
     
-    # Detect format using explicit AudioFormat
-    audio_format = detect_audio_format(wav_bytes)
+    # Detect format
+    format_type, hint_rate, hint_ch, hint_depth = detect_audio_format(wav_bytes)
     
-    log.info(f"[CODEC-INPUT] 🔥 FIX #6: Detected format: {audio_format} ({len(wav_bytes)} bytes)")
+    log.info(f"[CODEC-INPUT] Detected format: {format_type} ({len(wav_bytes)} bytes)")
     
-    if audio_format.codec == 'wav':
+    if format_type == 'wav':
         # Parse WAV header and extract PCM
         try:
             wav_file = io.BytesIO(wav_bytes)
@@ -305,19 +259,18 @@ def wav_to_ulaw_8k(wav_bytes: bytes) -> bytes:
         except wave.Error as e:
             raise ValueError(f"Invalid WAV file: {e}")
     
-    elif audio_format.codec == 'raw_pcm':
+    elif format_type == 'raw_pcm':
         # Raw 16-bit PCM (assume 16kHz mono from Sarvam)
-        log.info(f"[CODEC-INPUT] ✅ Detected raw PCM: assuming {audio_format.sample_rate}Hz, {audio_format.channels}ch, {audio_format.bit_depth}-bit")
-        return pcm16_to_ulaw_8k(wav_bytes, input_sample_rate=audio_format.sample_rate, input_channels=audio_format.channels)
-    
-    elif audio_format.codec == 'ulaw_8k':
-        # Already encoded as µ-law at 8kHz, return as-is
-        log.info(f"[CODEC-INPUT] ✅ Already encoded as µ-law @ 8kHz, returning as-is")
-        return wav_bytes
+        log.info(f"[CODEC-INPUT] ✅ Detected raw PCM: assuming 16000Hz, 1ch, 16-bit")
+        return pcm16_to_ulaw_8k(wav_bytes, input_sample_rate=16000, input_channels=1)
     
     else:
-        # Unknown format - reject safely
-        raise ValueError(f"🔥 FIX #6: Cannot parse audio format. Got: {audio_format}. Expected: WAV, raw PCM 16-bit, or µ-law 8kHz")
+        # Try to treat as raw PCM and infer parameters
+        log.warning(f"[CODEC-INPUT] ⚠️  Unknown format, trying raw PCM conversion...")
+        try:
+            return pcm16_to_ulaw_8k(wav_bytes, input_sample_rate=16000, input_channels=1)
+        except ValueError as e:
+            raise ValueError(f"Could not parse audio: not WAV, not valid PCM: {e}")
 
 
 def split_into_rtp_frames(audio_data: bytes, frame_size: int = RTP_FRAME_SIZE) -> list:

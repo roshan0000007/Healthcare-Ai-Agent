@@ -36,31 +36,18 @@ class AudioFrame:
 
 
 class AudioBuffer:
-    """Circular audio buffer for streaming audio
-    
-    🔥 FIX #4: Increased buffer capacity for healthcare queries
-    - Previous: 32KB buffer = 2 seconds (too small for detailed medical histories)
-    - Current: 256KB buffer = 16 seconds (supports detailed queries)
-    - Max frames: 100 → 1000 (supports 16+ seconds of RTP frames)
-    
-    Calculation:
-    - Input: PCM16 @ 8kHz = 160 samples/frame × 2 bytes/sample = 320 bytes/frame
-    - 320 bytes/frame × 50 frames/second = 16KB/second
-    - 256KB ÷ 16KB/second = 16 seconds capacity
-    - Healthcare query: "I have high blood pressure for 2 months and want to book a test" = ~8 seconds
-    - Safety margin: 2× = 16 seconds buffer
-    """
+    """Circular audio buffer for streaming audio"""
     
     def __init__(self, 
-                 buffer_size: int = 262144,  # 🔥 UPDATED: 32000 → 262144 (256KB for 16 seconds)
-                 frame_size: int = 320,       # 🔥 UPDATED: 640 → 320 (actual frame size from RTP)
-                 max_frames: int = 1000):     # 🔥 UPDATED: 100 → 1000 frames
+                 buffer_size: int = 32000,
+                 frame_size: int = 640,
+                 max_frames: int = 100):
         """Initialize audio buffer
         
         Args:
-            buffer_size: Total buffer size in bytes (256KB = 16 seconds @ 8kHz)
-            frame_size: Size of each frame in bytes (320 bytes = 20ms @ 8kHz)
-            max_frames: Maximum number of frames to keep in memory (1000 frames = ~20 seconds)
+            buffer_size: Total buffer size in bytes
+            frame_size: Size of each frame in bytes
+            max_frames: Maximum number of frames to keep in memory
         """
         self.buffer_size = buffer_size
         self.frame_size = frame_size
@@ -73,14 +60,7 @@ class AudioBuffer:
         self.total_bytes_written = 0
         self.frame_counter = 0
         
-        # Calculate and log capacity
-        capacity_seconds = (buffer_size / frame_size) / 50  # ~50 frames per second @ 8kHz
-        logger.info(f"[AudioBuffer] 🔥 FIX #4: Initialized with increased capacity:")
-        logger.info(f"[AudioBuffer]    Buffer size: {buffer_size} bytes ({buffer_size/1024:.0f}KB)")
-        logger.info(f"[AudioBuffer]    Frame size: {frame_size} bytes (20ms @ 8kHz)")
-        logger.info(f"[AudioBuffer]    Max frames: {max_frames} (deque limit)")
-        logger.info(f"[AudioBuffer]    Capacity: ~{capacity_seconds:.0f} seconds @ 8kHz")
-        logger.info(f"[AudioBuffer]    Supports healthcare queries up to {capacity_seconds:.0f} seconds")
+        logger.info(f"[AudioBuffer] Initialized: buffer_size={buffer_size}, frame_size={frame_size}, max_frames={max_frames}")
     
     def add_frame(self, audio_data: bytes, sequence_id: str = None) -> bool:
         """Add audio frame to buffer

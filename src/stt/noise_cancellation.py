@@ -382,93 +382,6 @@ class VoiceActivityDetection:
             return False, 0.0
 
 
-class SilenceRemover:
-    """🔥 FIX #2: Removes leading and trailing silence from audio"""
-    
-    def __init__(self, threshold: float = 0.02, frame_size: int = 512):
-        """Initialize silence remover
-        
-        Args:
-            threshold: RMS threshold for silence (0-1)
-            frame_size: Frame size for analysis
-        """
-        self.threshold = threshold
-        self.frame_size = frame_size
-        logger.info(f"[SilenceRemover] Initialized: threshold={threshold}, frame_size={frame_size}")
-    
-    def remove_silence(self, audio_data: bytes, sample_rate: int = 8000) -> Tuple[bytes, dict]:
-        """Remove leading and trailing silence from audio
-        
-        Args:
-            audio_data: Audio bytes (PCM 16-bit)
-            sample_rate: Sample rate in Hz
-        
-        Returns:
-            Tuple of (audio without silence, stats dict)
-        """
-        try:
-            if not audio_data or len(audio_data) < self.frame_size * 2:
-                return audio_data, {'silence_removed': 0, 'original_size': len(audio_data), 'final_size': len(audio_data)}
-            
-            # Convert to numpy array
-            audio_array = np.frombuffer(audio_data, dtype=np.int16).astype(np.float32) / 32768.0
-            
-            # Identify silent frames (RMS < threshold)
-            silent_frames = []
-            for i in range(0, len(audio_array) - self.frame_size, self.frame_size // 2):
-                frame = audio_array[i:i + self.frame_size]
-                if len(frame) < self.frame_size:
-                    continue
-                
-                rms = np.sqrt(np.mean(frame ** 2))
-                is_silent = rms < self.threshold
-                silent_frames.append(is_silent)
-            
-            if not silent_frames:
-                return audio_data, {'silence_removed': 0, 'original_size': len(audio_data), 'final_size': len(audio_data)}
-            
-            # Find first and last speech frame
-            first_speech_idx = 0
-            last_speech_idx = len(silent_frames) - 1
-            
-            for i, is_silent in enumerate(silent_frames):
-                if not is_silent:
-                    first_speech_idx = i
-                    break
-            
-            for i in range(len(silent_frames) - 1, -1, -1):
-                if not silent_frames[i]:
-                    last_speech_idx = i
-                    break
-            
-            # Calculate sample positions
-            first_sample = max(0, first_speech_idx * (self.frame_size // 2))
-            last_sample = min(len(audio_array), (last_speech_idx + 1) * (self.frame_size // 2) + self.frame_size)
-            
-            # Extract speech portion
-            speech_array = audio_array[first_sample:last_sample]
-            
-            # Convert back to int16
-            speech_audio = np.clip(speech_array * 32768, -32768, 32767).astype(np.int16)
-            silence_removed = len(audio_array) - len(speech_array)
-            
-            stats = {
-                'silence_removed': silence_removed,
-                'original_size': len(audio_array),
-                'final_size': len(speech_array),
-                'first_speech_frame': first_speech_idx,
-                'last_speech_frame': last_speech_idx
-            }
-            
-            logger.debug(f"[SilenceRemover] Removed {silence_removed} silent samples (kept {len(speech_array)})")
-            
-            return speech_audio.tobytes(), stats
-        
-        except Exception as e:
-            logger.error(f"[SilenceRemover] Error removing silence: {e}")
-            return audio_data, {'error': str(e), 'original_size': len(audio_data)}
-
-
 class NoiseCancellationPipeline:
     """Complete noise cancellation pipeline"""
     
@@ -476,8 +389,7 @@ class NoiseCancellationPipeline:
                  enable_gate: bool = True,
                  enable_spectral: bool = True,
                  enable_vad: bool = True,
-                 noise_factor: float = 0.8,
-                 enable_silence_removal: bool = True):
+                 noise_factor: float = 0.8):
         """Initialize noise cancellation pipeline
         
         Args:
@@ -485,23 +397,19 @@ class NoiseCancellationPipeline:
             enable_spectral: Enable spectral subtraction
             enable_vad: Enable voice activity detection
             noise_factor: Noise over-subtraction factor
-            enable_silence_removal: Enable leading/trailing silence removal
         """
         self.enable_gate = enable_gate
         self.enable_spectral = enable_spectral
         self.enable_vad = enable_vad
-        self.enable_silence_removal = enable_silence_removal
         
         self.noise_gate = NoiseGate() if enable_gate else None
         self.spectral_subtraction = SpectralSubtraction(noise_factor=noise_factor) if enable_spectral else None
         self.vad = VoiceActivityDetection() if enable_vad else None
-        self.silence_remover = SilenceRemover() if enable_silence_removal else None
         
         logger.info(f"[NoiseCancellationPipeline] Initialized:")
         logger.info(f"  Gate: {enable_gate}")
         logger.info(f"  Spectral: {enable_spectral}")
         logger.info(f"  VAD: {enable_vad}")
-        logger.info(f"  Silence removal: {enable_silence_removal}")
     
     def update_noise_profile(self, audio_data: bytes, sample_rate: int = 16000):
         """Update noise profile from audio
@@ -522,8 +430,6 @@ class NoiseCancellationPipeline:
         - Noise filters must work at 8kHz for correct spectral processing
         - After noise cancellation, resampling to 16kHz happens in STT processor
         
-        🔥 FIX #2: Added silence removal to prevent sending silent utterances to Sarvam
-        
         Args:
             audio_data: Audio bytes (PCM 16-bit)
             sample_rate: Sample rate in Hz (default 8000 for telephony input)
@@ -537,14 +443,7 @@ class NoiseCancellationPipeline:
                 'has_speech': True,
                 'vad_confidence': 1.0,
                 'sample_rate': sample_rate,  # Log the sample rate being used
-                'rejection_reason': None,
             }
-            
-            if not audio_data:
-                stats['has_speech'] = False
-                stats['rejection_reason'] = 'Empty audio'
-                logger.warning(f"[NoiseCancellationPipeline] ⚠️ No audio data received")
-                return audio_data, stats
             
             processed_audio = audio_data
             
@@ -560,29 +459,14 @@ class NoiseCancellationPipeline:
                 processed_audio = self.spectral_subtraction.process(processed_audio, sample_rate)
                 logger.debug(f"[NoiseCancellationPipeline] ✅ Applied spectral subtraction @ {sample_rate}Hz")
             
-            # Step 3: Remove leading/trailing silence (FIX #2)
-            if self.silence_remover:
-                processed_audio, silence_stats = self.silence_remover.remove_silence(processed_audio, sample_rate)
-                stats['silence_removed'] = silence_stats.get('silence_removed', 0)
-                logger.debug(f"[NoiseCancellationPipeline] ✅ Removed leading/trailing silence: {silence_stats.get('silence_removed', 0)} samples")
-            
-            # Step 4: Voice Activity Detection (verify speech present)
+            # Step 3: Voice Activity Detection (verify speech present)
             if self.vad:
                 has_speech, vad_confidence = self.vad.detect(processed_audio, sample_rate)
                 stats['has_speech'] = has_speech
                 stats['vad_confidence'] = vad_confidence
                 
                 if not has_speech:
-                    stats['rejection_reason'] = f'No speech detected (VAD confidence: {vad_confidence:.2f})'
                     logger.warning(f"[NoiseCancellationPipeline] ⚠️ No speech detected @ {sample_rate}Hz (confidence: {vad_confidence:.2f})")
-                    # Return empty signal - will be caught by STT processor
-            
-            # Step 5: Check if audio is too short (less than ~200ms of actual content)
-            min_audio_samples = int(sample_rate * 0.2)  # 200ms @ given sample rate
-            audio_array = np.frombuffer(processed_audio, dtype=np.int16)
-            if len(audio_array) < min_audio_samples:
-                stats['rejection_reason'] = f'Audio too short: {len(audio_array)} samples < {min_audio_samples} samples (200ms)'
-                logger.warning(f"[NoiseCancellationPipeline] ⚠️ Audio too short: {len(audio_array)} samples (< {min_audio_samples} for 200ms @ {sample_rate}Hz)")
             
             stats['processed_size'] = len(processed_audio)
             stats['compression_ratio'] = stats['processed_size'] / stats['original_size'] if stats['original_size'] > 0 else 1.0
@@ -592,14 +476,12 @@ class NoiseCancellationPipeline:
             logger.info(f"[NoiseCancellationPipeline]    Output: {stats['processed_size']} bytes")
             logger.info(f"[NoiseCancellationPipeline]    Has speech: {stats['has_speech']}")
             logger.info(f"[NoiseCancellationPipeline]    VAD confidence: {stats['vad_confidence']:.2f}")
-            if stats['rejection_reason']:
-                logger.info(f"[NoiseCancellationPipeline]    ⚠️ Rejection reason: {stats['rejection_reason']}")
             
             return processed_audio, stats
         
         except Exception as e:
             logger.error(f"[NoiseCancellationPipeline] Error processing audio: {e}", exc_info=True)
-            return audio_data, {'error': str(e), 'rejection_reason': f'Exception: {str(e)}'}
+            return audio_data, {'error': str(e)}
 
 
 # Global instance
@@ -610,7 +492,6 @@ def get_noise_cancellation_pipeline(
     enable_gate: bool = True,
     enable_spectral: bool = True,
     enable_vad: bool = True,
-    enable_silence_removal: bool = True,
     noise_factor: float = 0.8
 ) -> NoiseCancellationPipeline:
     """Get global noise cancellation pipeline instance
@@ -619,7 +500,6 @@ def get_noise_cancellation_pipeline(
         enable_gate: Enable noise gate
         enable_spectral: Enable spectral subtraction
         enable_vad: Enable voice activity detection
-        enable_silence_removal: Enable leading/trailing silence removal (FIX #2)
         noise_factor: Noise over-subtraction factor
     
     Returns:
@@ -632,7 +512,6 @@ def get_noise_cancellation_pipeline(
             enable_gate=enable_gate,
             enable_spectral=enable_spectral,
             enable_vad=enable_vad,
-            enable_silence_removal=enable_silence_removal,
             noise_factor=noise_factor
         )
     
@@ -643,7 +522,6 @@ def init_noise_cancellation_pipeline(
     enable_gate: bool = True,
     enable_spectral: bool = True,
     enable_vad: bool = True,
-    enable_silence_removal: bool = True,
     noise_factor: float = 0.8
 ) -> NoiseCancellationPipeline:
     """Initialize global noise cancellation pipeline
@@ -652,7 +530,6 @@ def init_noise_cancellation_pipeline(
         enable_gate: Enable noise gate
         enable_spectral: Enable spectral subtraction
         enable_vad: Enable voice activity detection
-        enable_silence_removal: Enable leading/trailing silence removal (FIX #2)
         noise_factor: Noise over-subtraction factor
     
     Returns:
@@ -664,7 +541,6 @@ def init_noise_cancellation_pipeline(
         enable_gate=enable_gate,
         enable_spectral=enable_spectral,
         enable_vad=enable_vad,
-        enable_silence_removal=enable_silence_removal,
         noise_factor=noise_factor
     )
     
