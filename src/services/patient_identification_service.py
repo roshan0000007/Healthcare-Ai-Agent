@@ -130,7 +130,7 @@ class PatientIdentificationService:
                             name=name,
                             mobile=mobile_e164,
                             is_new=False,
-                            message=f"Welcome back, {name}!"
+                            message=f"Thank you for contacting Apollo Clinic. My name is Sandeep Dosi, your AI Virtual Assistant."
                         )
                     else:
                         logger.info(

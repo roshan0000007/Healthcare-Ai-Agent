@@ -353,9 +353,9 @@ class PatientLookupService:
             return ""
         
         greetings = {
-            'en': f"Welcome back, {patient.name}! We have your profile on file.",
-            'hi': f"स्वागत है {patient.name}! हमारे पास आपका प्रोफाइल है।",
-            'bn': f"স্বাগতম {patient.name}! আমাদের কাছে আপনার প্রোফাইল আছে।",
+            'en': f"Thank you for contacting Apollo Clinic. My name is Sandeep Dosi, your AI Virtual Assistant. We have your profile on file.",
+            'hi': f"अपोलो क्लिनिक में आपका स्वागत है। मेरा नाम संदीप दोसी है और मैं आपका AI वर्चुअल असिस्टेंट हूँ। हमारे पास आपका प्रोफाइल है।",
+            'bn': f"অ্যাপোলো ক্লিনিক-এ আপনাকে স্বাগতম। আমার নাম জনদীপ দোসি এবং আমি আপনার AI ভার্চুয়াল অ্যাসিস্ট্যান্ট। আমাদের কাছে আপনার প্রোফাইল আছে।",
         }
         
         return greetings.get(language, greetings['en'])

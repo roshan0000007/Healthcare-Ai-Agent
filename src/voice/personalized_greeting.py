@@ -31,17 +31,17 @@ class PersonalizedGreetingConfig:
     """Configuration for personalized greetings by language"""
     
     # English greetings
-    # 🔥 FIX E2: Shortened greeting from 163 chars to <90 chars to reduce TTS latency
-    EN_PERSONALIZED = "Welcome back, {patient_name}! What can I help with today?"
-    EN_GENERIC = "Welcome to Apollo Healthcare. How can I help you?"
+    # 🔥 UPDATED: Apollo Clinic standard greeting with Sandeep Dosi
+    EN_PERSONALIZED = "Thank you for contacting Apollo Clinic. My name is Sandeep Dosi, your AI Virtual Assistant. How may I assist you today with doctor appointments, diagnostic tests, or clinic services?"
+    EN_GENERIC = "Thank you for contacting Apollo Clinic. My name is Sandeep Dosi, your AI Virtual Assistant. How may I assist you today with doctor appointments, diagnostic tests, or clinic services?"
     
-    # Hindi greetings (shortened for latency)
-    HI_PERSONALIZED = "स्वागत है, {patient_name}! मैं आपकी क्या सहायता कर सकती हूँ?"
-    HI_GENERIC = "Apollo Healthcare में आपका स्वागत है। मैं आपकी क्या सहायता कर सकती हूँ?"
+    # Hindi greetings (Apollo Clinic standard)
+    HI_PERSONALIZED = "अपोलो क्लिनिक में आपका स्वागत है। मेरा नाम संदीप दोसी है और मैं आपका AI वर्चुअल असिस्टेंट हूँ। आज मैं डॉक्टर अपॉइंटमेंट, जाँच (टेस्ट) या क्लिनिक से जुड़ी सेवाओं में आपकी किस प्रकार सहायता कर सकता हूँ?"
+    HI_GENERIC = "अपोलो क्लिनिक में आपका स्वागत है। मेरा नाम संदीप दोसी है और मैं आपका AI वर्चुअल असिस्टेंट हूँ। आज मैं डॉक्टर अपॉइंटमेंट, जाँच (टेस्ट) या क्लिनिक से जुड़ी सेवाओं में आपकी किस प्रकार सहायता कर सकता हूँ?"
     
-    # Bengali greetings (shortened for latency)
-    BN_PERSONALIZED = "স্বাগতম, {patient_name}! আমি আপনাকে কীভাবে সাহায্য করতে পারি?"
-    BN_GENERIC = "Apollo Healthcare-এ স্বাগতম। আমি আপনাকে কীভাবে সাহায্য করতে পারি?"
+    # Bengali greetings (Apollo Clinic standard)
+    BN_PERSONALIZED = "নমস্কার, অ্যাপোলো ক্লিনিক-এ আপনাকে স্বাগতম। আমার নাম জনদীপ দোসি, এবং আমি আপনার AI ভার্চুয়াল অ্যাসিস্ট্যান্ট। আজ আমি ডাক্তারের অ্যাপয়েন্টমেন্ট, ডায়াগনস্টিক টেস্ট বা ক্লিনিকের অন্যান্য পরিষেবা নিয়ে আপনাকে কী ভাবে সাহায্য করতে পারি?"
+    BN_GENERIC = "নমস্কার, অ্যাপোলো ক্লিনিক-এ আপনাকে স্বাগতম। আমার নাম জনদীপ দোসি, এবং আমি আপনার AI ভার্চুয়াল অ্যাসিস্ট্যান্ট। আজ আমি ডাক্তারের অ্যাপয়েন্টমেন্ট, ডায়াগনস্টিক টেস্ট বা ক্লিনিকের অন্যান্য পরিষেবা নিয়ে আপনাকে কী ভাবে সাহায্য করতে পারি?"
 
 
 class PersonalizedGreetingGenerator:

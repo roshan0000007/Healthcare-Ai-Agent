@@ -80,13 +80,13 @@ RULES:
                     next_prompt=next_question['prompt'] if next_question else 'All details collected'
                 )
             else:
-                greeting = f"Welcome back, {state.patient_name}! We have your profile on file."
+                greeting = f"Thank you for contacting Apollo Clinic. My name is Sandeep Dosi, your AI Virtual Assistant. We have your profile on file."
                 booking_context = f"""
 🎯 BOOKING WORKFLOW: EXISTING PATIENT
 {greeting}
 
 NEXT STEP: Transition directly to asking about which test/package they want to book.
-TONE: Warm, acknowledge them by name, then proceed to service selection.
+TONE: Professional, acknowledge them, then proceed to service selection.
 """
         
         elif state.phase == BookingPhase.SERVICE_SELECTION:

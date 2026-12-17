@@ -486,10 +486,10 @@ class CallHandler:
                                 await media_session.send_audio_response(welcome_audio)
                                 log.info(f"[CallHandler] ✅ Welcome message sent successfully")
                                 
-                                # Calculate wait time: 1 second per ~8000 bytes for 8kHz µ-law
+                                # Calculate wait time: 1 second only for DTMF menu to play
                                 welcome_duration_sec = max(len(welcome_audio) / 8000, 2.0)  # At least 2 seconds
-                                total_wait = welcome_duration_sec + 1.0  # Add 1 second pause
-                                log.info(f"[CallHandler] ⏱️  PHASE 1 WAIT: {total_wait:.1f}s (audio duration: {welcome_duration_sec:.1f}s + 1.0s pause)")
+                                total_wait = 1.0  # Wait only 1 second before DTMF menu
+                                log.info(f"[CallHandler] ⏱️  PHASE 1 WAIT: {total_wait:.1f}s (waiting for DTMF menu to play)")
                                 await asyncio.sleep(total_wait)
                                 log.info(f"[CallHandler] ⏰ Welcome playback completed, proceeding to DTMF menu...")
                                 
