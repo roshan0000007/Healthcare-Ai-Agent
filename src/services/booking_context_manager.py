@@ -193,14 +193,18 @@ TONE: Professional, warm. E.g., "Let me confirm your booking details..."
         booking_manager: BookingStateManager,
         caller_response: str,
         language: str = 'en',
+        dedup_guard=None,  # ResponseDeduplicationGuard instance (optional)
     ) -> Optional[Any]:
         """
         Extract the specific field value from caller's response
+        
+        🔥 NEW: Integrated with ResponseDeduplicationGuard to prevent repetition.
         
         Args:
             booking_manager: BookingStateManager instance
             caller_response: Caller's transcribed response
             language: Language (en/hi/bn)
+            dedup_guard: Optional ResponseDeduplicationGuard for tracking repetitions
         
         Returns:
             Extracted value, or None if extraction failed

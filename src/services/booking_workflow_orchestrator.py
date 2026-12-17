@@ -530,6 +530,12 @@ class BookingWorkflowOrchestrator:
                 
                 manager.advance_phase(BookingPhase.BOOKING_COMPLETE)
                 
+                # 🔥 NEW: Export booking to Google Sheets
+                BookingWorkflowOrchestrator._export_to_google_sheets_async(
+                    result.to_dict() if hasattr(result, 'to_dict') else result.details,
+                    manager
+                )
+                
                 # Return success with all details
                 return True, result.booking_ref, {
                     'booking_id': result.booking_id,
@@ -782,3 +788,77 @@ class BookingWorkflowOrchestrator:
 def get_booking_workflow_orchestrator() -> BookingWorkflowOrchestrator:
     """Get singleton instance"""
     return BookingWorkflowOrchestrator()
+
+    @staticmethod
+    def _export_to_google_sheets_async(booking_details: Dict[str, Any], manager: BookingStateManager):
+        """
+        Export booking to Google Sheets asynchronously (non-blocking).
+        
+        🔥 ASYNC OPERATION: Doesn't block the booking confirmation response.
+        Uses threading to send data in background.
+        
+        Args:
+            booking_details: Booking details from persistence result
+            manager: BookingStateManager with all collected data
+        """
+        import asyncio
+        import threading
+        from ..config import Config
+        from .google_sheets_booking_exporter import GoogleSheetsBookingExporter
+        
+        def export_in_background():
+            """Background export function"""
+            try:
+                # Get webhook URL from config
+                webhook_url = getattr(Config, 'GOOGLE_SHEETS_WEBHOOK_URL', None)
+                
+                if not webhook_url:
+                    logger.warning(f"[BookingOrch] ⚠️  No Google Sheets webhook configured - skipping export")
+                    return
+                
+                logger.info(f"[BookingOrch] 🔄 Starting background Google Sheets export...")
+                
+                # Prepare export data
+                export_data = GoogleSheetsBookingExporter.prepare_booking_export_data(
+                    booking_details=booking_details,
+                    manager=manager,
+                    call_data={
+                        'call_duration': 0,  # Can be calculated if available
+                        'call_language': manager.state.language,
+                    }
+                )
+                
+                # Create exporter and export
+                exporter = GoogleSheetsBookingExporter(webhook_url=webhook_url)
+                
+                # Run async operation in new event loop (since we're in a thread)
+                loop = asyncio.new_event_loop()
+                asyncio.set_event_loop(loop)
+                
+                try:
+                    success = loop.run_until_complete(exporter.export_booking(export_data))
+                    
+                    if success:
+                        logger.info(f"[BookingOrch] ✅ Google Sheets export completed successfully")
+                        logger.info(f"[BookingOrch]    Booking Ref: {booking_details.get('booking_ref')}")
+                    else:
+                        logger.warning(f"[BookingOrch] ⚠️  Google Sheets export failed")
+                        logger.warning(f"[BookingOrch]    Booking Ref: {booking_details.get('booking_ref')}")
+                        logger.warning(f"[BookingOrch]    Will retry on next background job")
+                
+                finally:
+                    loop.run_until_complete(exporter.close())
+                    loop.close()
+            
+            except Exception as e:
+                logger.error(f"[BookingOrch] ❌ Background export error: {str(e)}")
+                logger.error(f"[BookingOrch]    Booking Ref: {booking_details.get('booking_ref')}")
+                import traceback
+                logger.error(f"[BookingOrch]    Traceback: {traceback.format_exc()}")
+        
+        # Launch in background thread (don't wait for it)
+        thread = threading.Thread(target=export_in_background, daemon=True)
+        thread.start()
+        
+        logger.info(f"[BookingOrch] 🚀 Background Google Sheets export thread started")
+        logger.info(f"[BookingOrch]    Booking Ref: {booking_details.get('booking_ref')}")
