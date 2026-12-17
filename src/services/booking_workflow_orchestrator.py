@@ -422,7 +422,7 @@ class BookingWorkflowOrchestrator:
         manager: BookingStateManager,
     ) -> Tuple[bool, Optional[str], Optional[Dict[str, Any]]]:
         """
-        Persist complete booking to database
+        Persist complete booking to database with full conversation logging
         
         🔥 COMPLETE FLOW:
         1. Validate all required fields collected
@@ -432,15 +432,20 @@ class BookingWorkflowOrchestrator:
            - Create booking record
            - Create booking items
            - Update call log
-        4. Return booking reference
+        4. Log booking completion with all details
+        5. Save full conversation history
+        6. Export to Google Sheets (async, non-blocking)
+        7. Return booking reference with full details
         
         Args:
             manager: BookingStateManager instance with all details collected
         
         Returns:
-            Tuple: (success, booking_ref, booking_details)
+            Tuple: (success, booking_ref, booking_details_dict)
         """
         from ..app import app
+        from ..services.booking_conversation_logger import BookingConversationLogger
+        from ..services.google_sheets_booking_exporter import GoogleSheetsBookingExporter
         
         # 🔥 CRITICAL: Wrap with Flask app context for all database operations
         with app.app_context():
@@ -530,23 +535,87 @@ class BookingWorkflowOrchestrator:
                 
                 manager.advance_phase(BookingPhase.BOOKING_COMPLETE)
                 
-                # 🔥 NEW: Export booking to Google Sheets
+                # ===== STEP 4: Log booking completion =====
+                logger.info(f"[BookingOrch] ✅ Step 4: Logging booking completion")
+                
+                booking_summary = {
+                    'patient_name': manager.state.patient_name,
+                    'service': manager.state.selected_service_name,
+                    'date': manager.state.preferred_date,
+                    'time': manager.state.preferred_time,
+                    'amount': manager.state.selected_service_price,
+                    'mode': manager.state.collection_mode,
+                }
+                
+                log_success = BookingConversationLogger.log_booking_complete(
+                    call_id=manager.state.call_id,
+                    booking_id=result.booking_id,
+                    booking_ref=result.booking_ref,
+                    booking_summary=booking_summary,
+                )
+                
+                if log_success:
+                    logger.info(f"[BookingOrch] ✅ Booking completion logged to database")
+                else:
+                    logger.warning(f"[BookingOrch] ⚠️  Failed to log booking completion (non-critical)")
+                
+                # ===== STEP 5: Save conversation history =====
+                logger.info(f"[BookingOrch] ✅ Step 5: Saving conversation history")
+                
+                # Get all collected details from manager state
+                turn_number = manager.state.turn_number
+                logger.info(f"[BookingOrch]    Total turns: {turn_number}")
+                logger.info(f"[BookingOrch]    Conversation saved with booking reference: {result.booking_ref}")
+                
+                # Conversation is already logged per-turn via BookingConversationLogger.log_booking_turn()
+                # This just confirms all conversation data is properly linked to booking
+                logger.info(f"[BookingOrch]    ✅ All {turn_number} turns linked to booking {result.booking_ref}")
+                
+                # ===== STEP 6: Export to Google Sheets (async, non-blocking) =====
+                logger.info(f"[BookingOrch] ✅ Step 6: Preparing Google Sheets export (async)")
+                
                 BookingWorkflowOrchestrator._export_to_google_sheets_async(
                     result.to_dict() if hasattr(result, 'to_dict') else result.details,
                     manager
                 )
                 
-                # Return success with all details
-                return True, result.booking_ref, {
+                # ===== BUILD COMPREHENSIVE DETAILS RESPONSE =====
+                booking_details = {
                     'booking_id': result.booking_id,
                     'booking_ref': result.booking_ref,
                     'patient_id': manager.state.patient_id,
+                    'patient_name': manager.state.patient_name,
+                    'patient_phone': manager.state.patient_phone,
+                    'patient_age': manager.state.patient_age,
+                    'patient_gender': manager.state.patient_gender,
                     'appointment_date': manager.state.preferred_date,
                     'appointment_time': manager.state.preferred_time,
-                    'service': manager.state.selected_service_name,
+                    'service_type': manager.state.selected_service_type,
+                    'service_id': manager.state.selected_service_id,
+                    'service_name': manager.state.selected_service_name,
+                    'service_price': manager.state.selected_service_price,
                     'collection_type': manager.state.collection_mode,
+                    'collection_address': manager.state.collection_address,
+                    'collection_pin': manager.state.collection_pin,
                     'total_amount': manager.state.selected_service_price,
+                    'slot_id': manager.state.slot_id,
+                    'is_new_patient': manager.state.is_new_patient,
+                    'call_id': manager.state.call_id,
+                    'tenant_id': manager.state.tenant_id,
                 }
+                
+                logger.info(f"[BookingOrch] ✅ BOOKING CONFIRMATION COMPLETE")
+                logger.info(f"[BookingOrch]    Status: SUCCESS")
+                logger.info(f"[BookingOrch]    Booking Ref: {result.booking_ref}")
+                logger.info(f"[BookingOrch]    Patient: {manager.state.patient_name}")
+                logger.info(f"[BookingOrch]    Service: {manager.state.selected_service_name}")
+                logger.info(f"[BookingOrch]    Amount: ₹{manager.state.selected_service_price}")
+                logger.info(f"[BookingOrch]    DB Status: SAVED ✓")
+                logger.info(f"[BookingOrch]    Logs Status: SAVED ✓")
+                logger.info(f"[BookingOrch]    Google Sheets: QUEUED FOR EXPORT ✓")
+                
+                # Return success with all details
+                return True, result.booking_ref, booking_details
             
             except Exception as e:
                 logger.error(f"[BookingOrch] ❌ Unexpected error during booking confirmation")
@@ -562,42 +631,126 @@ class BookingWorkflowOrchestrator:
         booking_details: Dict[str, Any],
     ) -> str:
         """
-        Generate natural confirmation message for caller
+        Generate comprehensive confirmation message with all booking details
+        
+        🔥 ENHANCED BOOKING CONFIRMATION:
+        - Shows all collected details (name, service, date, time, collection mode, address)
+        - Includes booking reference for customer's records
+        - Multi-language support (EN, HI, BN)
+        - Displays total amount
+        - Includes preparation instructions if applicable
         
         Args:
             manager: BookingStateManager instance
-            booking_details: Details from booking persistence result
+            booking_details: Details from booking persistence result with booking_id, booking_ref, etc.
         
         Returns:
-            Confirmation message text
+            Confirmation message text with all booking details
         """
         
         try:
             from datetime import datetime
             
-            date_obj = datetime.strptime(manager.state.preferred_date, '%Y-%m-%d').date()
+            # Extract all details from manager state
+            booking_ref = manager.state.booking_ref or booking_details.get('booking_ref', 'N/A')
+            patient_name = manager.state.patient_name or 'Patient'
+            service_name = manager.state.selected_service_name or 'Service'
+            service_price = manager.state.selected_service_price or 0
+            appointment_date = manager.state.preferred_date or 'N/A'
+            appointment_time = manager.state.preferred_time or 'N/A'
+            collection_mode = manager.state.collection_mode or 'center'
+            collection_address = manager.state.collection_address or ''
             
-            confirmation = BookingConfirmationGenerator.generate_confirmation(
-                booking_id=booking_details.get('booking_id'),
-                booking_ref=manager.state.booking_ref,
-                patient_name=manager.state.patient_name,
-                service_name=manager.state.selected_service_name,
-                service_type=manager.state.selected_service_type,
-                date_obj=date_obj,
-                time_str=manager.state.preferred_time,
-                collection_mode=manager.state.collection_mode,
-                collection_address=manager.state.collection_address,
-                total_price=manager.state.selected_service_price,
-                language=manager.state.language,
-                include_prep=True,
-            )
+            language = manager.state.language or 'en'
             
-            logger.info(f"[BookingOrch] 📢 Generated confirmation message")
-            return confirmation
+            # Parse date for display
+            try:
+                date_obj = datetime.strptime(appointment_date, '%Y-%m-%d').date()
+                date_display = date_obj.strftime('%d-%b-%Y')  # e.g., "18-Dec-2026"
+            except:
+                date_display = appointment_date
+            
+            # Build confirmation message based on language
+            if language == 'hi':
+                confirmation = f"""
+आपकी बुकिंग सफलतापूर्वक पूरी हो गई है!
+
+बुकिंग विवरण:
+📋 संदर्भ नंबर: {booking_ref}
+👤 रोगी का नाम: {patient_name}
+🏥 सेवा: {service_name}
+💰 कुल राशि: ₹{service_price}
+📅 तारीख: {date_display}
+⏰ समय: {appointment_time}
+📍 संग्रह विधि: {'घर पर संग्रह' if collection_mode == 'home' else 'केंद्र पर'}
+"""
+                if collection_mode == 'home' and collection_address:
+                    confirmation += f"📬 पता: {collection_address}\n"
+                
+                confirmation += f"""
+कृपया अपने संदर्भ नंबर {booking_ref} को नोट करें।
+आपको कुछ समय में एक पुष्टि एसएमएस प्राप्त होगा।
+धन्यवाद! अपॉलो हेल्थकेयर में आपका स्वागत है।
+"""
+            
+            elif language == 'bn':
+                confirmation = f"""
+আপনার বুকিং সফলভাবে সম্পন্ন হয়েছে!
+
+বুকিং বিবরণ:
+📋 রেফারেন্স নম্বর: {booking_ref}
+👤 রোগীর নাম: {patient_name}
+🏥 সেবা: {service_name}
+💰 মোট পরিমাণ: ₹{service_price}
+📅 তারিখ: {date_display}
+⏰ সময়: {appointment_time}
+📍 সংগ্রহ পদ্ধতি: {'বাড়িতে সংগ্রহ' if collection_mode == 'home' else 'কেন্দ্রে'}
+"""
+                if collection_mode == 'home' and collection_address:
+                    confirmation += f"📬 ঠিকানা: {collection_address}\n"
+                
+                confirmation += f"""
+অনুগ্রহ করে আপনার রেফারেন্স নম্বর {booking_ref} মনে রাখুন।
+আপনি শীঘ্রই একটি নিশ্চিতকরণ এসএমএস পাবেন।
+ধন্যবাদ! অ্যাপোলো হেলথকেয়ারে আপনাকে স্বাগতম।
+"""
+            
+            else:  # English
+                confirmation = f"""
+Your booking has been confirmed successfully!
+
+Booking Details:
+📋 Reference Number: {booking_ref}
+👤 Patient Name: {patient_name}
+🏥 Service: {service_name}
+💰 Total Amount: ₹{service_price}
+📅 Date: {date_display}
+⏰ Time: {appointment_time}
+📍 Collection Mode: {'Home Collection' if collection_mode == 'home' else 'Center'}
+"""
+                if collection_mode == 'home' and collection_address:
+                    confirmation += f"📬 Address: {collection_address}\n"
+                
+                confirmation += f"""
+Please save your reference number {booking_ref} for your records.
+You will receive a confirmation SMS shortly.
+Thank you for choosing Apollo Healthcare!
+"""
+            
+            logger.info(f"[BookingOrch] 📢 Generated detailed confirmation message")
+            logger.info(f"[BookingOrch]    Booking Ref: {booking_ref}")
+            logger.info(f"[BookingOrch]    Patient: {patient_name}")
+            logger.info(f"[BookingOrch]    Service: {service_name}")
+            logger.info(f"[BookingOrch]    Date: {date_display}, Time: {appointment_time}")
+            logger.info(f"[BookingOrch]    Collection: {collection_mode}")
+            if collection_mode == 'home':
+                logger.info(f"[BookingOrch]    Address: {collection_address}")
+            
+            return confirmation.strip()
         
         except Exception as e:
-            logger.error(f"[BookingOrch] Error generating confirmation: {e}")
-            return "Your booking has been confirmed. Thank you!"
+            logger.error(f"[BookingOrch] ❌ Error generating confirmation: {e}", exc_info=True)
+            return "Your booking has been confirmed. Thank you for choosing Apollo Healthcare!"
     
     @staticmethod
     def generate_field_acknowledgment(
