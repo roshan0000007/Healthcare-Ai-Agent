@@ -84,6 +84,10 @@ class ConversationContext:
     last_question_hash: str = None  # Hash of last question to detect repetition
     skip_next_repetition: bool = False  # Flag to skip next identical question
     
+    # 🔥 FIX #9: Add suggestion phase tracking to avoid false repetition detection
+    suggestion_phase_active: bool = False  # Flag when in service suggestion phase
+    suggestion_attempts: int = 0  # Count of suggestion attempts for current field
+    
     def to_dict(self) -> Dict[str, Any]:
         """Convert context to dictionary for logging"""
         return {
@@ -96,6 +100,8 @@ class ConversationContext:
             'full_text': self.full_conversation_text,
             'previous_question': self.previous_question,  # 🔥 FIX #8: Include state tracking
             'clarification_count': self.clarification_count,
+            'suggestion_phase_active': self.suggestion_phase_active,  # 🔥 FIX #9: Track suggestion phase
+            'suggestion_attempts': self.suggestion_attempts,
         }
 
 
@@ -405,18 +411,51 @@ class ReceptionistFlow:
                         if field_data and field_data.get('needs_suggestions'):
                             logger.info(f"[ReceptionistFlow] 💡 Service not recognized - providing service suggestions")
                             
+                            # Mark that we're in suggestion phase
+                            self.context.suggestion_phase_active = True
+                            self.context.suggestion_attempts += 1
+                            
                             # Get suggested services based on original input or booking intent
                             from ..vector_db import VectorDatabase
+                            from ..services.booking_context_manager import BookingContextManager
                             
                             original_input = field_data.get('original_input', response_text)
+                            
+                            # 🔥 FIX #4: Try Vector DB with broader n_results
+                            logger.info(f"[ReceptionistFlow]    Attempting Vector DB search for: '{original_input}'")
                             suggestions = VectorDatabase.search_services(
                                 query=original_input,
                                 language=self.language,
-                                n_results=3
+                                n_results=5  # Request 5, take best 3
                             )
                             
+                            # If Vector DB returns empty, use database fallback
+                            if not suggestions:
+                                logger.warning(f"[ReceptionistFlow] ⚠️  Vector DB returned empty suggestions, using database fallback")
+                                suggestion_text = BookingContextManager.get_service_suggestion_response(
+                                    self.booking_manager,
+                                    self.language
+                                )
+                                
+                                # This response already has service options
+                                logger.info(f"[ReceptionistFlow]    ✅ Using database suggestions: {suggestion_text[:80]}...")
+                                
+                                self.context.conversation_history.append({
+                                    "turn": self.context.turn_count,
+                                    "speaker": "assistant",
+                                    "text": suggestion_text
+                                })
+                                self.context.full_conversation_text += f"Assistant: {suggestion_text}\n"
+                                
+                                # 🔥 FIX #9: Reset question tracking for suggestion phase
+                                self.context.last_question_hash = None
+                                self.context.clarification_count = 0
+                                
+                                await self._synthesize_and_send(suggestion_text, "booking_question")
+                                return suggestion_text
+                            
                             if suggestions:
-                                logger.info(f"[ReceptionistFlow]    ✅ Found {len(suggestions)} service suggestions")
+                                logger.info(f"[ReceptionistFlow]    ✅ Found {len(suggestions)} service suggestions from Vector DB")
                                 
                                 # Build response with service options
                                 if self.language == 'hi':
@@ -426,16 +465,25 @@ class ReceptionistFlow:
                                     preamble = "অনুগ্রহ করে নিম্নলিখিত থেকে নির্বাচন করুন:"
                                     separator = "বা"
                                 else:
-                                    preamble = "Please choose from:"
+                                    preamble = "We offer several tests including:"
                                     separator = "or"
                                 
                                 services_list = []
-                                for i, sug in enumerate(suggestions, 1):
+                                for i, sug in enumerate(suggestions[:3], 1):  # Take top 3
                                     service_name = sug.get('name') or sug.get('text', '')
                                     if service_name:
                                         services_list.append(f"{i}. {service_name}")
                                 
-                                suggestion_text = f"{preamble} {', '.join(services_list)}"
+                                if services_list:
+                                    suggestion_text = f"{preamble} {', '.join(services_list)}. Which would you prefer?"
+                                else:
+                                    # Fallback if service names are missing
+                                    logger.warning(f"[ReceptionistFlow] ⚠️  Vector DB suggestions missing service names, using database fallback")
+                                    suggestion_text = BookingContextManager.get_service_suggestion_response(
+                                        self.booking_manager,
+                                        self.language
+                                    )
+                                
                                 logger.info(f"[ReceptionistFlow] ❓ SUGGESTIONS: {suggestion_text[:80]}...")
                                 
                                 self.context.conversation_history.append({
@@ -445,7 +493,7 @@ class ReceptionistFlow:
                                 })
                                 self.context.full_conversation_text += f"Assistant: {suggestion_text}\n"
                                 
-                                # 🔥 FIX #8: Mark suggestions question as different from original
+                                # 🔥 FIX #9: Reset question tracking for suggestion phase
                                 self.context.last_question_hash = None
                                 self.context.clarification_count = 0
                                 
@@ -453,21 +501,27 @@ class ReceptionistFlow:
                                 await self._synthesize_and_send(suggestion_text, "booking_question")
                                 return suggestion_text
                             else:
-                                # No suggestions found - just ask original question again
-                                logger.warning(f"[ReceptionistFlow] ⚠️  No suggestions found, asking original question")
-                                next_question = BookingWorkflowOrchestrator.get_next_question(self.booking_manager)
-                                if next_question:
-                                    # 🔥 FIX #8: Check if same question asked too many times
-                                    if self._check_and_track_question_repetition(next_question):
-                                        logger.info(f"[ReceptionistFlow] ❓ RE-ASKING: {next_question[:60]}...")
+                                # No suggestions found even with 5 results - escalate gracefully
+                                logger.warning(f"[ReceptionistFlow] ⚠️  No suggestions found after {self.context.suggestion_attempts} attempts, escalating")
+                                
+                                if self.context.suggestion_attempts < 2:
+                                    # First attempt failure - try asking with different phrasing
+                                    logger.info(f"[ReceptionistFlow] 📝 Retrying with different phrasing...")
+                                    next_question = BookingWorkflowOrchestrator.get_next_question(self.booking_manager)
+                                    if next_question:
                                         await self._synthesize_and_send(next_question, "booking_question")
                                         return next_question
-                                    else:
-                                        # Too many repetitions - escalate
-                                        logger.warning(f"[ReceptionistFlow] 🔄 Too many question repetitions, escalating...")
-                                        alt_response = "I'm having trouble understanding which service you need. Let me connect you with our team for assistance."
-                                        await self._synthesize_and_send(alt_response, "booking_error")
-                                        return alt_response
+                                
+                                # Too many failed attempts - graceful escalation
+                                logger.warning(f"[ReceptionistFlow] 🔄 Service suggestion failed after {self.context.suggestion_attempts} attempts, escalating...")
+                                alt_response = "I'm having trouble finding the specific service you're looking for. Let me connect you with our team to help you better."
+                                await self._synthesize_and_send(alt_response, "booking_error")
+                                
+                                # Reset suggestion phase
+                                self.context.suggestion_phase_active = False
+                                self.context.suggestion_attempts = 0
+                                
+                                return alt_response
                         
                         # For other errors, ask same field again
                         logger.info(f"[ReceptionistFlow] ⚠️  Asking field again: {field_name}")

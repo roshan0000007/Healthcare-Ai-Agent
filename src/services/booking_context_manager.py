@@ -589,10 +589,13 @@ TONE: Professional, warm. E.g., "Let me confirm your booking details..."
                 try:
                     from ..models import db, Test, Package
                     
-                    # Get top services from database
-                    popular_tests = db.session.query(Test).filter_by(
-                        tenant_id=booking_manager.state.tenant_id
-                    ).limit(3).all()
+                    # 🔥 FIX #2: Improved database query - get more tests and sort deterministically
+                    popular_tests = db.session.query(Test).filter(
+                        Test.tenant_id == booking_manager.state.tenant_id,
+                        Test.active == True
+                    ).order_by(
+                        Test.name_en.asc()  # Deterministic order
+                    ).limit(4).all()  # Get 4 tests for variety
                     
                     for test in popular_tests:
                         # Use multilingual name if available
@@ -602,10 +605,13 @@ TONE: Professional, warm. E.g., "Let me confirm your booking details..."
                         if name:
                             services.append(name)
                     
-                    # Also get packages
-                    popular_packages = db.session.query(Package).filter_by(
-                        tenant_id=booking_manager.state.tenant_id
-                    ).limit(2).all()
+                    # Also get packages - sort deterministically
+                    popular_packages = db.session.query(Package).filter(
+                        Package.tenant_id == booking_manager.state.tenant_id,
+                        Package.active == True
+                    ).order_by(
+                        Package.name.asc()  # Deterministic order
+                    ).limit(3).all()  # Get 3 packages for variety
                     
                     for pkg in popular_packages:
                         services.append(pkg.name)
