@@ -252,7 +252,8 @@ class ReceptionistFlow:
                     logger.info(f"[ReceptionistFlow]    ├─ Call ID: {self.call_id}")
                     logger.info(f"[ReceptionistFlow]    ├─ Caller number: {actual_caller_number}")
                     logger.info(f"[ReceptionistFlow]    ├─ Tenant ID: {actual_tenant_id}")
-                    logger.info(f"[ReceptionistFlow]    └─ Language: {self.language}")
+                    logger.info(f"[ReceptionistFlow]    ├─ Language: {self.language}")
+                    logger.info(f"[ReceptionistFlow]    └─ Initial input: '{response_text[:60]}...'")
                     
                     self.booking_manager = BookingWorkflowOrchestrator.initialize_booking_session(
                         call_id=self.call_id,
@@ -265,6 +266,34 @@ class ReceptionistFlow:
                     logger.info(f"[ReceptionistFlow]    ├─ Booking manager created")
                     logger.info(f"[ReceptionistFlow]    ├─ Initial phase: {self.booking_manager.state.phase.value}")
                     logger.info(f"[ReceptionistFlow]    └─ Ready to collect: {self.booking_manager.get_next_field_to_collect()}")
+                    
+                    # 🔥 NEW: Try to extract service info from the initial booking intent response
+                    # This prevents asking the user to repeat themselves
+                    logger.info(f"[ReceptionistFlow] 🔥 Attempting to extract service from initial booking intent...")
+                    
+                    from ..services.booking_context_manager import BookingContextManager
+                    initial_service = BookingContextManager.extract_field_from_response(
+                        self.booking_manager, response_text, self.language
+                    )
+                    
+                    if initial_service and not isinstance(initial_service, dict) or (isinstance(initial_service, dict) and initial_service.get('type') != 'SUGGESTIONS_NEEDED'):
+                        # Service was extracted! Skip service selection
+                        if isinstance(initial_service, dict):
+                            logger.info(f"[ReceptionistFlow] ✅ SERVICE EXTRACTED from initial intent: {initial_service.get('name')}")
+                            # Mark service as collected
+                            self.booking_manager.state.selected_service_type = initial_service.get('type')
+                            self.booking_manager.state.selected_service_id = initial_service.get('id')
+                            self.booking_manager.state.selected_service_name = initial_service.get('name')
+                            self.booking_manager.state.selected_service_price = initial_service.get('price')
+                            # Advance to next phase
+                            if self.booking_manager.state.is_new_patient:
+                                self.booking_manager.advance_phase(BookingPhase.PATIENT_DETAILS)
+                            else:
+                                self.booking_manager.advance_phase(BookingPhase.DATE_SELECTION)
+                            logger.info(f"[ReceptionistFlow]    └─ Advanced to phase: {self.booking_manager.state.phase.value}")
+                    else:
+                        # Service not recognized yet, will ask for it
+                        logger.info(f"[ReceptionistFlow] ⚠️  Could not extract service from initial intent, will ask later")
                     
                 except Exception as booking_init_error:
                     logger.error(f"[ReceptionistFlow] ❌ Could not initialize booking: {booking_init_error}", exc_info=True)

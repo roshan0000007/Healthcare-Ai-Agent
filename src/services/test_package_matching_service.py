@@ -223,17 +223,14 @@ class TestPackageMatchingService:
                 'पैकेज', 'टेस्ट', 'बुक', 'करना', 'दो', 'लो', 'दें', 'दिजिए'
             }
             
-            # Extract only non-filler Hindi words from normalized query
+            # Extract only non-filler words from normalized query
             normalized_words = []
             for word in normalized_query.split():
-                # Keep word if it's translated to English OR if it's already English
-                is_translated = any(hindi_word in query_lower and word == english for hindi_word, english in hindi_package_map.items())
-                is_english = not any(ord(c) > 127 for c in word)  # Simple check: English chars have ASCII < 128
-                
-                if word not in hindi_fillers and (is_translated or is_english):
+                # Skip filler words
+                if word not in hindi_fillers:
                     normalized_words.append(word)
             
-            filtered_query = ' '.join(normalized_words)
+            filtered_query = ' '.join(normalized_words) if normalized_words else normalized_query
             logger.debug(f"[ServiceMatch] Filtered query (removed fillers): '{normalized_query}' → '{filtered_query}'")
             
             # Search tests
