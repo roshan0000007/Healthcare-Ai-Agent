@@ -1,0 +1,362 @@
+═══════════════════════════════════════════════════════════════════════════════
+COMPLETE CONVERSATION LIFECYCLE - DATA FLOW
+═══════════════════════════════════════════════════════════════════════════════
+
+PHASE 1: CALL INITIATION
+═══════════════════════════════════════════════════════════════════════════════
+
+Event: on_call_start() triggered by Asterisk
+  ├─ Create CallLog record (dnid, userid, call_id)
+  ├─ Cache caller_number from ARI
+  ├─ Initialize ReceptionistFlow (creates ConversationContext)
+  └─ Start conversation orchestrator
+
+Data Created:
+  ├─ CallLog: id, call_id, dnid, userid, call_arrived_time, call_start_time
+  ├─ ReceptionistFlow.context: call_id, language, turn_count=0, conversation_history=[]
+  └─ ARI Cache: {call_id: {caller_number: "+919999999999"}}
+
+═══════════════════════════════════════════════════════════════════════════════
+PHASE 2: CONVERSATION FLOW
+═══════════════════════════════════════════════════════════════════════════════
+
+Loop for each turn:
+  
+  TURN 1: Greeting + Opening Prompt
+    Assistant: "Hello, thank you for calling Apollo..."
+      ↓ Added to ReceptionistFlow.context
+      ├─ conversation_history = [{turn: 0, speaker: "assistant", text: "..."}]
+      └─ full_conversation_text = "Assistant: Hello...\n"
+
+  TURN 2: Customer Response 1
+    Customer: "I want to book a blood test"
+      ↓ Transcribed by STT Manager
+      ├─ Added to ReceptionistFlow.context
+      ├─ conversation_history = [..., {turn: 1, speaker: "customer", text: "..."}]
+      ├─ full_conversation_text += "Customer: I want to book...\n"
+      ├─ detected_intent = "booking_inquiry" (heuristic: "booking" keyword)
+      └─ STT Session full_transcript = "I want to book a blood test"
+
+  TURN 3: Assistant Response 1
+    Assistant: "Great! We have several packages available..."
+      ↓ Added to ReceptionistFlow.context
+      ├─ conversation_history = [..., {turn: 2, speaker: "assistant", text: "..."}]
+      └─ full_conversation_text += "Assistant: Great!...\n"
+
+  TURN 4: Customer Response 2
+    Customer: "What about basic checkup?"
+      ↓ Transcribed and analyzed
+      ├─ conversation_history = [..., {turn: 3, speaker: "customer", text: "..."}]
+      ├─ context.selected_package = "Basic Checkup" (extracted)
+      ├─ full_conversation_text += "Customer: What about basic checkup?\n"
+      └─ STT Session full_transcript += "What about basic checkup?"
+
+  TURN 5: Assistant Response 2 + Questions
+    Assistant: "Perfect! I'll need your name and phone number..."
+      ↓ Added to ReceptionistFlow.context
+      ├─ conversation_history = [..., {turn: 4, speaker: "assistant", text: "..."}]
+      └─ full_conversation_text += "Assistant: Perfect!...\n"
+
+  TURN 6: Customer Response 3
+    Customer: "I'm John Smith, +919999999999"
+      ↓ Transcribed and parsed
+      ├─ conversation_history = [..., {turn: 5, speaker: "customer", text: "..."}]
+      ├─ context.customer_name = "John Smith" (extracted)
+      ├─ context.customer_phone = "+919999999999" (extracted)
+      └─ full_conversation_text += "Customer: I'm John Smith...\n"
+
+Data at End of Conversation:
+  ReceptionistFlow.context = {
+    call_id: "1797330789.19662",
+    language: "en",
+    turn_count: 6,
+    conversation_history: [
+      {turn: 0, speaker: "assistant", text: "Hello, thank you for calling..."},
+      {turn: 1, speaker: "customer", text: "I want to book a blood test"},
+      {turn: 2, speaker: "assistant", text: "Great! We have several packages..."},
+      {turn: 3, speaker: "customer", text: "What about basic checkup?"},
+      {turn: 4, speaker: "assistant", text: "Perfect! I'll need your name..."},
+      {turn: 5, speaker: "customer", text: "I'm John Smith, +919999999999"},
+    ],
+    full_conversation_text: "Assistant: Hello...\nCustomer: I want...\n[FULL TEXT]",
+    customer_name: "John Smith",
+    customer_phone: "+919999999999",
+    selected_package: "Basic Checkup",
+    appointment_date: "2026-12-20",  # If set
+    preferred_location: "Delhi",      # If set
+  }
+
+═══════════════════════════════════════════════════════════════════════════════
+PHASE 3: CALL END - CONVERSATION PERSISTENCE
+═══════════════════════════════════════════════════════════════════════════════
+
+Event: on_call_end() triggered by Asterisk OR timeout
+
+Step 1: IDEMPOTENCY CHECK
+  ├─ Get session from Redis
+  ├─ Check if "on_call_end_executed" flag = True
+  │   └─ If YES: Skip all processing, return success (prevent duplicate saves)
+  │   └─ If NO: Set flag to True immediately
+  └─ Continue with persistence
+
+Step 2: DATA COLLECTION FROM MULTIPLE SOURCES
+
+  SOURCE 1: CallLog
+    ├─ call_id: "1797330789.19662"
+    ├─ dnid: "7971100726"
+    ├─ userid: 1 (tenant_id)
+    ├─ created_at: 2026-12-15 10:33:10 (call_arrived_time)
+    └─ duration calculation: NOW() - created_at = 76 seconds
+
+  SOURCE 2: ReceptionistFlow.context
+    ├─ call_id: "1797330789.19662"
+    ├─ language: "en"
+    ├─ turn_count: 6
+    ├─ conversation_history: [6 turns as above]
+    ├─ full_conversation_text: "Assistant: Hello...\nCustomer: I want...\n[FULL TEXT]"
+    ├─ customer_name: "John Smith"
+    ├─ customer_phone: "+919999999999"
+    ├─ selected_package: "Basic Checkup"
+    ├─ appointment_date: "2026-12-20"
+    └─ preferred_location: "Delhi"
+
+  SOURCE 3: STT Manager.full_transcript
+    └─ Fallback if context.full_conversation_text unavailable
+
+  SOURCE 4: ARI Cache
+    └─ caller_number: "+919999999999" (actual number from ARI)
+
+Step 3: DATA ANALYSIS
+
+  3.1 SENTIMENT ANALYSIS
+      Function: analyze_sentiment(full_conversation_text, language)
+      
+      Input text: "Hello, thank you for calling... Great! Perfect!..."
+      Language: "en"
+      
+      Logic:
+        ├─ Convert to lowercase
+        ├─ Count positive keywords:
+        │   ├─ "thank" found (1)
+        │   ├─ "great" found (1)
+        │   └─ "perfect" found (1)
+        │   └─ Total: 3 positive
+        ├─ Count negative keywords:
+        │   ├─ None found
+        │   └─ Total: 0 negative
+        └─ Result: dominant_sentiment = "positive" (3 > 0)
+      
+      Returns: ("positive", {"positive": 3, "negative": 0, "dominant": "positive"})
+
+  3.2 INTENT DETECTION
+      Logic:
+        ├─ Check if context.selected_package exists
+        │   └─ YES: set detected_intent = "booking_inquiry"
+        ├─ Check if context.appointment_date exists
+        │   └─ YES: set detected_intent = "appointment_booking"
+        └─ Fallback: detected_intent = "general_query"
+      
+      Result: detected_intent = "booking_inquiry" (package selected)
+      Confidence: 0.95 (high confidence for specific intent)
+
+  3.3 SLOT EXTRACTION
+      Extract customer data into JSON object:
+      
+      extracted_slots = {
+        "customer_name": "John Smith",
+        "customer_phone": "+919999999999",
+        "selected_package": "Basic Checkup",
+        "appointment_date": "2026-12-20",
+        "preferred_location": "Delhi"
+      }
+      
+      (None values removed)
+
+  3.4 KEY INTENTS DETECTION
+      Build array of detected intents:
+      
+      key_intents = []
+      ├─ IF selected_package → append "package_selection" ✓
+      ├─ IF customer_name → append "customer_identified" ✓
+      ├─ IF customer_phone → append "contact_captured" ✓
+      ├─ IF appointment_date → append "appointment_scheduled" ✓
+      └─ IF detected_intent == "booking_inquiry" → append "booking_intent" ✓
+      
+      Result: ["booking_intent", "customer_identified", "contact_captured", 
+               "appointment_scheduled", "package_selection"]
+
+  3.5 MESSAGE COUNTING
+      Count from conversation_history by speaker:
+      
+      ├─ customer_messages = [turn where speaker == "customer"]
+      │   ├─ Turn 1: "I want to book a blood test"
+      │   ├─ Turn 3: "What about basic checkup?"
+      │   └─ Turn 5: "I'm John Smith, +919999999999"
+      │   └─ Total: 3 messages
+      
+      └─ assistant_messages = [turn where speaker == "assistant"]
+          ├─ Turn 0: "Hello, thank you for calling..."
+          ├─ Turn 2: "Great! We have several packages..."
+          ├─ Turn 4: "Perfect! I'll need your name..."
+          └─ Total: 3 messages
+      
+      Results:
+        ├─ total_turns = 6
+        ├─ total_customer_messages = 3
+        └─ total_shubh_messages = 3
+
+Step 4: BUILD COMPLETE RECORD
+
+  ConversationHistory Record = {
+    # Primary Identifiers
+    uuid: "uuid4()",                        # Generated
+    
+    # Call Metadata
+    dnid: "7971100726",                     # From CallLog
+    userid: 1,                              # From CallLog.tenant_id
+    campid: 0,                              # Hardcoded
+    caller_number: "+919999999999",         # From ARI Cache
+    call_id: "1797330789.19662",            # From CallLog
+    
+    # Conversation Content
+    conversation_text: "Assistant: Hello...\nCustomer: I want...\n[FULL TEXT]",
+    
+    # Call Timing
+    call_duration: 76,                      # NOW() - created_at (seconds)
+    call_arrived_time: "2026-12-15 10:33:10",
+    call_start_time: "2026-12-15 10:33:10",
+    call_end_time: "2026-12-15 10:34:27",   # NOW()
+    
+    # NLP Analysis - Intent
+    detected_intent: "booking_inquiry",     # From analysis
+    intent_confidence: 0.95,                # High for specific intent
+    key_intents: ["booking_intent", "customer_identified", "contact_captured", "appointment_scheduled"],
+    
+    # NLP Analysis - Language & Sentiment
+    detected_language: "en",                # From context.language
+    sentiment: null,                        # Per-turn (not set)
+    dominant_sentiment: "positive",         # From sentiment analysis
+    
+    # NLP Analysis - Extracted Data
+    extracted_slots: "{"customer_name":"John Smith","customer_phone":"+919999999999",...}",
+    
+    # Customer Information
+    customer_name: "John Smith",            # From context
+    customer_company: null,
+    customer_phone: "+919999999999",        # From context
+    customer_email: null,
+    
+    # Business Data
+    product_of_interest: "Basic Checkup",   # From context.selected_package
+    priority: null,
+    
+    # Conversation Statistics
+    total_turns: 6,                         # From context.turn_count
+    total_customer_messages: 3,             # Counted from history
+    total_shubh_messages: 3,                # Counted from history
+    
+    # Action & Follow-up
+    action_required: null,
+    transfer_timestamp: null,
+    speaker: "default",
+  }
+
+Step 5: SAVE TO DATABASE
+
+  SQL Generated:
+    INSERT INTO conversation_history (
+      uuid, dnid, userid, campid, caller_number, call_id,
+      conversation_text, call_duration, call_arrived_time, call_start_time, call_end_time,
+      detected_intent, detected_language, intent_confidence, key_intents,
+      sentiment, dominant_sentiment, extracted_slots,
+      customer_name, customer_phone, product_of_interest,
+      total_turns, total_customer_messages, total_shubh_messages,
+      speaker, created_at
+    ) VALUES (
+      'xxx', '7971100726', 1, 0, '+919999999999', '1797330789.19662',
+      'Assistant: Hello...', 76, '2026-12-15 10:33:10', '2026-12-15 10:33:10', '2026-12-15 10:34:27',
+      'booking_inquiry', 'en', 0.95, '["booking_intent","customer_identified",...]',
+      NULL, 'positive', '{"customer_name":"John Smith",...}',
+      'John Smith', '+919999999999', 'Basic Checkup',
+      6, 3, 3,
+      'default', NOW()
+    );
+
+  ConversationService.save_conversation() → Commits to database ✅
+
+Step 6: LOGGING
+
+  Logs produced:
+    [CallHandler] 💾 Saving complete conversation history with all metadata...
+    [CallHandler] ✅ Conversation saved successfully
+    [CallHandler]    UUID: xxx-xxx-xxx
+    [CallHandler]    Intent: booking_inquiry
+    [CallHandler]    Sentiment: positive
+    [CallHandler]    Turns: 6
+    [CallHandler]    Customer msgs: 3
+    [CallHandler]    Assistant msgs: 3
+    [CallHandler]    Extracted slots: ['customer_name', 'customer_phone', 'selected_package', 'appointment_date', 'preferred_location']
+    [CallHandler]    Key intents: ['booking_intent', 'customer_identified', 'contact_captured', 'appointment_scheduled', 'package_selection']
+
+═══════════════════════════════════════════════════════════════════════════════
+PHASE 4: CALL CLEANUP
+═══════════════════════════════════════════════════════════════════════════════
+
+After conversation saved:
+  ├─ Clear ARI caller cache
+  ├─ Clean up call channel mapping
+  ├─ Queue background cleanup tasks
+  └─ Return True (success)
+
+Finally Block (ALWAYS RUNS):
+  ├─ Clear cache entries
+  ├─ Clean up mappings
+  └─ Ensure no resources leak
+
+═══════════════════════════════════════════════════════════════════════════════
+FINAL DATABASE STATE
+═══════════════════════════════════════════════════════════════════════════════
+
+Before (Row 53 from MySQL):
+  id: 53
+  uuid: 49b82433-482d-446d-aba5-6a16b5598acf
+  dnid: 7971100726
+  userid: 1
+  caller_number: +917991730704
+  call_id: 1797330789.19662
+  conversation_text: No conversation recorded
+  detected_intent: NULL
+  sentiment: NULL
+  dominant_sentiment: NULL
+  extracted_slots: NULL
+  customer_name: NULL
+  total_turns: 0
+  total_customer_messages: 0
+  total_shubh_messages: 0
+  key_intents: NULL
+
+After (Same call with fix):
+  id: 53
+  uuid: 49b82433-482d-446d-aba5-6a16b5598acf
+  dnid: 7971100726
+  userid: 1
+  caller_number: +917991730704
+  call_id: 1797330789.19662
+  conversation_text: Assistant: Hello, thank you for calling...
+                     Customer: I want to book a blood test...
+                     [COMPLETE TRANSCRIPT]
+  detected_intent: booking_inquiry ✅
+  sentiment: NULL (per-turn, not set)
+  dominant_sentiment: positive ✅
+  extracted_slots: {"customer_name":"John Smith",...} ✅
+  customer_name: John Smith ✅
+  customer_phone: +919999999999 ✅
+  product_of_interest: Basic Checkup ✅
+  total_turns: 6 ✅
+  total_customer_messages: 3 ✅
+  total_shubh_messages: 3 ✅
+  key_intents: ["booking_intent","customer_identified",...] ✅
+
+═══════════════════════════════════════════════════════════════════════════════
+END OF FLOW DIAGRAM
+═══════════════════════════════════════════════════════════════════════════════

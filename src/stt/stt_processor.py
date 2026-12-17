@@ -82,63 +82,107 @@ class STTProcessor:
             self.session = None
             logger.info("[STTProcessor] Async session closed")
     
-    async def process_audio(self, audio_data: bytes) -> Optional[STTResult]:
+    async def process_audio(self, audio_data: bytes, language: Optional[str] = None) -> Optional[STTResult]:
         """Process audio and return transcription
+        
+        🔥 FIX: Pre-STT audio validation
+        - Minimum duration check (< 400ms is likely noise)
+        - RMS energy validation (too low = silence/background)
+        - Language-aware processing (use provided or detected language)
+        - Debug flag support (STT_SAVE_DEBUG_WAV=1 to dump audio files)
         
         Args:
             audio_data: Audio bytes to process (PCM16 @ 8kHz from RTP decoder)
+            language: Optional language override (uses config.language if not provided)
         
         Returns:
-            STTResult or None if error
+            STTResult or None if error/validation failed
         """
+        import os
+        import numpy as np
+        
         try:
             await self.initialize()
             
-            # 🔥 AUDIO PREPROCESSING: Filter silence, noise, boost medical terms
-            logger.info(f"[STTProcessor] 📢 Original audio: {len(audio_data)} bytes @ 8kHz (from RTP)")
+            # 🔥 FIX: Use provided language or fall back to config
+            processing_language = language or self.config.language
             
+            logger.info(f"[STTProcessor] 📢 Original audio: {len(audio_data)} bytes @ 8kHz (language: {processing_language})")
+            
+            # 🔥 FIX: Pre-STT Audio Validation
+            # 1. Check minimum duration (at least 400ms = 3200 bytes @ 8kHz PCM16)
+            MIN_AUDIO_BYTES = 3200  # 400ms @ 8kHz PCM16 (2 bytes/sample)
+            MIN_RMS_THRESHOLD = 0.005  # Minimum RMS energy to avoid accepting pure silence
+            
+            if len(audio_data) < MIN_AUDIO_BYTES:
+                logger.warning(f"[STTProcessor] ⚠️  Audio too short for STT processing")
+                logger.warning(f"[STTProcessor]    ├─ Size: {len(audio_data)} bytes (min: {MIN_AUDIO_BYTES})")
+                logger.warning(f"[STTProcessor]    ├─ Duration: {len(audio_data) / 16000:.2f}ms (min: 400ms)")
+                logger.warning(f"[STTProcessor]    └─ Likely causes: Too quick response, background noise, or VAD error")
+                return None
+            
+            # 2. Convert bytes to numpy array and check RMS energy
             try:
-                from .stt_audio_filter import AudioFilter
-                import numpy as np
-                
-                # Convert bytes to numpy array (PCM16)
                 audio_array = np.frombuffer(audio_data, dtype=np.int16).astype(np.float32) / 32768.0
+                rms_energy = np.sqrt(np.mean(audio_array ** 2))
                 
-                # Preprocess audio (remove silence, noise, normalize)
-                logger.info("[STTProcessor] 🔧 Running audio preprocessing pipeline...")
-                preprocessed_audio = AudioFilter.preprocess_for_stt(audio_array, sr=8000)
+                logger.info(f"[STTProcessor] 📊 Audio energy validation:")
+                logger.info(f"[STTProcessor]    ├─ RMS: {rms_energy:.4f} (threshold: {MIN_RMS_THRESHOLD:.4f})")
+                logger.info(f"[STTProcessor]    └─ Peak: {np.max(np.abs(audio_array)):.4f}")
                 
-                # Convert back to bytes
-                audio_data = (preprocessed_audio * 32768).astype(np.int16).tobytes()
-                logger.info(f"[STTProcessor] ✅ Audio preprocessed: {len(audio_data)} bytes (cleaned audio)")
-                
+                if rms_energy < MIN_RMS_THRESHOLD:
+                    logger.warning(f"[STTProcessor] ⚠️  Audio energy too low (likely silence or background noise)")
+                    logger.warning(f"[STTProcessor]    ├─ RMS: {rms_energy:.6f}")
+                    logger.warning(f"[STTProcessor]    └─ Threshold: {MIN_RMS_THRESHOLD:.6f}")
+                    return None
             except Exception as e:
-                logger.warning(f"[STTProcessor] ⚠️ Audio preprocessing failed: {e}, continuing with original audio")
+                logger.warning(f"[STTProcessor] ⚠️  Could not validate RMS energy: {e}")
+                # Continue anyway - audio might still be processable
             
-            # 🔥 SKIP DOUBLE FILTERING: Since preprocessing now returns original audio,
-            # skip the second noise cancellation pass to avoid re-processing
-            logger.info(f"[STTProcessor] 📢 Skipping additional noise cancellation (preprocessing returns original audio)")
+            # 🔥 FIX: Debug flag support (STT_SAVE_DEBUG_WAV=1)
+            if os.getenv('STT_SAVE_DEBUG_WAV') == '1':
+                try:
+                    import wave
+                    import io
+                    
+                    # Save debug WAV files
+                    debug_dir = '/tmp/stt_debug'
+                    os.makedirs(debug_dir, exist_ok=True)
+                    
+                    timestamp = int(time.time() * 1000) % 100000
+                    
+                    # Save original audio
+                    wav_path_orig = f"{debug_dir}/stt_input_{timestamp}_8kHz.wav"
+                    wav_buffer = io.BytesIO()
+                    with wave.open(wav_buffer, 'wb') as wav_file:
+                        wav_file.setnchannels(1)
+                        wav_file.setsampwidth(2)
+                        wav_file.setframerate(8000)
+                        wav_file.writeframes(audio_data)
+                    
+                    with open(wav_path_orig, 'wb') as f:
+                        f.write(wav_buffer.getvalue())
+                    
+                    logger.info(f"[STTProcessor] 🔍 DEBUG: Saved input WAV to {wav_path_orig}")
+                except Exception as debug_error:
+                    logger.warning(f"[STTProcessor] ⚠️  Could not save debug WAV: {debug_error}")
             
-            # Use original audio directly for STT
+            # Use audio for STT
             audio_to_transcribe = audio_data
             
-            # Simple VAD check - since audio is unmodified, trust original confidence
-            vad_confidence = 1.0  # Original audio = trust it
-            VAD_CONFIDENCE_THRESHOLD = 0.0  # Accept all audio that made it here
-            
-            logger.info(f"[STTProcessor] ✅ Using original audio for STT")
-            logger.info(f"[STTProcessor]    ├─ Audio size: {len(audio_data)} bytes")
-            logger.info(f"[STTProcessor]    ├─ VAD confidence: {vad_confidence:.2f} (original)")
-            logger.info(f"[STTProcessor]    └─ Threshold: {VAD_CONFIDENCE_THRESHOLD:.2f} (accept all)")
+            logger.info(f"[STTProcessor] ✅ Audio validation passed")
+            logger.info(f"[STTProcessor]    ├─ Size: {len(audio_data)} bytes")
+            logger.info(f"[STTProcessor]    ├─ Language: {processing_language}")
+            logger.info(f"[STTProcessor]    └─ Ready for STT processing")
             
             if self.config.provider == STTProvider.SARVAM:
-                return await self._process_sarvam(audio_to_transcribe)
+                return await self._process_sarvam(audio_to_transcribe, language=processing_language)
             elif self.config.provider == STTProvider.GOOGLE:
-                return await self._process_google(audio_to_transcribe)
+                return await self._process_google(audio_to_transcribe, language=processing_language)
             elif self.config.provider == STTProvider.AWS:
-                return await self._process_aws(audio_to_transcribe)
+                return await self._process_aws(audio_to_transcribe, language=processing_language)
             elif self.config.provider == STTProvider.AZURE:
-                return await self._process_azure(audio_to_transcribe)
+                return await self._process_azure(audio_to_transcribe, language=processing_language)
             else:
                 logger.error(f"[STTProcessor] Unknown provider: {self.config.provider}")
                 return None
@@ -197,7 +241,7 @@ class STTProcessor:
             logger.error(f"[STTProcessor] Error processing buffer: {e}", exc_info=True)
             return None
     
-    async def _process_sarvam(self, audio_data: bytes) -> Optional[STTResult]:
+    async def _process_sarvam(self, audio_data: bytes, language: Optional[str] = None) -> Optional[STTResult]:
         """Process audio using Sarvam API
         
         🔥 CRITICAL FIX: Resample PCM16 @ 8kHz → PCM16 @ 16kHz before Sarvam API
@@ -321,7 +365,9 @@ class STTProcessor:
             # Prepare multipart form data (Sarvam API requires this format)
             data = aiohttp.FormData()
             data.add_field("model", self.config.model)
-            data.add_field("language_code", self._map_language_code(self.config.language))
+            # 🔥 FIX: Use provided language parameter, not hardcoded config.language
+            language_code = self._map_language_code(language or self.config.language)
+            data.add_field("language_code", language_code)
             data.add_field("prompt", "")
             
             # Add file field (Sarvam API expects "file" field with actual audio bytes)
@@ -398,7 +444,7 @@ class STTProcessor:
             logger.error(f"[STTProcessor] Sarvam error: {e}", exc_info=True)
             return None
     
-    async def _process_google(self, audio_data: bytes) -> Optional[STTResult]:
+    async def _process_google(self, audio_data: bytes, language: Optional[str] = None) -> Optional[STTResult]:
         """Process audio using Google Speech-to-Text
         
         Args:
@@ -410,7 +456,7 @@ class STTProcessor:
         logger.info("[STTProcessor] Google STT not yet implemented")
         return None
     
-    async def _process_aws(self, audio_data: bytes) -> Optional[STTResult]:
+    async def _process_aws(self, audio_data: bytes, language: Optional[str] = None) -> Optional[STTResult]:
         """Process audio using AWS Transcribe
         
         Args:
@@ -422,7 +468,7 @@ class STTProcessor:
         logger.info("[STTProcessor] AWS STT not yet implemented")
         return None
     
-    async def _process_azure(self, audio_data: bytes) -> Optional[STTResult]:
+    async def _process_azure(self, audio_data: bytes, language: Optional[str] = None) -> Optional[STTResult]:
         """Process audio using Azure Speech Services
         
         Args:

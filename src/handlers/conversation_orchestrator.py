@@ -200,18 +200,35 @@ async def start_conversation_orchestrator(call_id: str, language: str = "en") ->
                         conversation_history = session.call_session.conversation_history
                     
                     # Make routing decision
-                    workflow_type, workflow_config, system_prompt = await RoutingDecision.make_decision(
+                    routing_result = await RoutingDecision.make_decision(
                         customer_input=stt_result,
                         language=language,
                         call_id=call_id,
                         tenant_id=1,  # TODO: Get from session
-                        conversation_history=conversation_history,
+                        conversation_history=conversation_history or [],
                         vector_db=None  # Will use module-level instance
                     )
                     
+                    # 🔥 FIX: Safely unpack routing result
+                    if routing_result and len(routing_result) >= 3:
+                        workflow_type, workflow_config, system_prompt = routing_result
+                    else:
+                        logger.warning(f"[ConvOrch] ⚠️  Invalid routing result, using defaults")
+                        workflow_type, workflow_config, system_prompt = "general_llm_conversation", {}, None
+                    
+                    # 🔥 FIX: Guard against None values
+                    if not workflow_type:
+                        logger.warning(f"[ConvOrch] ⚠️  Workflow type is None, defaulting to general_llm_conversation")
+                        workflow_type = "general_llm_conversation"
+                    
+                    if workflow_config is None:
+                        logger.warning(f"[ConvOrch] ⚠️  Workflow config is None, using empty dict")
+                        workflow_config = {}
+                    
                     logger.info(f"[ConvOrch] 🔀 Routing Result:")
                     logger.info(f"[ConvOrch]    ├─ Workflow: {workflow_type}")
-                    logger.info(f"[ConvOrch]    └─ Config: {workflow_config}")
+                    logger.info(f"[ConvOrch]    ├─ Config keys: {list(workflow_config.keys()) if workflow_config else 'none'}")
+                    logger.info(f"[ConvOrch]    └─ System prompt: {'provided' if system_prompt else 'none'}")
                     
                     # 🔥 FIX #7: Prevent UNKNOWN → booking fallback
                     # If routing resulted in clarification_request due to low confidence,
@@ -260,16 +277,16 @@ async def start_conversation_orchestrator(call_id: str, language: str = "en") ->
                         }
                     
                 except Exception as routing_error:
-                    logger.warning(f"[ConvOrch] ⚠️ Intent routing failed: {routing_error}")
+                    logger.error(f"[ConvOrch] ❌ Intent routing failed: {routing_error}", exc_info=True)
                     
-                    # 🔥 FIX #7: On routing error, try service detection as fallback
+                    # 🔥 FIX: On routing error, try service detection as fallback instead of full LLM
                     try:
                         from ..services.service_mapping_service import ServiceMappingService
                         
-                        logger.info(f"[ConvOrch] 🔥 FIX #7: Attempting service detection fallback...")
+                        logger.info(f"[ConvOrch] 🔥 FIX: Attempting service detection fallback...")
                         service_result = ServiceMappingService.detect_service(stt_result, language=language)
                         
-                        if service_result.confidence > 0.6:
+                        if service_result and service_result.confidence > 0.6:
                             logger.info(f"[ConvOrch]    ├─ ✅ Service fallback successful: {service_result.service_type.value}")
                             
                             service_to_workflow = {
@@ -293,11 +310,16 @@ async def start_conversation_orchestrator(call_id: str, language: str = "en") ->
                                     "workflow_config": workflow_config,
                                 }
                         else:
-                            logger.warning(f"[ConvOrch]    └─ Service fallback also low confidence, using general flow")
+                            logger.warning(f"[ConvOrch]    └─ ⚠️  Service fallback also low confidence or None, using general flow")
+                            workflow_type = "general_llm_conversation"
+                            workflow_config = {}
+                            system_prompt = None
                     except Exception as fallback_error:
-                        logger.warning(f"[ConvOrch] ⚠️ Service fallback also failed: {fallback_error}")
-                    
-                    # Continue with default LLM conversation
+                        logger.error(f"[ConvOrch] ❌ Service fallback also failed: {fallback_error}", exc_info=True)
+                        logger.warning(f"[ConvOrch] 🔄 Using general_llm_conversation as final fallback")
+                        workflow_type = "general_llm_conversation"
+                        workflow_config = {}
+                        system_prompt = None
                 
                 # ========== STEP 3: GENERATE LLM RESPONSE ==========
                 logger.info(f"[ConvOrch] 🤖 Processing through LLM...")

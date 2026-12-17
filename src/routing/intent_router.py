@@ -747,47 +747,90 @@ class RoutingDecision:
         """
         Make routing decision and return workflow info
         
+        🔥 FIX: Safe handling of None intent results
+        - Guard against missing 'intent' key
+        - Safely call .get() on potentially None values
+        - Fallback to general_inquiry on routing errors
+        
         Returns:
             (workflow_type, workflow_config, system_prompt)
         """
         from src.llm.orchestrator import SemanticSearchEngine
         
-        # Detect intent using Vector DB
-        intent_result = SemanticSearchEngine.detect_intent_semantically(
-            customer_input,
-            language=language
-        )
-        
-        logger.info(f"[RoutingDecision] 🎯 Intent detected: {intent_result}")
-        
-        # Build routing context
-        routing_context = RoutingContext(
-            intent=intent_result.get('intent', 'general_inquiry'),
-            service=intent_result.get('service'),
-            confidence=intent_result.get('confidence', 0),
-            customer_input=customer_input,
-            language=language,
-            call_id=call_id,
-            tenant_id=tenant_id,
-            conversation_history=conversation_history,
-            current_state="processing"
-        )
-        
-        # Route to appropriate workflow
-        workflow_type, workflow_config = IntentRouter.route(routing_context)
-        
-        logger.info(f"[RoutingDecision] 🔀 Routed to: {workflow_type}")
-        logger.info(f"[RoutingDecision] ⚙️ Config: {json.dumps(workflow_config, indent=2)}")
-        
-        # Get workflow-specific system prompt
-        if workflow_type == "booking_workflow":
-            system_prompt = await WorkflowHandler.handle_booking_workflow(call_id, routing_context, vector_db)
-        elif workflow_type == "test_inquiry_workflow":
-            system_prompt = await WorkflowHandler.handle_test_inquiry_workflow(call_id, routing_context, vector_db)
-        elif workflow_type == "health_checkup_workflow":
-            system_prompt = await WorkflowHandler.handle_health_checkup_workflow(call_id, routing_context, vector_db)
-        else:
-            # Default LLM conversation
+        try:
+            # Detect intent using Vector DB
+            intent_result = SemanticSearchEngine.detect_intent_semantically(
+                customer_input,
+                language=language
+            )
+            
+            # 🔥 FIX: Guard against None intent_result
+            if intent_result is None:
+                logger.warning(f"[RoutingDecision] ⚠️  Intent detection returned None")
+                intent_result = {
+                    'intent': 'general_inquiry',
+                    'service': None,
+                    'confidence': 0.0
+                }
+            
+            logger.info(f"[RoutingDecision] 🎯 Intent detected: {intent_result}")
+            
+            # 🔥 FIX: Safely extract fields with defaults
+            intent_value = intent_result.get('intent') if intent_result else None
+            if not intent_value or intent_value == 'None':
+                logger.warning(f"[RoutingDecision] ⚠️  Intent is None or 'None' string, using default")
+                intent_value = 'general_inquiry'
+            
+            confidence_value = intent_result.get('confidence', 0) if intent_result else 0
+            if not isinstance(confidence_value, (int, float)):
+                logger.warning(f"[RoutingDecision] ⚠️  Invalid confidence value: {confidence_value}, using 0")
+                confidence_value = 0
+            
+            # Build routing context
+            routing_context = RoutingContext(
+                intent=intent_value,
+                service=intent_result.get('service') if intent_result else None,
+                confidence=confidence_value,
+                customer_input=customer_input,
+                language=language,
+                call_id=call_id,
+                tenant_id=tenant_id,
+                conversation_history=conversation_history or [],
+                current_state="processing"
+            )
+            
+            # Route to appropriate workflow
+            workflow_type, workflow_config = IntentRouter.route(routing_context)
+            
+            # 🔥 FIX: Guard against None workflow_type
+            if not workflow_type:
+                logger.warning(f"[RoutingDecision] ⚠️  Workflow type is None, using default")
+                workflow_type = "general_llm_conversation"
+                workflow_config = {}
+            
+            logger.info(f"[RoutingDecision] 🔀 Routed to: {workflow_type}")
+            logger.info(f"[RoutingDecision] ⚙️ Config: {json.dumps(workflow_config or {}, indent=2)}")
+            
+            # Get workflow-specific system prompt
             system_prompt = None
+            try:
+                if workflow_type == "booking_workflow":
+                    system_prompt = await WorkflowHandler.handle_booking_workflow(call_id, routing_context, vector_db)
+                elif workflow_type == "test_inquiry_workflow":
+                    system_prompt = await WorkflowHandler.handle_test_inquiry_workflow(call_id, routing_context, vector_db)
+                elif workflow_type == "health_checkup_workflow":
+                    system_prompt = await WorkflowHandler.handle_health_checkup_workflow(call_id, routing_context, vector_db)
+                else:
+                    # Default LLM conversation
+                    system_prompt = None
+            except Exception as prompt_error:
+                logger.warning(f"[RoutingDecision] ⚠️  Error generating system prompt: {prompt_error}")
+                system_prompt = None
+            
+            return workflow_type, workflow_config or {}, system_prompt
         
-        return workflow_type, workflow_config, system_prompt
+        except Exception as e:
+            logger.error(f"[RoutingDecision] ❌ Error in make_decision: {e}", exc_info=True)
+            # 🔥 FIX: Return safe defaults instead of crashing
+            logger.warning(f"[RoutingDecision] 📋 Falling back to general_llm_conversation")
+            return "general_llm_conversation", {}, None

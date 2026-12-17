@@ -645,13 +645,75 @@ class CallHandler:
 
             log.info(f"[CallHandler] 📋 Session retrieved for {call_id}")
             
-            # 🔥 SAVE CONVERSATION WITH TENANT_ID
-            log.info(f"[CallHandler] 💾 Saving conversation with tenant isolation...")
+            # 🔥 HELPER: Analyze sentiment from conversation text
+            def analyze_sentiment(text: str, language: str = "en") -> tuple:
+                """Analyze sentiment from conversation text
+                
+                Returns:
+                    (dominant_sentiment, sentiment_dict)
+                """
+                try:
+                    text_lower = text.lower()
+                    
+                    # 🔥 Sentiment keywords for English
+                    positive_keywords_en = {
+                        'positive': ['great', 'good', 'excellent', 'perfect', 'amazing', 'thank', 
+                                   'thanks', 'love', 'perfect', 'best', 'awesome', 'wonderful',
+                                   'satisfied', 'happy', 'helpful', 'friendly', 'quick', 'easy']
+                    }
+                    negative_keywords_en = {
+                        'negative': ['bad', 'terrible', 'horrible', 'poor', 'awful', 'hate',
+                                   'angry', 'frustrated', 'upset', 'disappointed', 'slow',
+                                   'complicated', 'difficult', 'expensive', 'waste', 'scam']
+                    }
+                    
+                    # 🔥 Sentiment keywords for Hindi
+                    positive_keywords_hi = {
+                        'positive': ['अच्छा', 'बढ़िया', 'शानदार', 'सुंदर', 'परफेक्ट', 'धन्यवाद',
+                                   'प्यार', 'खुश', 'सहायक', 'मैत्रीपूर्ण', 'तेज', 'आसान']
+                    }
+                    negative_keywords_hi = {
+                        'negative': ['बुरा', 'भयानक', 'खराब', 'गरीब', 'निराश', 'क्रोधित',
+                                   'परेशान', 'महंगा', 'बर्बादी', 'धोखा', 'कठिन']
+                    }
+                    
+                    # Select keywords based on language
+                    if language == 'hi':
+                        positive_kws = positive_keywords_hi.get('positive', [])
+                        negative_kws = negative_keywords_hi.get('negative', [])
+                    else:
+                        positive_kws = positive_keywords_en.get('positive', [])
+                        negative_kws = negative_keywords_en.get('negative', [])
+                    
+                    # Count sentiment words
+                    positive_count = sum(1 for kw in positive_kws if kw in text_lower)
+                    negative_count = sum(1 for kw in negative_kws if kw in text_lower)
+                    
+                    # Determine dominant sentiment
+                    if positive_count > negative_count:
+                        dominant = "positive"
+                    elif negative_count > positive_count:
+                        dominant = "negative"
+                    else:
+                        dominant = "neutral"
+                    
+                    return dominant, {
+                        'positive': positive_count,
+                        'negative': negative_count,
+                        'dominant': dominant
+                    }
+                except Exception as e:
+                    log.warning(f"[CallHandler] ⚠️ Sentiment analysis error: {e}")
+                    return "neutral", {'positive': 0, 'negative': 0, 'dominant': 'neutral'}
+            
+            # 🔥 SAVE COMPLETE CONVERSATION WITH ALL METADATA
+            log.info(f"[CallHandler] 💾 Saving complete conversation history with all metadata...")
             try:
                 from ..services.conversation_service import ConversationService
                 from ..models import CallLog
                 from ..app import app  # 🔥 Import Flask app for context
                 from datetime import datetime
+                import json
                 
                 # 🔥 WRAP DB OPERATIONS IN APP CONTEXT
                 with app.app_context():
@@ -677,16 +739,57 @@ class CallHandler:
                             if stt_session:
                                 stt_transcript = stt_session.full_transcript.strip()
                         
-                        # Combine conversation text
+                        # Combine conversation text from both sources
                         conversation_text = context.full_conversation_text or stt_transcript or "No conversation recorded"
                         
-                        # 🔥 SAVE WITH TENANT_ID
+                        # Count customer and assistant messages from context history
+                        customer_messages = [t for t in context.conversation_history if t.get("speaker") == "customer"]
+                        assistant_messages = [t for t in context.conversation_history if t.get("speaker") == "assistant"]
+                        
+                        # 🔥 ANALYZE SENTIMENT
+                        dominant_sentiment, sentiment_data = analyze_sentiment(
+                            conversation_text,
+                            language=context.language or 'en'
+                        )
+                        
+                        # 🔥 EXTRACT KEY INFORMATION
+                        # Detect booking intent from context
+                        detected_intent = "general_query"
+                        if context.selected_package or any("booking" in str(t).lower() for t in context.conversation_history):
+                            detected_intent = "booking_inquiry"
+                        if context.appointment_date:
+                            detected_intent = "appointment_booking"
+                        
+                        # Prepare extracted slots from context
+                        extracted_slots = {
+                            "customer_name": context.customer_name,
+                            "customer_phone": context.customer_phone,
+                            "selected_package": context.selected_package,
+                            "appointment_date": context.appointment_date,
+                            "preferred_location": context.preferred_location,
+                        }
+                        # Remove None values
+                        extracted_slots = {k: v for k, v in extracted_slots.items() if v}
+                        
+                        # Key intents list
+                        key_intents = []
+                        if context.selected_package:
+                            key_intents.append("package_selection")
+                        if context.customer_name:
+                            key_intents.append("customer_identified")
+                        if context.customer_phone:
+                            key_intents.append("contact_captured")
+                        if context.appointment_date:
+                            key_intents.append("appointment_scheduled")
+                        if detected_intent == "booking_inquiry":
+                            key_intents.append("booking_intent")
+                        
+                        # 🔥 SAVE WITH ALL METADATA
                         try:
                             result = ConversationService.save_conversation(
                                 dnid=dnid,
-                                userid=tenant_id,  # user_id = tenant_id (aliasing)
-                                tenant_id=tenant_id,  # Explicit tenant_id parameter for data isolation
-                                campid=0,  # Campaign ID (optional)
+                                userid=tenant_id,
+                                campid=0,
                                 caller_number=ari_caller_number or "unknown",
                                 conversation_text=conversation_text,
                                 call_id=call_id,
@@ -694,49 +797,65 @@ class CallHandler:
                                 call_arrived_time=call_log.created_at,
                                 call_start_time=call_log.created_at,
                                 call_end_time=datetime.utcnow(),
-                                detected_language=context.language,
+                                detected_intent=detected_intent,
+                                detected_language=context.language or 'en',
+                                intent_confidence=0.95 if detected_intent != "general_query" else 0.5,
+                                dominant_sentiment=dominant_sentiment,
                                 customer_name=context.customer_name,
                                 customer_phone=context.customer_phone,
-                                selected_package=context.selected_package,
+                                product_of_interest=context.selected_package,
                                 total_turns=context.turn_count,
-                                total_customer_messages=len([t for t in context.conversation_history if t.get("speaker") == "customer"]),
-                                total_shubh_messages=len([t for t in context.conversation_history if t.get("speaker") == "assistant"]),
+                                total_customer_messages=len(customer_messages),
+                                total_shubh_messages=len(assistant_messages),
+                                extracted_slots=extracted_slots,
+                                key_intents=key_intents,
+                                speaker="default",  # TTS voice used
                             )
+                            
+                            if result:
+                                log.info(f"[CallHandler] ✅ Conversation saved successfully")
+                                log.info(f"[CallHandler]    UUID: {result.uuid}")
+                                log.info(f"[CallHandler]    Intent: {detected_intent}")
+                                log.info(f"[CallHandler]    Sentiment: {dominant_sentiment}")
+                                log.info(f"[CallHandler]    Turns: {context.turn_count}")
+                                log.info(f"[CallHandler]    Customer msgs: {len(customer_messages)}")
+                                log.info(f"[CallHandler]    Assistant msgs: {len(assistant_messages)}")
+                                log.info(f"[CallHandler]    Extracted slots: {list(extracted_slots.keys())}")
+                                log.info(f"[CallHandler]    Key intents: {key_intents}")
+                            else:
+                                log.error(f"[CallHandler] ❌ Conversation save returned None")
                         
                         except TypeError as e:
-                            if "selected_package" in str(e):
-                                log.warning(f"[CallHandler] ⚠️ Parameter mismatch (selected_package), retrying without it")
-                                try:
-                                    result = ConversationService.save_conversation(
-                                        dnid=dnid,
-                                        userid=tenant_id,
-                                        campid=0,
-                                        caller_number=ari_caller_number or "unknown",
-                                        conversation_text=conversation_text,
-                                        call_id=call_id,
-                                        call_duration=int((datetime.utcnow() - (call_log.created_at or datetime.utcnow())).total_seconds()),
-                                        call_arrived_time=call_log.created_at,
-                                        call_start_time=call_log.created_at,
-                                        call_end_time=datetime.utcnow(),
-                                        detected_language=context.language,
-                                        customer_name=context.customer_name,
-                                        customer_phone=context.customer_phone,
-                                        total_turns=context.turn_count,
-                                        total_customer_messages=len([t for t in context.conversation_history if t.get("speaker") == "customer"]),
-                                        total_shubh_messages=len([t for t in context.conversation_history if t.get("speaker") == "assistant"]),
-                                    )
-                                    log.info(f"[CallHandler] ✅ Conversation saved (retry): {result.uuid if result else 'failed'}")
-                                except Exception as retry_error:
-                                    log.error(f"[CallHandler] ❌ Retry failed: {retry_error}")
-                            else:
-                                log.error(f"[CallHandler] ❌ Error saving conversation: {e}")
+                            # Handle any parameter mismatch
+                            log.warning(f"[CallHandler] ⚠️ Parameter error during save: {e}")
+                            log.warning(f"[CallHandler]    Retrying with minimal parameters...")
+                            try:
+                                result = ConversationService.save_conversation(
+                                    dnid=dnid,
+                                    userid=tenant_id,
+                                    campid=0,
+                                    caller_number=ari_caller_number or "unknown",
+                                    conversation_text=conversation_text,
+                                    call_id=call_id,
+                                    call_duration=int((datetime.utcnow() - (call_log.created_at or datetime.utcnow())).total_seconds()),
+                                    call_arrived_time=call_log.created_at,
+                                    call_start_time=call_log.created_at,
+                                    call_end_time=datetime.utcnow(),
+                                    detected_language=context.language or 'en',
+                                )
+                                if result:
+                                    log.info(f"[CallHandler] ✅ Conversation saved (minimal): {result.uuid}")
+                                else:
+                                    log.error(f"[CallHandler] ❌ Minimal save failed")
+                            except Exception as retry_error:
+                                log.error(f"[CallHandler] ❌ Retry failed: {retry_error}", exc_info=True)
+                        
                         except Exception as e:
                             log.error(f"[CallHandler] ❌ Error saving conversation: {e}", exc_info=True)
                             # Never block hangup on persistence failure
-                            # Queue for retry (TODO: implement retry queue)
             
             except Exception as e:
-                log.warning(f"[CallHandler] ⚠️ Error saving conversation: {e}", exc_info=True)
+                log.warning(f"[CallHandler] ⚠️ Error in conversation persistence: {e}", exc_info=True)
             
             log.info(f"[CallHandler] ✅ Call end processing initiated")
             
