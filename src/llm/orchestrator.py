@@ -11,6 +11,7 @@ from src.agent_core import (
     SafetyManager, OutputGuard, CallStateManager
 )
 from src.vector_db import VectorDatabase
+from src.vector_db_initialization import VectorDatabaseQueryEngine
 from src.models import db, Test, Package, Booking
 from src.config import GROQ_API_KEY, GROQ_MODEL
 from decimal import Decimal

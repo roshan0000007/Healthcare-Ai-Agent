@@ -110,14 +110,34 @@ except Exception as e:
 logger.info("\n🔍 Initializing ChromaDB Vector Database...")
 
 try:
-    from src.vector_db import VectorDatabase
+    from src.vector_db_initialization import VectorDatabaseInitializer, MySQLToVectorDBSync
     
     with app.app_context():
-        VectorDatabase.initialize_collections()
-        logger.info("✅ ChromaDB collections initialized")
+        # 🔥 COMPREHENSIVE INITIALIZATION
+        # Loads all tests, packages, FAQ, services, intents, and prep rules
+        # Builds BM25 indexes for fast keyword matching
+        # Creates embeddings for semantic search
+        init_success = VectorDatabaseInitializer.initialize_all_collections()
+        
+        if init_success:
+            logger.info("✅ ChromaDB fully initialized with all healthcare data")
+            logger.info("   - All tests loaded with embeddings (multilingual)")
+            logger.info("   - All packages indexed for semantic search")
+            logger.info("   - FAQ data ready for LLM context")
+            logger.info("   - Hybrid search (BM25 + Sentence-Transformers) enabled")
+            
+            # 🔥 OPTIONAL: Sync MySQL data to ensure latest updates
+            logger.info("\n🔄 Syncing MySQL data to Vector DB for real-time updates...")
+            sync_result = MySQLToVectorDBSync.sync_all_data()
+            if 'error' not in sync_result:
+                logger.info(f"✅ MySQL ↔ Vector DB sync complete")
+            else:
+                logger.warning(f"⚠️ Sync had issues: {sync_result.get('error')}")
+        else:
+            logger.warning("⚠️  ChromaDB initialization had issues but app will continue")
         
 except Exception as e:
-    logger.error(f"⚠️  ChromaDB initialization warning: {e}")
+    logger.error(f"⚠️  ChromaDB initialization error: {e}", exc_info=True)
     logger.info("   App will continue but semantic search may be limited")
 
 # ============================================================
