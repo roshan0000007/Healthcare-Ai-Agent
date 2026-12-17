@@ -43,20 +43,10 @@ chroma_client = None
 
 try:
     # Try PersistentClient first (best for production, CentOS 9)
+    # Modern API: no deprecated Settings needed
     try:
-        from chromadb.config import Settings
-        
-        settings = Settings(
-            anonymized_telemetry=False,
-            allow_reset=True,
-            is_persistent=True
-        )
-        
         # Create PersistentClient with explicit path
-        chroma_client = chromadb.PersistentClient(
-            path=str(CHROMA_DB_PATH),
-            settings=settings
-        )
+        chroma_client = chromadb.PersistentClient(path=str(CHROMA_DB_PATH))
         logger.info(f"[ChromaDB] ✅ Using PersistentClient (disk-based SQLite)")
         logger.info(f"[ChromaDB]    Path: {CHROMA_DB_PATH}")
         
@@ -65,13 +55,8 @@ try:
         logger.warning(f"[ChromaDB] ⚠️  PersistentClient failed: {sqlite_error}")
         logger.info("[ChromaDB] 🔄 Falling back to EphemeralClient (in-memory)...")
         
-        settings = Settings(
-            anonymized_telemetry=False,
-            allow_reset=True,
-            is_persistent=False
-        )
-        
-        chroma_client = chromadb.EphemeralClient(settings=settings)
+        # Modern API: EphemeralClient without deprecated Settings
+        chroma_client = chromadb.EphemeralClient()
         logger.info("[ChromaDB] ✅ Using EphemeralClient (in-memory, no SQLite dependency)")
     
     logger.info("[ChromaDB] ✅ Using Sentence-Transformers for dense embeddings (multilingual)")

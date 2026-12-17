@@ -10,7 +10,13 @@ import json
 from typing import Dict, List, Optional, Tuple
 from pathlib import Path
 import chromadb
-from chromadb.config import Settings
+
+# Import config for consistent CHROMA_DB_PATH handling
+try:
+    from src.config import CHROMA_DB_PATH
+except ImportError:
+    # Fallback if config not available
+    CHROMA_DB_PATH = Path(os.getenv('CHROMA_DB_PATH', './chroma_db')).resolve()
 
 logger = logging.getLogger(__name__)
 
@@ -29,7 +35,7 @@ class ChromaDBManager:
     @staticmethod
     def initialize_chromadb(use_persistent: bool = True) -> bool:
         """
-        Initialize ChromaDB client
+        Initialize ChromaDB client using modern PersistentClient API
         
         Args:
             use_persistent: Use persistent disk storage if True, ephemeral (in-memory) if False
@@ -45,18 +51,15 @@ class ChromaDBManager:
             if use_persistent:
                 logger.info("\n📁 Attempting persistent ChromaDB (disk-based)...")
                 try:
-                    chroma_path = Path("chroma_db")
-                    chroma_path.mkdir(exist_ok=True)
+                    # Use modern PersistentClient API (not deprecated Settings)
+                    chroma_path = str(CHROMA_DB_PATH)
                     
-                    settings = Settings(
-                        chroma_db_impl="duckdb+parquet",
-                        persist_directory=str(chroma_path),
-                        anonymized_telemetry=False,
-                        allow_reset=True,
-                    )
+                    logger.info(f"   Path: {chroma_path}")
                     
-                    ChromaDBManager._persistent_client = chromadb.Client(settings=settings)
-                    logger.info(f"✅ Persistent ChromaDB initialized at: {chroma_path.absolute()}")
+                    # Create persistent client - modern API
+                    ChromaDBManager._persistent_client = chromadb.PersistentClient(path=chroma_path)
+                    
+                    logger.info(f"✅ Persistent ChromaDB initialized at: {chroma_path}")
                     logger.info("   Collections will be stored on disk for persistence")
                     
                 except Exception as e:
@@ -67,13 +70,9 @@ class ChromaDBManager:
             if not use_persistent:
                 logger.info("\n💾 Using ephemeral ChromaDB (in-memory)...")
                 try:
-                    settings = Settings(
-                        anonymized_telemetry=False,
-                        allow_reset=True,
-                        is_persistent=False
-                    )
+                    # Use modern EphemeralClient API (not deprecated Settings)
+                    ChromaDBManager._ephemeral_client = chromadb.EphemeralClient()
                     
-                    ChromaDBManager._ephemeral_client = chromadb.EphemeralClient(settings=settings)
                     logger.info("✅ Ephemeral ChromaDB initialized (in-memory)")
                     logger.info("   Collections stored in memory, cleared on restart")
                     
