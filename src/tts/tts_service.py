@@ -63,7 +63,7 @@ class TTSService:
                 'error': str(e)
             }
     
-    async def convert_response_to_speech(self, call_id: str, text: str, language: str = None, voice: str = None, timeout_seconds: int = 30) -> dict:
+    async def convert_response_to_speech(self, call_id: str, text: str, language: str = None, voice: str = None, timeout_seconds: int = 30, skip_aggressive_processing: bool = False) -> dict:
         """Convert LLM response to speech with timeout and connection pooling
         
         🔥 PHASE 5 FIX: Apply aggressive response processing for natural speech
@@ -78,6 +78,7 @@ class TTSService:
             language: Optional language code
             voice: Optional voice name
             timeout_seconds: Max wait time for synthesis (default: 30s)
+            skip_aggressive_processing: Skip aggressive response processing for greetings (default: False)
         
         Returns:
             Status dictionary with audio
@@ -162,7 +163,7 @@ class TTSService:
                 response_type=response_type,
                 enable_ssml=True,  # Use SSML for TTS optimization
                 speaking_rate=1.4,  # 40% faster than normal (more energetic)
-                skip_aggressive_processing=False
+                skip_aggressive_processing=skip_aggressive_processing  # Skip for DTMF greetings
             )
             
             logger.info(f"[TTSService]    ├─ Reduction: {100 * (len(text) - len(processed_text)) / len(text):.0f}%")

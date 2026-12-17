@@ -174,7 +174,8 @@ async def init_dtmf_prompts():
                     text=greeting_en_text,
                     language="en",
                     voice="shubh",
-                    timeout_seconds=30
+                    timeout_seconds=30,
+                    skip_aggressive_processing=True  # 🔥 Skip aggressive processing for DTMF greetings
                 )
                 
                 if result.get('success') and result.get('audio_data'):
@@ -227,7 +228,8 @@ async def init_dtmf_prompts():
                     text=greeting_hi_text,
                     language="hi",
                     voice="shubh",
-                    timeout_seconds=30
+                    timeout_seconds=30,
+                    skip_aggressive_processing=True  # 🔥 Skip aggressive processing for DTMF greetings
                 )
                 
                 if result.get('success') and result.get('audio_data'):
@@ -280,7 +282,8 @@ async def init_dtmf_prompts():
                     text=greeting_bn_text,
                     language="bn",
                     voice="shubh",
-                    timeout_seconds=30
+                    timeout_seconds=30,
+                    skip_aggressive_processing=True  # 🔥 Skip aggressive processing for DTMF greetings
                 )
                 
                 if result.get('success') and result.get('audio_data'):
