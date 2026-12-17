@@ -789,10 +789,30 @@ class STTDetectionEngine:
             return "I'm here to help with your healthcare needs. How can I assist you?"
     
     def _calculate_confidence(self, type_conf: float, has_service: bool, has_entities: bool, transcription_conf: float = 0.90) -> float:
-        """Calculate overall confidence score
+        """🔥 FIX #7: Calculate overall confidence score combining multiple signals
         
-        🔥 PHASE 11 FIX: Include transcription confidence in overall score
+        Combines:
+        - Query type classification confidence (50% weight)
+        - STT transcription confidence (30% weight)
+        - Service entity detection (15% weight if found)
+        - Entities/attributes extracted (10% weight if found)
+        
+        This prevents single-signal failures from breaking the pipeline.
+        
+        Args:
+            type_conf: Query type classification confidence (0-1)
+            has_service: Whether a service entity was found (bool)
+            has_entities: Whether attributes/entities were extracted (bool)
+            transcription_conf: STT confidence from Sarvam (0-1)
+        
+        Returns:
+            Combined confidence score (0-1)
         """
+        # 🔥 FIX #7: Validate inputs
+        type_conf = max(0.0, min(1.0, float(type_conf)))
+        transcription_conf = max(0.0, min(1.0, float(transcription_conf)))
+        
+        # Weighted combination
         confidence = type_conf * 0.5  # 50% weight on query type classification
         confidence += transcription_conf * 0.3  # 30% weight on transcription quality
         
@@ -802,7 +822,18 @@ class STTDetectionEngine:
         if has_entities:
             confidence += 0.10
         
-        return min(confidence, 1.0)
+        # Final clamp to [0, 1]
+        final_confidence = min(1.0, max(0.0, confidence))
+        
+        # 🔥 FIX #7: Log confidence calculation for diagnostics
+        self.logger.debug(f"[STTDetection] 📊 Confidence calculation:")
+        self.logger.debug(f"[STTDetection]    - Query type: {type_conf:.2f} × 0.50 = {type_conf * 0.5:.2f}")
+        self.logger.debug(f"[STTDetection]    - STT confidence: {transcription_conf:.2f} × 0.30 = {transcription_conf * 0.3:.2f}")
+        self.logger.debug(f"[STTDetection]    - Service found: {'✓' if has_service else '✗'} (+0.15 if found)")
+        self.logger.debug(f"[STTDetection]    - Entities found: {'✓' if has_entities else '✗'} (+0.10 if found)")
+        self.logger.debug(f"[STTDetection]    - Final combined: {final_confidence:.2f}")
+        
+        return final_confidence
 
 
 # Singleton instance

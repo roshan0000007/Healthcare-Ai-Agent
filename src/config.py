@@ -656,58 +656,79 @@ MEDICAL_ADVICE_KEYWORDS = {
 
 class SilenceDetectionConfig:
     """
-    Language-aware silence detection thresholds
+    Language-aware silence detection thresholds for healthcare queries
+    
+    🔥 FIX #3: Optimized for healthcare domain where patients:
+    - Explain symptoms in complete thoughts (longer utterances)
+    - Take time to formulate responses (longer pauses within utterance)
+    - May have natural speech patterns with extended hesitation
     
     Different languages have different natural pause patterns:
-    - English: Faster speech, frequent short pauses (300-400ms natural)
-    - Hindi: Slower pace, longer natural pauses (600-800ms common)
-    - Bengali: Even slower, extended pauses between phrases
+    - English: Faster speech, but medical terms slow delivery (500-800ms pauses ok)
+    - Hindi: Slower pace, longer natural pauses (700-1000ms between clauses)
+    - Bengali: Even slower, extended pauses between phrases (800-1200ms)
     
     These thresholds prevent cutting off speakers mid-sentence
     while still detecting end-of-utterance quickly.
     """
     
     # Silence timeout in milliseconds (when new audio arrives, timer resets)
+    # 🔥 FIX #3: Increased from 450ms to 800ms for healthcare queries
+    # - Healthcare queries often include explanations with natural pauses
+    # - Examples: "I have [pause] high blood pressure [pause] for two months"
+    # - 800ms allows for natural thinking time without cutting off mid-sentence
     # Increase these if speakers are cut off mid-sentence
     # Decrease for faster utterance completion
     LANGUAGE_SILENCE_TIMEOUTS = {
-        'en': 450,      # English: 450ms (faster speech pace)
-        'hi': 700,      # Hindi: 700ms (slower pace, longer pauses)
-        'bn': 750,      # Bengali: 750ms (slowest, extended pauses)
-        'ta': 700,      # Tamil: 700ms (similar to Hindi)
-        'te': 700,      # Telugu: 700ms (similar to Hindi)
-        'kn': 750,      # Kannada: 750ms
-        'mr': 650,      # Marathi: 650ms
-        'gu': 700,      # Gujarati: 700ms
-        'pa': 700,      # Punjabi: 700ms
+        'en': 800,      # 🔥 UPDATED: English healthcare: 800ms (was 450ms)
+        'hi': 1000,     # 🔥 UPDATED: Hindi: 1000ms (was 700ms) - slower delivery
+        'bn': 1200,     # 🔥 UPDATED: Bengali: 1200ms (was 750ms) - slowest
+        'ta': 1000,     # Tamil: 1000ms (similar to Hindi)
+        'te': 1000,     # Telugu: 1000ms (similar to Hindi)
+        'kn': 1200,     # Kannada: 1200ms (similar to Bengali)
+        'mr': 900,      # Marathi: 900ms (between English and Hindi)
+        'gu': 1000,     # Gujarati: 1000ms (similar to Hindi)
+        'pa': 1000,     # Punjabi: 1000ms (similar to Hindi)
     }
     
     # Minimum speech duration before considering end-of-utterance
     # Prevents single word bursts or noise from being treated as valid utterances
+    # 🔥 FIX #3: Reduced from 200ms to 150ms to accept short acknowledgments
+    # - "हाँ" (yes) = ~100ms
+    # - "जी" (yes) = ~100ms
+    # - "नहीं" (no) = ~150ms
+    # - "Yes" = ~80ms
+    # - "No" = ~100ms
+    # - "Okay" = ~200ms
     MIN_SPEECH_DURATION_MS = {
-        'en': 200,      # English: 200ms minimum
-        'hi': 250,      # Hindi: 250ms (slower speech)
-        'bn': 250,      # Bengali: 250ms
-        'default': 200
+        'en': 150,      # 🔥 UPDATED: Reduced from 200ms to catch "Yes"/"No" (was 200ms)
+        'hi': 150,      # 🔥 UPDATED: Reduced from 250ms to catch "हाँ"/"जी" (was 250ms)
+        'bn': 150,      # 🔥 UPDATED: Reduced to catch short Bengali responses
+        'default': 150
     }
     
     # Maximum utterance duration (safety timeout)
     # If caller is still speaking after this, force end-of-utterance
+    # 🔥 FIX #3: Increased from 15s/20s to 30s for detailed medical histories
+    # - Patient may explain full medical history (20-30 seconds normal)
     MAX_UTTERANCE_DURATION_MS = {
-        'en': 15000,    # 15 seconds max
-        'hi': 20000,    # 20 seconds max (slower pace)
-        'bn': 20000,    # 20 seconds max
-        'default': 15000
+        'en': 30000,    # 🔥 UPDATED: Increased from 15s to 30s (detailed queries)
+        'hi': 35000,    # 🔥 UPDATED: Increased from 20s to 35s (slower pace)
+        'bn': 35000,    # 🔥 UPDATED: Increased from 20s to 35s
+        'default': 30000
     }
     
     # STT Confidence threshold (reject low-confidence transcriptions)
+    # 🔥 FIX #3: Reduced to accept accented/quiet speech better
+    # - Legitimate medical queries may have accent (non-native speakers)
+    # - Quiet callers still need to be understood
     # Set higher to be more strict about background noise
     # Set lower to accept more partial/uncertain matches
     STT_MIN_CONFIDENCE = {
-        'en': 0.75,     # English: 75% confidence minimum
-        'hi': 0.70,     # Hindi: 70% (more lenient due to complexity)
-        'bn': 0.70,     # Bengali: 70%
-        'default': 0.75
+        'en': 0.65,     # 🔥 UPDATED: Reduced from 0.75 to 0.65 (accept more variants)
+        'hi': 0.60,     # 🔥 UPDATED: Reduced from 0.70 to 0.60 (complex phonetics)
+        'bn': 0.60,     # 🔥 UPDATED: Reduced to 0.60
+        'default': 0.65
     }
     
     @staticmethod

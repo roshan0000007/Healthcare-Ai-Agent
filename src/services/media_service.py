@@ -262,10 +262,12 @@ class MediaSession:
     
     async def _queue_incoming_frame(self, pcm_frame: bytes) -> None:
         """
-        Queue decoded PCM frame for STT processing
+        Queue decoded PCM frame for STT processing.
         
-        PHASE 2 FIX: Enforce language selection gating - only queue frames after DTMF digit selects language
-        PHASE 3 FIX: Queue frames to STT manager (not AudioSession) for transcription
+        🔥 FIX #1: Atomic audio gating check with proper synchronization
+        - Prevents race condition where frame passes gating check but state changes before queueing
+        - Uses atomic queue_rx_frame() method to check and queue atomically
+        - Drops frames during TTS, STT, and all non-LISTENING states
         
         Args:
             pcm_frame: 16-bit PCM frame (320 bytes = 20ms @ 8kHz)
@@ -274,21 +276,21 @@ class MediaSession:
             # Import AudioSession here to avoid circular imports
             from ..voice.audio_session import get_audio_session
             
-            # PHASE 2: Check language gating first
             audio_session = await get_audio_session(self.call_id)
-            if audio_session:
-                if audio_session.audio_input_gated:
-                    logger.debug(f"[RTP-RX] ⏳ Frame gated (audio_input_gated=True, waiting for greeting to complete)")
-                    return  # Drop frame, don't queue to STT
-            else:
+            if not audio_session:
                 logger.warning(f"[RTP-RX] ⚠️  No audio session for {self.call_id}, frame dropped")
                 return
             
-            # PHASE 3 FIX: Queue frame to STT manager for transcription
-            from ..stt import get_stt_manager
-            stt_manager = get_stt_manager()
+            # 🔥 FIX #1: Use atomic queue_rx_frame() with internal lock
+            # This ensures check-and-queue is atomic (no race condition between check and queueing)
+            queued = await audio_session.queue_rx_frame(pcm_frame)
             
-            # 🔥 NEW: Detect and skip silence frames to avoid buffer bloat
+            if not queued:
+                # Frame was gated (dropped)
+                return
+            
+            # 🔥 FIX #2: Silence frame filtering AFTER gating check
+            # Only process frames that made it through the audio input gate
             # Calculate frame energy (RMS of samples)
             try:
                 import numpy as np
@@ -300,16 +302,24 @@ class MediaSession:
                 # This prevents 100% silent/near-silent RTP "comfort noise" frames
                 if energy < 500:
                     logger.debug(f"[RTP-RX] 🔇 Skipping silence frame (energy={energy:.0f}, threshold=500)")
-                    return  # Skip silence frame, don't queue to STT
+                    # Remove from buffer that was just added
+                    async with audio_session.rx_buffer_lock:
+                        if audio_session.rx_audio_buffer:
+                            audio_session.rx_audio_buffer.pop()
+                            audio_session.frames_discarded_total += 1
+                    return
                     
             except Exception as e:
                 logger.debug(f"[RTP-RX] Could not calculate energy: {e}, processing anyway")
             
+            # Frame passed gating and silence checks, queue to STT
+            from ..stt import get_stt_manager
+            stt_manager = get_stt_manager()
+            
             if stt_manager:
                 success = stt_manager.add_audio_frame(self.call_id, pcm_frame)
                 if success:
-                    logger.debug(f"[RTP-RX] ✓ Frame {self.frames_received} queued to STT")
-                    self.frames_received += 1
+                    logger.debug(f"[RTP-RX] ✓ Frame queued to STT manager for {self.call_id}")
                 else:
                     logger.warning(f"[RTP-RX] ⚠️  Failed to queue frame to STT")
             else:
