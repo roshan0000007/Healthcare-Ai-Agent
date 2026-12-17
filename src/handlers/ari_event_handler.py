@@ -592,6 +592,25 @@ async def handle_channel_dtmf_received(event: Dict[str, Any]) -> bool:
         log.info(f"[DTMF]    ├─ All responses will be in {selected_language}")
         log.info(f"[DTMF]    └─ Conversation can now begin with LLM in {selected_language}")
 
+        # 🔥 SEND GREETING IMMEDIATELY AFTER DTMF SELECTION
+        try:
+            from ..services.media_service import MediaService
+            from ..voice.dtmf_language_handler import DTMFLanguageHandler
+            
+            log.info(f"[DTMF] 🎙️ Sending greeting to caller...")
+            
+            dtmf_handler = DTMFLanguageHandler(call_id)
+            success = await dtmf_handler.play_greeting(selected_language)
+            
+            if success:
+                log.info(f"[DTMF] ✅ Greeting sent successfully for {selected_language}")
+            else:
+                log.warning(f"[DTMF] ⚠️ Failed to send greeting, but continuing...")
+        
+        except Exception as e:
+            log.warning(f"[DTMF] ⚠️ Error sending greeting: {e}")
+            # Continue even if greeting fails
+
         # 🔥 CRITICAL FIX: Start conversation orchestrator AFTER language is locked!
         # This ensures the listening loop doesn't timeout during DTMF menu
         try:

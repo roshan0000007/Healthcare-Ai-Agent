@@ -59,11 +59,12 @@ async def start_conversation_orchestrator(call_id: str, language: str = "en") ->
         receptionist = ReceptionistFlow(call_id, language)
         logger.info(f"[ConvOrch] ✅ Sessions created for receptionist flow")
         
-        # 🔥 FIX: Remove redundant greeting - CLIENT_GREETING already sent after DTMF selection
-        # The greeting is already cached and sent in ari_event_handler after language lock
-        logger.info(f"[ConvOrch] 📢 Greeting already sent after DTMF selection (CLIENT_GREETING)")
+        # 🔥 FIX: Greeting is now sent in ARI event handler after DTMF selection
+        # So we just log that it's been sent and proceed to listening
+        logger.info(f"[ConvOrch] 📢 Greeting sent after DTMF selection (CLIENT_GREETING)")
         logger.info(f"[ConvOrch]    ├─ Language: {language}")
         logger.info(f"[ConvOrch]    ├─ Ready to listen for caller response...")
+        logger.info(f"[ConvOrch]    └─ Initializing conversation flow...")
         logger.info(f"[ConvOrch]    └─ Initializing conversation flow...")
         
         # 🔥 CRITICAL FIX: Ensure audio input is unblocked after greeting
