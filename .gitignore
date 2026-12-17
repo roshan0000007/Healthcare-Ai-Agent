@@ -68,6 +68,11 @@ database.yml
 *.sqlite-shm
 *.sqlite-wal
 
+# ChromaDB (Vector Database) - Runtime index, should not be versioned
+chroma_db/
+*.parquet
+*
+
 # Logs
 logs/
 *.log

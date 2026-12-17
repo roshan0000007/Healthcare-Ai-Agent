@@ -361,6 +361,109 @@ class MultilingualIntentEngine:
         return best_match, matched_patterns, best_confidence
     
     @classmethod
+    def _extract_service_entity(cls, text: str, language: str) -> Optional[Dict[str, Any]]:
+        """
+        🔥 NEW: Extract service/package/test keywords from user input
+        
+        Matches keywords like:
+        - Booking: "book", "booking", "appointment", "schedule", "slot", "confirm", "reserve"
+        - Packages: "package", "packages", "checkup", "full body", specific package names
+        - Tests: "blood test", "CBC", "thyroid", "sugar", "HbA1c", test names
+        
+        Returns: Dict with service info if found, None otherwise
+        
+        Example:
+        - Input: "Apollo Super Package"
+        - Returns: {'type': 'package', 'name': 'Apollo Super Package', 'confidence': 0.95}
+        
+        - Input: "Blood test ABC"
+        - Returns: {'type': 'test', 'name': 'Blood test', 'confidence': 0.90}
+        """
+        
+        normalized = cls.normalize_text(text)
+        
+        # 🔥 COMPREHENSIVE KEYWORD LISTS
+        
+        # Booking keywords (all languages)
+        booking_keywords_en = ['book', 'booking', 'appointment', 'schedule', 'slot', 'confirm', 'reserve', 'appt', 'make']
+        booking_keywords_hi = ['बुकिंग', 'बुक', 'अपॉइंटमेंट', 'समय', 'स्लॉट', 'करना', 'लेना']
+        booking_keywords_bn = ['booking', 'appointment', 'slot', 'book']
+        
+        # Package keywords
+        package_keywords_en = ['package', 'packages', 'pkg', 'checkup', 'full body', 'prohealth', 'health', 'wellness', 'combo']
+        package_keywords_hi = ['पैकेज', 'पैकेजेस', 'पीकेजी', 'चेकअप', 'पूर्ण शरीर', 'स्वास्थ्य', 'कॉम्बो']
+        package_keywords_bn = ['package', 'checkup', 'combo', 'health']
+        
+        # Test keywords
+        test_keywords_en = ['test', 'tests', 'blood', 'cbc', 'sugar', 'hba1c', 'thyroid', 'tsh', 'lipid', 'lft', 'kft', 'vitamin', 'urine', 'dengue', 'malaria', 'widal']
+        test_keywords_hi = ['टेस्ट', 'जांच', 'ब्लड', 'ब्लड टेस्ट', 'खून', 'शुगर', 'थायराइड', 'लिवर', 'किडनी']
+        test_keywords_bn = ['test', 'blood', 'sugar', 'thyroid']
+        
+        # Specific service/package names from database (examples - would be loaded from DB in production)
+        specific_packages_en = ['apollo super package', 'apollo master package', 'apollo preventive', 'apollo executive']
+        specific_packages_hi = []  # Would load from database
+        
+        all_keywords = {
+            'booking': {
+                'en': booking_keywords_en,
+                'hi': booking_keywords_hi,
+                'bn': booking_keywords_bn,
+            },
+            'package': {
+                'en': package_keywords_en + specific_packages_en,
+                'hi': package_keywords_hi,
+                'bn': package_keywords_bn,
+            },
+            'test': {
+                'en': test_keywords_en,
+                'hi': test_keywords_hi,
+                'bn': test_keywords_bn,
+            }
+        }
+        
+        # Check for keywords case-insensitively
+        for service_type, lang_keywords in all_keywords.items():
+            keywords = lang_keywords.get(language, lang_keywords.get('en', []))
+            
+            for keyword in keywords:
+                keyword_normalized = cls.normalize_text(keyword)
+                
+                # Check if keyword appears as whole word (case-insensitive)
+                if keyword_normalized in normalized or \
+                   re.search(r'\b' + re.escape(keyword_normalized) + r'\b', normalized, re.IGNORECASE):
+                    
+                    # Return highest confidence for exact phrase match
+                    confidence = 0.95 if keyword_normalized == normalized else 0.85
+                    
+                    logger.debug(f"[IntentEngine] 📌 Found {service_type} keyword: '{keyword}' in '{text}'")
+                    
+                    return {
+                        'type': service_type,
+                        'name': text.strip(),  # Return original text as service name
+                        'keyword': keyword,
+                        'confidence': confidence,
+                        'language': language
+                    }
+        
+        # Try to extract specific package/test names (e.g., "Apollo Super Package")
+        # This matches the full phrase even if not in predefined list
+        for service_type in ['package', 'test']:
+            keywords = all_keywords[service_type].get(language, all_keywords[service_type].get('en', []))
+            
+            # If text contains package/test keywords, return as service entity
+            for keyword in keywords:
+                if cls.normalize_text(keyword) in normalized:
+                    return {
+                        'type': service_type,
+                        'name': text.strip(),
+                        'keyword': keyword,
+                        'confidence': 0.80,
+                        'language': language
+                    }
+        
+        return None
+    
+    @classmethod
     def detect_intent(
         cls,
         user_input: str,
@@ -373,10 +476,11 @@ class MultilingualIntentEngine:
         
         Strategy:
         1. Detect language
-        2. Match against predefined aliases
-        3. If in active booking phase, interpret input as response to current field
-        4. Apply confidence threshold and context rules
-        5. Return structured intent classification
+        2. Check for service/package/test keywords (NEW)
+        3. Match against predefined aliases
+        4. If in active booking phase, interpret input as response to current field
+        5. Apply confidence threshold and context rules
+        6. Return structured intent classification
         
         Args:
             user_input: Raw text from user
@@ -398,6 +502,94 @@ class MultilingualIntentEngine:
         
         # Auto-detect language if not provided
         detected_language = language or cls._detect_language(user_input)
+        
+        # 🔥 NEW: Check for direct service/package/test keyword matching
+        service_entity = cls._extract_service_entity(user_input, detected_language)
+        if service_entity:
+            logger.info(f"[IntentEngine] 🎯 Matched {service_entity['type']}: {service_entity['name']} (confidence: {service_entity['confidence']:.2f})")
+            
+            return IntentClassification(
+                primary_intent=PrimaryIntent.BOOKING_REQUEST,
+                confidence=service_entity['confidence'],
+                language=detected_language,
+                entities=[DetectedEntity(
+                    entity_type='service',
+                    value=service_entity['name'],
+                    confidence=service_entity['confidence'],
+                    source='keyword_match',
+                    metadata={'service_type': service_entity['type']}
+                )],
+                matched_patterns=[f"service_keyword:{service_entity['type']}"]
+            )
+        
+        # If in active booking phase, interpret as booking context
+        if active_booking_phase:
+            return cls._interpret_booking_context(
+                user_input, active_booking_phase, detected_language
+            )
+        
+        # Match against aliases
+        matched_category, matched_patterns, alias_confidence = cls._match_aliases(
+            user_input, detected_language
+        )
+        
+        # Map category to primary intent
+        intent_mapping = {
+            "OPD": PrimaryIntent.OPD_INFORMATION,
+            "APPOINTMENT": PrimaryIntent.APPOINTMENT_INFORMATION,
+            "BOOKING": PrimaryIntent.BOOKING_REQUEST,
+            "XRAY": PrimaryIntent.XRAY_INFORMATION,
+            "ULTRASOUND": PrimaryIntent.ULTRASOUND_INFORMATION,
+            "HOME_SAMPLE": PrimaryIntent.HOME_SAMPLE_COLLECTION,
+            "HELP": PrimaryIntent.GENERAL_INFORMATION,
+            # 🔥 NEW: Test categories map to BOOKING_REQUEST (implicit booking context)
+            "BLOOD_TEST": PrimaryIntent.BOOKING_REQUEST,  
+            "LAB_TEST": PrimaryIntent.BOOKING_REQUEST,
+            "TEST_INFORMATION": PrimaryIntent.TEST_INFORMATION,
+            "SERVICE_INFORMATION": PrimaryIntent.SERVICE_INFORMATION,
+        }
+        
+        if matched_category and alias_confidence > 0.6:
+            primary_intent = intent_mapping.get(matched_category, PrimaryIntent.UNKNOWN)
+            
+            logger.info(f"[IntentEngine] 🎯 Matched alias: {matched_category} (confidence: {alias_confidence:.2f})")
+            logger.info(f"[IntentEngine]    ├─ Patterns: {matched_patterns}")
+            logger.info(f"[IntentEngine]    └─ Language: {detected_language}")
+            
+            return IntentClassification(
+                primary_intent=primary_intent,
+                confidence=alias_confidence,
+                language=detected_language,
+                matched_patterns=matched_patterns,
+                conversation_context={"from_alias_matching": True}
+            )
+        
+        # Hinglish pattern matching (also works for pure Hindi now)
+        if detected_language in ['hinglish', 'hi']:  # 🔥 UPDATED: Check pure Hindi too
+            normalized = cls.normalize_text(user_input)
+            for pattern, intent_str in cls.HINGLISH_PATTERNS:
+                if re.search(pattern, user_input, re.IGNORECASE | re.UNICODE):  # 🔥 Use original text for Devanagari matching
+                    intent_enum = PrimaryIntent[intent_str]
+                    return IntentClassification(
+                        primary_intent=intent_enum,
+                        confidence=0.85,
+                        language=detected_language,
+                        matched_patterns=[f"pattern:{intent_str}"]
+                    )
+        
+        # Context-based disambiguation
+        context_intent = cls._disambiguate_by_context(user_input, detected_language)
+        if context_intent:
+            return context_intent
+        
+        # Default to UNKNOWN with fallback
+        logger.warning(f"[IntentEngine] ❓ Unable to classify intent for: {user_input}")
+        return IntentClassification(
+            primary_intent=PrimaryIntent.UNKNOWN,
+            confidence=0.3,
+            language=detected_language,
+            fallback_suggested=True
+        )
         
         # If in active booking phase, interpret as booking context
         if active_booking_phase:

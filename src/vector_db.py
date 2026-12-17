@@ -5,12 +5,21 @@ ChromaDB + BM25 + Sentence-Transformers Hybrid Vector Database for Fast Semantic
 import chromadb
 import logging
 import numpy as np
+import os
+from pathlib import Path
 from typing import List, Dict, Optional
 from rank_bm25 import BM25Okapi
 from sentence_transformers import SentenceTransformer
-from src.config import CHROMADB_HOST, CHROMADB_PORT
 
 logger = logging.getLogger(__name__)
+
+# 🔥 CHROMADB CONFIGURATION - Cross-platform (Windows & CentOS)
+# Use pathlib.Path for OS-agnostic path handling
+CHROMA_DB_PATH = Path(os.getenv('CHROMA_DB_PATH', './chroma_db')).resolve()
+logger.info(f"[ChromaDB] Using ChromaDB path: {CHROMA_DB_PATH}")
+
+# Ensure directory exists
+CHROMA_DB_PATH.mkdir(parents=True, exist_ok=True)
 
 # 🔥 INITIALIZE BM25 + SENTENCE-TRANSFORMERS HYBRID SEARCH SYSTEM
 logger.info("[HybridSearch] 🚀 Initializing BM25 + Sentence-Transformers hybrid search...")
@@ -25,29 +34,58 @@ except Exception as e:
     logger.error(f"[SentenceTransformers] ❌ Failed to load: {e}")
     embedding_model = None
 
-# Initialize ChromaDB client (using new API)
-# Priority: EphemeralClient (in-memory) ONLY - NO SQLITE DEPENDENCY
-# This solves "unsupported version of sqlite3" errors completely
+# Initialize ChromaDB client - CONSISTENT SINGLE INSTANCE
+# Use PersistentClient for production (CentOS 9) with disk-based SQLite
+# Use EphemeralClient fallback if SQLite issues occur
 
 logger.info("[ChromaDB] 🚀 Initializing ChromaDB client...")
+chroma_client = None
 
 try:
-    from chromadb.config import Settings
+    # Try PersistentClient first (best for production, CentOS 9)
+    try:
+        from chromadb.config import Settings
+        
+        settings = Settings(
+            anonymized_telemetry=False,
+            allow_reset=True,
+            is_persistent=True
+        )
+        
+        # Create PersistentClient with explicit path
+        chroma_client = chromadb.PersistentClient(
+            path=str(CHROMA_DB_PATH),
+            settings=settings
+        )
+        logger.info(f"[ChromaDB] ✅ Using PersistentClient (disk-based SQLite)")
+        logger.info(f"[ChromaDB]    Path: {CHROMA_DB_PATH}")
+        
+    except Exception as sqlite_error:
+        # Fallback to EphemeralClient if SQLite issues (e.g., unsupported version)
+        logger.warning(f"[ChromaDB] ⚠️  PersistentClient failed: {sqlite_error}")
+        logger.info("[ChromaDB] 🔄 Falling back to EphemeralClient (in-memory)...")
+        
+        settings = Settings(
+            anonymized_telemetry=False,
+            allow_reset=True,
+            is_persistent=False
+        )
+        
+        chroma_client = chromadb.EphemeralClient(settings=settings)
+        logger.info("[ChromaDB] ✅ Using EphemeralClient (in-memory, no SQLite dependency)")
     
-    settings = Settings(
-        anonymized_telemetry=False,
-        allow_reset=True,
-        is_persistent=False
-    )
-    
-    chroma_client = chromadb.EphemeralClient(settings=settings)
     logger.info("[ChromaDB] ✅ Using Sentence-Transformers for dense embeddings (multilingual)")
     logger.info("[ChromaDB] ✅ Using BM25 for sparse retrieval (keyword matching)")
     logger.info("[ChromaDB] ✅ Hybrid search enabled")
     
 except Exception as e:
-    logger.error(f"[ChromaDB] ❌ Initialization failed: {e}")
-    raise RuntimeError("ChromaDB initialization failed")
+    logger.error(f"[ChromaDB] ❌ Initialization failed: {e}", exc_info=True)
+    raise RuntimeError("ChromaDB initialization failed completely")
+
+# Verify client is initialized
+if not chroma_client:
+    logger.error("[ChromaDB] ❌ chroma_client is None after initialization")
+    raise RuntimeError("ChromaDB client not initialized")
 
 # ============================================================
 # HEALTHCARE SERVICE DEFINITIONS - From PDF Specification

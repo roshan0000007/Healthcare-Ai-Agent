@@ -2,6 +2,7 @@ import os
 from dotenv import load_dotenv
 from urllib.parse import quote_plus
 from sqlalchemy import URL
+from pathlib import Path
 
 load_dotenv()
 
@@ -12,6 +13,12 @@ APP_NAME = os.getenv('APP_NAME', 'AI Agent')
 APP_HOST = os.getenv('APP_HOST', '0.0.0.0')
 APP_PORT = int(os.getenv('APP_PORT', 8118))
 LOG_LEVEL = os.getenv('LOG_LEVEL', 'INFO')
+
+# ============================================================
+# CHROMADB CONFIGURATION - CROSS-PLATFORM (Windows & CentOS)
+# ============================================================
+# Use pathlib for OS-agnostic paths (works on Windows & Linux)
+CHROMA_DB_PATH = Path(os.getenv('CHROMA_DB_PATH', './chroma_db')).resolve()
 
 # ============================================================
 # DATABASE CONFIGURATION - PASSWORD MUST BE RAW IN .ENV

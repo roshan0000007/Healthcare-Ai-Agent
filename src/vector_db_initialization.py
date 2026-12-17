@@ -519,7 +519,7 @@ class MySQLToVectorDBSync:
                     tests = Test.query.all()
                     for test in tests:
                         try:
-                            VectorDatabaseInitializer._sync_test_to_vector_db(test)
+                            MySQLToVectorDBSync._sync_test_to_vector_db(test)
                             sync_stats['tests_synced'] += 1
                         except Exception as e:
                             sync_stats['tests_errors'] += 1
@@ -535,7 +535,7 @@ class MySQLToVectorDBSync:
                     packages = Package.query.all()
                     for package in packages:
                         try:
-                            VectorDatabaseInitializer._sync_package_to_vector_db(package)
+                            MySQLToVectorDBSync._sync_package_to_vector_db(package)
                             sync_stats['packages_synced'] += 1
                         except Exception as e:
                             sync_stats['packages_errors'] += 1
@@ -569,7 +569,7 @@ class MySQLToVectorDBSync:
         collection = chroma_client.get_collection("tests")
         
         for language in ['en', 'hi', 'bn']:
-            # Get test name and description
+            # Get test name and description - use getattr for safe access
             if language == 'en':
                 name = getattr(test, 'name_en', 'Test')
                 desc = getattr(test, 'description_en', '')
@@ -580,7 +580,7 @@ class MySQLToVectorDBSync:
                 name = getattr(test, 'name_bn', getattr(test, 'name_en', 'Test'))
                 desc = getattr(test, 'description_bn', '')
             
-            text = f"{name}. {desc}. Code: {test.code}."
+            text = f"{name}. {desc}. Code: {getattr(test, 'code', 'N/A')}."
             embeddings = VectorDatabaseInitializer._get_embeddings([text])
             
             collection.upsert(
@@ -590,7 +590,7 @@ class MySQLToVectorDBSync:
                 metadatas=[{
                     'type': 'test',
                     'test_id': test.id,
-                    'code': test.code,
+                    'code': getattr(test, 'code', 'N/A'),
                     'name': name,
                     'language': language,
                     'tenant_id': getattr(test, 'tenant_id', 1),
@@ -603,7 +603,7 @@ class MySQLToVectorDBSync:
         collection = chroma_client.get_collection("packages")
         
         for language in ['en', 'hi', 'bn']:
-            # Get package description
+            # Get package description - use getattr for safe access
             if language == 'en':
                 desc = getattr(package, 'desc_en', 'Package')
             elif language == 'hi':
@@ -611,7 +611,7 @@ class MySQLToVectorDBSync:
             else:
                 desc = getattr(package, 'desc_bn', getattr(package, 'desc_en', 'Package'))
             
-            text = f"{package.name}. {desc}. Price: {package.price}."
+            text = f"{getattr(package, 'name', 'Package')}. {desc}. Price: {getattr(package, 'price', 'N/A')}."
             embeddings = VectorDatabaseInitializer._get_embeddings([text])
             
             collection.upsert(
@@ -621,9 +621,9 @@ class MySQLToVectorDBSync:
                 metadatas=[{
                     'type': 'package',
                     'package_id': package.id,
-                    'code': package.code,
-                    'name': package.name,
-                    'price': float(package.price),
+                    'code': getattr(package, 'code', 'N/A'),
+                    'name': getattr(package, 'name', 'Package'),
+                    'price': float(getattr(package, 'price', 0)),
                     'language': language,
                     'tenant_id': getattr(package, 'tenant_id', 1),
                 }]
