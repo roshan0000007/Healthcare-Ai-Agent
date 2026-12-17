@@ -74,19 +74,25 @@ class ServiceMappingService:
         ServiceType.OPD: {
             'keywords_en': [
                 'doctor', 'appointment', 'consultation', 'physician', 'general practitioner',
-                'specialist', 'visit', 'clinic', 'check-up', 'examine', 'doctor\'s appointment'
+                'specialist', 'visit', 'clinic', 'check-up', 'examine', 'doctor\'s appointment',
+                'opd', 'oped', 'o.p.d', 'timing', 'hours', 'timings', 'opening hours',
+                'when', 'available', 'schedule', 'operation hours'
             ],
             'keywords_hi': [
                 'डॉक्टर', 'अपॉइंटमेंट', 'परामर्श', 'चिकित्सक', 'जांच', 'मिलना',
-                'मुलाकात', 'क्लिनिक', 'चेकअप', 'परीक्षा', 'दर्शन'
+                'मुलाकात', 'क्लिनिक', 'चेकअप', 'परीक्षा', 'दर्शन', 'ओपीडी', 'समय', 'टाइमिंग',
+                'खुलने का समय', 'कब खुला है'
             ],
             'keywords_bn': [
                 'ডাক্তার', 'অ্যাপয়েন্টমেন্ট', 'পরামর্শ', 'চিকিৎসক', 'পরীক্ষা',
-                'ক্লিনিক', 'চেক-আপ', 'পরিদর্শন', 'সাক্ষাৎ'
+                'ক্লিনিক', 'চেক-আপ', 'পরিদর্শন', 'সাক্ষাৎ', 'সময়', 'খোলার সময়'
             ],
             'patterns': [
                 r'doctor.*appointment', r'book.*doctor', r'see.*doctor',
-                r'doctor.*visit', r'consultation', r'check.*up'
+                r'doctor.*visit', r'consultation', r'check.*up', r'check-up',
+                r'opd.*timing', r'opd.*hours', r'opd.*time', r'oped.*timing',
+                r'o\.p\.d.*timing', r'o\.p\.d.*hours', r'outpatient.*hours',
+                r'when.*opd.*open', r'opd.*available'
             ]
         },
         ServiceType.USG: {

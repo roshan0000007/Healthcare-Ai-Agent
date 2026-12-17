@@ -90,9 +90,11 @@ class MultilingualIntentEngine:
             "exact": ["opd", "op.d", "o.p.d", "o.p", "pd"],
             "partial": ["opd", "outpatient department", "outpatient", "out patient", 
                        "doctor consultation", "doctor visit", "doctor appointment", 
-                       "physician consultation", "general practitioner"],
+                       "physician consultation", "general practitioner",
+                       "opd timing", "opd hours", "opd schedule", "opd timings",
+                       "opd consultation", "opd visit", "oped timing", "oped hours"],
             "variations": ["opt", "opg", "opp", "opd timing", "opd hours", "opd timing", 
-                          "opd timings", "opd consultation", "opd visit"]
+                          "opd timings", "opd consultation", "opd visit", "oped", "oped timing"]
         },
         "APPOINTMENT": {
             "exact": ["appointment", "appt", "appt."],
@@ -146,7 +148,8 @@ class MultilingualIntentEngine:
             "exact": ["ओपीडी", "ओ पी डी", "ओ पी", "ओपी", "पीडी"],
             "partial": ["बाह्य रोगी विभाग", "डॉक्टर से मिलना", "डॉक्टर की सलाह",
                        "डॉक्टर से मिलाना", "डॉक्टर की परामर्श", "चिकित्सक परामर्श",
-                       "चिकित्सा परामर्श"],
+                       "चिकित्सा परामर्श", "ओपीडी टाइमिंग", "ओपीडी समय", 
+                       "ओपीडी खुलने का समय", "ओपीडी कब खुला है"],
             "variations": ["ओपीडी", "ओपीडी टाइमिंग", "ओपीडी समय", "ओपीडी खुलने का समय"]
         },
         "APPOINTMENT": {

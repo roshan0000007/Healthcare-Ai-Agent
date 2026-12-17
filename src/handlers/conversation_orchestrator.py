@@ -240,11 +240,11 @@ async def start_conversation_orchestrator(call_id: str, language: str = "en") ->
                         from ..services.service_mapping_service import ServiceMappingService
                         service_result = ServiceMappingService.detect_service(stt_result, language=language)
                         
-                        logger.info(f"[ConvOrch]    ├─ Service detection: {service_result.service_type.value} (confidence: {service_result.confidence:.2f})")
+                        logger.info(f"[ConvOrch]    ├─ Service detection: {service_result.service_type} (confidence: {service_result.confidence:.2f})")
                         
                         # If service has high confidence, override routing to use service workflow
                         if service_result.confidence > 0.6:
-                            logger.info(f"[ConvOrch]    ├─ 🔥 Service override active: {service_result.service_type.value}")
+                            logger.info(f"[ConvOrch]    ├─ 🔥 Service override active: {service_result.service_type}")
                             
                             # Map service to workflow type
                             service_to_workflow = {
@@ -256,12 +256,12 @@ async def start_conversation_orchestrator(call_id: str, language: str = "en") ->
                                 'general_info': 'general_info_workflow',
                             }
                             
-                            override_workflow = service_to_workflow.get(service_result.service_type.value, 'general_llm_conversation')
+                            override_workflow = service_to_workflow.get(service_result.service_type, 'general_llm_conversation')
                             logger.info(f"[ConvOrch]    └─ ✅ Overriding routing: {workflow_type} → {override_workflow}")
                             
                             workflow_type = override_workflow
                             workflow_config = {
-                                "service": service_result.service_type.value,
+                                "service": service_result.service_type,
                                 "confidence": service_result.confidence,
                                 "original_intent_confidence": workflow_config.get("original_confidence", 0)
                             }
@@ -287,7 +287,7 @@ async def start_conversation_orchestrator(call_id: str, language: str = "en") ->
                         service_result = ServiceMappingService.detect_service(stt_result, language=language)
                         
                         if service_result and service_result.confidence > 0.6:
-                            logger.info(f"[ConvOrch]    ├─ ✅ Service fallback successful: {service_result.service_type.value}")
+                            logger.info(f"[ConvOrch]    ├─ ✅ Service fallback successful: {service_result.service_type}")
                             
                             service_to_workflow = {
                                 'pathology': 'pathology_booking_workflow',
@@ -298,8 +298,8 @@ async def start_conversation_orchestrator(call_id: str, language: str = "en") ->
                                 'general_info': 'general_info_workflow',
                             }
                             
-                            workflow_type = service_to_workflow.get(service_result.service_type.value, 'general_llm_conversation')
-                            workflow_config = {"service": service_result.service_type.value}
+                            workflow_type = service_to_workflow.get(service_result.service_type, 'general_llm_conversation')
+                            workflow_config = {"service": service_result.service_type}
                             system_prompt = None
                             
                             logger.info(f"[ConvOrch]    └─ Routing to: {workflow_type}")
