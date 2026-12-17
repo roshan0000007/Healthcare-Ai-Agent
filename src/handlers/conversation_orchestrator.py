@@ -436,6 +436,11 @@ async def _wait_for_complete_utterance(call_id: str, stt_manager, min_speech_ms:
        - We've had 800ms of SILENCE (no new frames) since last audio (reduced from 1200ms)
     4. Max 15s fallback for safety
     
+    🔥 FIX #6: Safety checks for stale/cached audio:
+    - Verify buffer is empty at start of listening
+    - Log buffer state transitions
+    - Ensure complete clearing after each utterance
+    
     🔥 OPTIMIZATION: Reduced silence timeout from 1200ms to 800ms for faster response restart
     This allows listening to resume within 2 seconds instead of 7-8 seconds.
     
@@ -450,6 +455,17 @@ async def _wait_for_complete_utterance(call_id: str, stt_manager, min_speech_ms:
         if not stt_session.audio_buffer:
             logger.error(f"[ConvOrch] ❌ No audio buffer for {call_id}")
             return None
+        
+        # 🔥 FIX #6: Verify buffer is clean before starting to listen
+        initial_frame_count = stt_session.audio_buffer.get_frame_count()
+        if initial_frame_count > 0:
+            logger.warning(f"[ConvOrch] ⚠️ Audio buffer not empty at start of listening!")
+            logger.warning(f"[ConvOrch]    ├─ Frame count: {initial_frame_count}")
+            logger.warning(f"[ConvOrch]    ├─ Stale audio detected - clearing buffer...")
+            stt_session.audio_buffer.clear()
+            logger.warning(f"[ConvOrch]    └─ ✅ Buffer cleared, proceeding with fresh listening")
+        else:
+            logger.debug(f"[ConvOrch] ✅ Audio buffer clean at start (frame_count=0)")
         
         utterance_start = time.time()
         last_frame_time = None  # When did we last receive a frame
@@ -500,7 +516,23 @@ async def _wait_for_complete_utterance(call_id: str, stt_manager, min_speech_ms:
                 # 🔥 END OF UTTERANCE DETECTED
                 # We have speech + prolonged silence = caller finished speaking
                 audio = stt_session.audio_buffer.get_buffer_data()
+                
+                # 🔥 FIX #6: Log before clearing to verify data integrity
+                logger.info(f"[ConvOrch] 📊 Audio buffer state before clear:")
+                logger.info(f"[ConvOrch]    ├─ Frame count: {stt_session.audio_buffer.get_frame_count()}")
+                logger.info(f"[ConvOrch]    ├─ Audio size: {len(audio)} bytes")
+                logger.info(f"[ConvOrch]    ├─ Total frames extracted: {last_frame_count}")
+                
+                # Clear buffer for next utterance
                 stt_session.audio_buffer.clear()
+                
+                # Verify buffer was cleared
+                post_clear_frame_count = stt_session.audio_buffer.get_frame_count()
+                if post_clear_frame_count > 0:
+                    logger.error(f"[ConvOrch] ❌ Buffer clear failed! Frame count after clear: {post_clear_frame_count}")
+                    logger.error(f"[ConvOrch]    This may cause stale audio in next utterance!")
+                else:
+                    logger.debug(f"[ConvOrch] ✅ Buffer cleared successfully (frame_count=0)")
                 
                 logger.info(f"[ConvOrch] ✅ UTTERANCE CAPTURED:")
                 logger.info(f"[ConvOrch]    ├─ Total duration: {duration_ms:.0f}ms")
@@ -578,6 +610,32 @@ async def _transcribe_utterance(stt_manager, call_id: str, audio_data: bytes) ->
         
         if result and result.text and result.confidence > 0.1:
             logger.info(f"[ConvOrch] ✅ STT result: '{result.text}' (conf: {result.confidence:.2f})")
+            
+            # 🔥 FIX #5: Apply caller voice isolation checks
+            from ..stt.stt_detection_engine import CallerVoiceIsolator
+            
+            # Get audio data for VAD analysis
+            vad_confidence = CallerVoiceIsolator.detect_vad_confidence(
+                transcript=result.text,
+                language=language,
+                audio_data=audio_data,  # Pass raw audio for spectral analysis
+                sample_rate=8000  # RTP audio is 8kHz
+            )
+            
+            # Validate using caller voice isolation
+            filtered_text, is_valid_caller_voice, rejection_reason = CallerVoiceIsolator.filter_caller_voice_only(
+                transcript=result.text,
+                transcription_confidence=result.confidence,
+                vad_confidence=vad_confidence,
+                is_listening_state=True,  # Always in listening state during caller speech
+                source="caller"  # Audio comes from RTP receive (caller channel)
+            )
+            
+            if not is_valid_caller_voice:
+                logger.warning(f"[ConvOrch] 🚫 Caller voice isolation rejected: {rejection_reason}")
+                return result.text, result.confidence, False
+            
+            logger.info(f"[ConvOrch] ✅ Caller voice isolation passed: VAD={vad_confidence:.2f}")
             
             # 🔥 NEW: Auto-detect language from transcribed text on first utterance
             if session and not session.language_locked and not session.preferred_language:

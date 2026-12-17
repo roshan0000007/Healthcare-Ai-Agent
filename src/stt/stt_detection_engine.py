@@ -118,18 +118,23 @@ class CallerVoiceIsolator:
     def detect_vad_confidence(
         audio_frames: Optional[List[bytes]] = None,
         transcript: str = "",
-        language: str = "en"
+        language: str = "en",
+        audio_data: Optional[bytes] = None,
+        sample_rate: int = 8000
     ) -> float:
         """
-        Estimate Voice Activity Detection (VAD) confidence from transcript characteristics.
+        Estimate Voice Activity Detection (VAD) confidence from audio characteristics.
         
-        Since we don't have access to raw audio frames during transcription,
-        this estimates VAD confidence from the resulting transcript.
+        🔥 FIX #5: Added audio-level analysis for better caller voice isolation
+        - If raw audio frames provided, analyze energy and spectral characteristics
+        - Otherwise fall back to transcript heuristics
         
         Args:
             audio_frames: Optional raw audio frames for analysis
             transcript: Transcribed text
             language: Language code
+            audio_data: Optional raw audio bytes for spectral analysis
+            sample_rate: Sample rate of audio (default: 8000 Hz)
             
         Returns:
             VAD confidence (0-1), where 1.0 = definitely speech, 0.0 = definitely noise
@@ -137,6 +142,54 @@ class CallerVoiceIsolator:
         
         confidence = 0.5  # Neutral starting point
         
+        # 🔥 FIX #5: Audio-level analysis (if available)
+        if audio_data and len(audio_data) > 0:
+            try:
+                import numpy as np
+                
+                # Convert to PCM samples (16-bit)
+                audio_array = np.frombuffer(audio_data, dtype=np.int16).astype(np.float32) / 32768.0
+                
+                # Energy-based detection
+                rms_energy = np.sqrt(np.mean(audio_array ** 2))
+                
+                # Noise floor: energy < 0.001 is typically silence/background
+                # Speech: energy > 0.01 is typical conversational speech
+                # Loud speech: energy > 0.1
+                
+                if rms_energy > 0.05:
+                    # Strong signal likely speech
+                    confidence += 0.3
+                elif rms_energy > 0.01:
+                    # Moderate signal probably speech
+                    confidence += 0.15
+                elif rms_energy > 0.001:
+                    # Weak signal, might be speech
+                    confidence += 0.05
+                # else: too quiet, no boost
+                
+                logger.debug(f"[CallerIsolator] 📊 Audio RMS energy: {rms_energy:.6f} (confidence boost: +0.{int((confidence - 0.5) * 100)})")
+                
+                # Spectral analysis: speech has energy in multiple frequency bands
+                # Noise tends to be concentrated in specific frequencies
+                try:
+                    # FFT analysis (simple spectral spread)
+                    fft = np.abs(np.fft.fft(audio_array[:min(len(audio_array), 1024)]))
+                    spectral_spread = np.std(fft)
+                    
+                    if spectral_spread > 10:
+                        # Broad spectral distribution typical of speech
+                        confidence += 0.1
+                        logger.debug(f"[CallerIsolator] 📊 Spectral spread: {spectral_spread:.1f} (voice-like)")
+                    elif spectral_spread > 1:
+                        confidence += 0.05
+                except Exception as e:
+                    logger.debug(f"[CallerIsolator] ⚠️  Could not analyze spectrum: {e}")
+                
+            except Exception as e:
+                logger.debug(f"[CallerIsolator] ⚠️  Could not analyze audio data: {e}")
+        
+        # Transcript-based heuristics (always applied)
         # Heuristic 1: If transcript has actual words (not just noise)
         if len(transcript.split()) >= 2:
             confidence += 0.2  # Likely real speech
@@ -145,7 +198,8 @@ class CallerVoiceIsolator:
         health_keywords = {
             'doctor', 'appointment', 'test', 'blood', 'scan', 'hospital',
             'booking', 'package', 'cost', 'consultation', 'glucose',
-            'thyroid', 'vaccine', 'medicine', 'health', 'disease'
+            'thyroid', 'vaccine', 'medicine', 'health', 'disease',
+            'check', 'up', 'visit', 'clinic', 'help'
         }
         
         transcript_lower = transcript.lower()
@@ -158,6 +212,8 @@ class CallerVoiceIsolator:
         transcript_length = len(transcript)
         if transcript_length > 50:
             confidence += 0.15  # Longer responses are usually real speech
+        elif transcript_length > 20:
+            confidence += 0.1   # Medium responses
         
         return min(confidence, 1.0)
     

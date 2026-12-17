@@ -288,22 +288,31 @@ class MediaSession:
             from ..stt import get_stt_manager
             stt_manager = get_stt_manager()
             
-            # 🔥 NEW: Detect and skip silence frames to avoid buffer bloat
+            # 🔥 FIX #1: Adaptive silence detection - prevent dropping valid speech
             # Calculate frame energy (RMS of samples)
             try:
                 import numpy as np
-                frame_array = np.frombuffer(pcm_frame, dtype=np.int16).astype(np.float32)
+                frame_array = np.frombuffer(pcm_frame, dtype=np.int16).astype(np.float32) / 32768.0
                 energy = np.sqrt(np.mean(frame_array ** 2)) if len(frame_array) > 0 else 0
                 
-                # Silence threshold: very lenient (energy < 500)
-                # Typical speech: energy > 2000
-                # This prevents 100% silent/near-silent RTP "comfort noise" frames
-                if energy < 500:
-                    logger.debug(f"[RTP-RX] 🔇 Skipping silence frame (energy={energy:.0f}, threshold=500)")
+                # 🔥 CRITICAL: Lenient silence threshold to avoid dropping valid speech
+                # - Very quiet speech: energy ~0.001-0.01
+                # - Normal speech: energy ~0.02-0.1
+                # - Loud speech: energy > 0.1
+                # - Pure silence: energy < 0.001
+                # Threshold 0.001 (normalized): Only skip absolute silence/background noise
+                SILENCE_THRESHOLD = 0.001
+                
+                if energy < SILENCE_THRESHOLD:
+                    # True silence - skip to avoid buffer bloat
+                    logger.debug(f"[RTP-RX] 🔇 Skipping true silence frame (energy={energy:.6f}, threshold={SILENCE_THRESHOLD})")
                     return  # Skip silence frame, don't queue to STT
+                else:
+                    # Has some audio (even if quiet) - queue it for processing
+                    logger.debug(f"[RTP-RX] 📊 Queuing frame with energy={energy:.6f} (threshold={SILENCE_THRESHOLD})")
                     
             except Exception as e:
-                logger.debug(f"[RTP-RX] Could not calculate energy: {e}, processing anyway")
+                logger.debug(f"[RTP-RX] Could not calculate energy: {e}, processing frame anyway (lenient approach)")
             
             if stt_manager:
                 success = stt_manager.add_audio_frame(self.call_id, pcm_frame)

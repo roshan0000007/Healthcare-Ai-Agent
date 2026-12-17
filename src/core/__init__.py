@@ -1,10 +1,8 @@
 """
 Core conversation and state management module
+
+🔥 FIX: Removed dead code (conversation_state_machine.py) - using conversation_orchestrator.py instead
+Active pipeline: handlers/conversation_orchestrator.py
 """
 
-from .conversation_state_machine import ConversationStateMachine, start_conversation_state_machine
-
-__all__ = [
-    'ConversationStateMachine',
-    'start_conversation_state_machine',
-]
+__all__ = []
