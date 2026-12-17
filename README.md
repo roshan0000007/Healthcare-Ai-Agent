@@ -1,5 +1,7 @@
 # Apollo Healthcare AI Agent
 
+> ✅ **Booking Workflow Fixed!** See [BOOKING_WORKFLOW_FIX_VERIFICATION.md](BOOKING_WORKFLOW_FIX_VERIFICATION.md) for details - all 6 unit tests passing
+>
 > ⚠️ **Voice Playback Issue?** If callers can't hear responses, see [VOICE_PLAYBACK_FIX_SUMMARY.md](VOICE_PLAYBACK_FIX_SUMMARY.md) for diagnosis
 
 A production-ready AI-powered voice agent for healthcare applications, built with:

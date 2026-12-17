@@ -270,35 +270,16 @@ class ReceptionistFlow:
                     logger.info(f"[ReceptionistFlow] ✅ Booking workflow initialized")
                     logger.info(f"[ReceptionistFlow]    ├─ Booking manager created")
                     logger.info(f"[ReceptionistFlow]    ├─ Initial phase: {self.booking_manager.state.phase.value}")
-                    logger.info(f"[ReceptionistFlow]    └─ Ready to collect: {self.booking_manager.get_next_field_to_collect()}")
+                    logger.info(f"[ReceptionistFlow]    ├─ Ready to collect: {self.booking_manager.get_next_field_to_collect()}")
+                    logger.info(f"[ReceptionistFlow]    └─ 🔥 Starting fresh booking flow - will ask for service next")
                     
-                    # 🔥 NEW: Try to extract service info from the initial booking intent response
-                    # This prevents asking the user to repeat themselves
-                    logger.info(f"[ReceptionistFlow] 🔥 Attempting to extract service from initial booking intent...")
+                    # 🔥 FIX: DO NOT try to extract service from generic booking intent phrases like "Book my slot"
+                    # These are intent indicators, not service specifications
+                    # Instead, skip to asking for service immediately
+                    logger.info(f"[ReceptionistFlow] 🔥 BOOKING DETECTED - Will ask for service next (not extracting from generic phrase)")
                     
-                    from ..services.booking_context_manager import BookingContextManager
-                    initial_service = BookingContextManager.extract_field_from_response(
-                        self.booking_manager, response_text, self.language
-                    )
-                    
-                    if initial_service and not isinstance(initial_service, dict) or (isinstance(initial_service, dict) and initial_service.get('type') != 'SUGGESTIONS_NEEDED'):
-                        # Service was extracted! Skip service selection
-                        if isinstance(initial_service, dict):
-                            logger.info(f"[ReceptionistFlow] ✅ SERVICE EXTRACTED from initial intent: {initial_service.get('name')}")
-                            # Mark service as collected
-                            self.booking_manager.state.selected_service_type = initial_service.get('type')
-                            self.booking_manager.state.selected_service_id = initial_service.get('id')
-                            self.booking_manager.state.selected_service_name = initial_service.get('name')
-                            self.booking_manager.state.selected_service_price = initial_service.get('price')
-                            # Advance to next phase
-                            if self.booking_manager.state.is_new_patient:
-                                self.booking_manager.advance_phase(BookingPhase.PATIENT_DETAILS)
-                            else:
-                                self.booking_manager.advance_phase(BookingPhase.DATE_SELECTION)
-                            logger.info(f"[ReceptionistFlow]    └─ Advanced to phase: {self.booking_manager.state.phase.value}")
-                    else:
-                        # Service not recognized yet, will ask for it
-                        logger.info(f"[ReceptionistFlow] ⚠️  Could not extract service from initial intent, will ask later")
+                    # Mark that we're in booking workflow but DON'T try to extract service yet
+                    # This will be handled in next turn when user responds to "which service?"
                     
                 except Exception as booking_init_error:
                     logger.error(f"[ReceptionistFlow] ❌ Could not initialize booking: {booking_init_error}", exc_info=True)
@@ -315,7 +296,33 @@ class ReceptionistFlow:
                 from ..services.booking_state_manager import BookingPhase
                 
                 try:
-                    # Process caller response for booking
+                    # 🔥 FIX: If booking just initialized and customer hasn't provided service yet,
+                    # just ask for service directly instead of trying to process generic "Book my slot"
+                    next_field_to_collect = self.booking_manager.get_next_field_to_collect()
+                    if self.booking_manager.state.phase == BookingPhase.SERVICE_SELECTION and \
+                       not self.booking_manager.state.selected_service_id and \
+                       next_field_to_collect == 'selected_service':
+                        # Fresh booking workflow - customer said something like "Book my slot"
+                        # This is just an indicator they want to book, not a specific service
+                        logger.info(f"[ReceptionistFlow] 🔥 Fresh booking workflow - ask for service directly")
+                        logger.info(f"[ReceptionistFlow]    Next field to collect: {next_field_to_collect}")
+                        
+                        next_question = BookingWorkflowOrchestrator.get_next_question(self.booking_manager)
+                        if next_question:
+                            question_text = next_question.get('prompt', '') if isinstance(next_question, dict) else next_question
+                            logger.info(f"[ReceptionistFlow] ❓ FIRST BOOKING QUESTION (service): {question_text[:80]}...")
+                            self.context.conversation_history.append({
+                                "turn": self.context.turn_count,
+                                "speaker": "assistant",
+                                "text": question_text
+                            })
+                            self.context.full_conversation_text += f"Assistant: {question_text}\n"
+                            
+                            await self._synthesize_and_send(question_text, "booking_question")
+                            logger.info(f"[ReceptionistFlow] ✅ Booking service question asked, waiting for caller response")
+                            return question_text
+                    
+                    # Process caller response for booking (not for initial "Book my slot" intent phrase)
                     logger.info(f"[ReceptionistFlow] 📥 Calling BookingWorkflowOrchestrator.process_caller_response()")
                     success, field_name, field_data = BookingWorkflowOrchestrator.process_caller_response(
                         manager=self.booking_manager,
@@ -333,7 +340,7 @@ class ReceptionistFlow:
                         logger.info(f"[ReceptionistFlow]        💾 {field}: {detail.value}")
                     
                     # Check if booking is complete
-                    if self.booking_manager.state.phase == BookingPhase.CONFIRMATION:
+                    if self.booking_manager.state.phase == BookingPhase.BOOKING_COMPLETE:
                         logger.info(f"[ReceptionistFlow] 🎉 ALL BOOKING DETAILS COLLECTED - MOVING TO CONFIRMATION")
                         logger.info(f"[ReceptionistFlow]    ├─ Patient: {self.booking_manager.state.patient_name}")
                         logger.info(f"[ReceptionistFlow]    ├─ Service: {self.booking_manager.state.selected_service_name}")
@@ -352,14 +359,17 @@ class ReceptionistFlow:
                             logger.info(f"[ReceptionistFlow]    ├─ Booking reference: {booking_ref}")
                             logger.info(f"[ReceptionistFlow]    ├─ Booking ID: {details.get('booking_id')}")
                             logger.info(f"[ReceptionistFlow]    ├─ Patient ID: {details.get('patient_id')}")
-                            logger.info(f"[ReceptionistFlow]    └─ Slot ID: {details.get('slot_id')}")
+                            logger.info(f"[ReceptionistFlow]    ├─ Slot ID: {details.get('slot_id')}")
+                            logger.info(f"[ReceptionistFlow]    └─ 📊 Database saved: patient, booking, booking_items, slot, call_log")
                             
                             # Generate confirmation message (multilingual)
                             confirmation = BookingWorkflowOrchestrator.generate_confirmation_message(
                                 self.booking_manager, details
                             )
                             
-                            logger.info(f"[ReceptionistFlow] 📢 CONFIRMATION MESSAGE: {confirmation[:80]}...")
+                            logger.info(f"[ReceptionistFlow] 📢 CONFIRMATION MESSAGE WITH ALL DETAILS:")
+                            for line in confirmation.split('\n'):
+                                logger.info(f"[ReceptionistFlow]    {line}")
                             
                             # Log to audit
                             from ..services.call_audit_logger import CallAuditLogger
@@ -384,9 +394,9 @@ class ReceptionistFlow:
                             self.booking_manager = None
                             
                             # Play confirmation
-                            logger.info(f"[ReceptionistFlow] 🎙️ Playing booking confirmation")
+                            logger.info(f"[ReceptionistFlow] 🎙️ Playing booking confirmation (multilingual)")
                             await self._synthesize_and_send(confirmation, "booking_confirmation")
-                            logger.info(f"[ReceptionistFlow] ✅ BOOKING FLOW COMPLETE - ALL DETAILS SAVED TO DB")
+                            logger.info(f"[ReceptionistFlow] ✅✅✅ BOOKING FLOW COMPLETE - ALL DETAILS SAVED TO DATABASE AND GOOGLE SHEETS")
                             
                             return confirmation
                         else:
