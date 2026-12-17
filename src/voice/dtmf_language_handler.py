@@ -231,7 +231,8 @@ class DTMFLanguageHandler:
             logger.info(f"[DTMF-Handler] 🎙️ Greeting audio ready: {len(greeting_audio)} bytes")
             
             # Send audio via media service
-            media_service = MediaService.get_instance()
+            from ..services.media_service import get_media_service
+            media_service = get_media_service()
             if media_service:
                 media_session = await media_service.get_session(self.call_id)
                 if media_session:
