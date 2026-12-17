@@ -78,6 +78,13 @@ class ConversationContext:
     appointment_date: str = None
     preferred_location: str = None
     
+    # 🔥 FIX #8: Add conversation state tracking to prevent repeated questions
+    previous_question: str = None  # Last question asked to caller
+    previous_response: str = None  # Last response from caller
+    clarification_count: int = 0   # Number of times same question asked without valid response
+    last_question_hash: str = None  # Hash of last question to detect repetition
+    skip_next_repetition: bool = False  # Flag to skip next identical question
+    
     def to_dict(self) -> Dict[str, Any]:
         """Convert context to dictionary for logging"""
         return {
@@ -87,7 +94,9 @@ class ConversationContext:
             'customer_name': self.customer_name,
             'customer_phone': self.customer_phone,  # 🔥 PHASE 7 FIX: Include in dict
             'conversation_history': self.conversation_history,
-            'full_text': self.full_conversation_text
+            'full_text': self.full_conversation_text,
+            'previous_question': self.previous_question,  # 🔥 FIX #8: Include state tracking
+            'clarification_count': self.clarification_count,
         }
 
 
@@ -106,6 +115,17 @@ class BookingState:
     appointment_slot: str = None
     collection_type: str = None
     collection_address: str = None
+
+
+# ============================================================
+# CONVERSATION STATE TRACKING HELPER
+# ============================================================
+def _get_question_hash(question_text: str) -> str:
+    """Generate hash of question text to detect repetition"""
+    import hashlib
+    # Normalize question: remove whitespace, convert to lowercase
+    normalized = " ".join(question_text.lower().split())
+    return hashlib.md5(normalized.encode()).hexdigest()[:8]
 
 
 # ============================================================
@@ -360,16 +380,34 @@ class ReceptionistFlow:
                             # Just ask the original question again
                             next_question = BookingWorkflowOrchestrator.get_next_question(self.booking_manager)
                             if next_question:
-                                logger.info(f"[ReceptionistFlow] ❓ RE-ASKING: {next_question[:60]}...")
-                                await self._synthesize_and_send(next_question, "booking_question")
-                                return next_question
+                                # 🔥 FIX #8: Check if same question asked too many times
+                                if self._check_and_track_question_repetition(next_question):
+                                    logger.info(f"[ReceptionistFlow] ❓ RE-ASKING: {next_question[:60]}...")
+                                    await self._synthesize_and_send(next_question, "booking_question")
+                                    return next_question
+                                else:
+                                    # Too many repetitions - change approach
+                                    logger.warning(f"[ReceptionistFlow] 🔄 Too many repetitions, changing clarification approach...")
+                                    alt_question = f"Let me try a different way. {next_question}"
+                                    logger.info(f"[ReceptionistFlow] ❓ ALTERNATIVE PHRASING: {alt_question[:60]}...")
+                                    await self._synthesize_and_send(alt_question, "booking_question")
+                                    self.context.previous_question = alt_question
+                                    return alt_question
                         
                         # For other errors, ask same field again
                         logger.info(f"[ReceptionistFlow] ⚠️  Asking field again: {field_name}")
                         next_question = BookingWorkflowOrchestrator.get_next_question(self.booking_manager)
                         if next_question:
-                            await self._synthesize_and_send(next_question, "booking_question")
-                            return next_question
+                            # 🔥 FIX #8: Check if same question asked too many times
+                            if self._check_and_track_question_repetition(next_question):
+                                await self._synthesize_and_send(next_question, "booking_question")
+                                return next_question
+                            else:
+                                # Too many repetitions - escalate to human or use different approach
+                                logger.warning(f"[ReceptionistFlow] 🔄 Field extraction failing repeatedly, offering assistance...")
+                                alt_response = f"I'm having trouble capturing that field. Let me connect you with our team for assistance."
+                                await self._synthesize_and_send(alt_response, "booking_error")
+                                return alt_response
                     
                     # 🔥 SUCCESS: Field extracted properly - move to next
                     logger.info(f"[ReceptionistFlow] ✅ Field extracted successfully: {field_name}")
@@ -400,6 +438,9 @@ class ReceptionistFlow:
                         next_question = BookingWorkflowOrchestrator.get_next_question(self.booking_manager)
                         
                         if next_question:
+                            # 🔥 FIX #8: Track question repetition before asking
+                            self._check_and_track_question_repetition(next_question)
+                            
                             logger.info(f"[ReceptionistFlow] ❓ NEXT BOOKING QUESTION: {next_question[:80]}...")
                             self.context.conversation_history.append({
                                 "turn": self.context.turn_count,
@@ -451,6 +492,41 @@ class ReceptionistFlow:
             })
             self.context.full_conversation_text += f"Assistant: {fallback}\n"
             return fallback
+    
+    def _check_and_track_question_repetition(self, current_question: str) -> bool:
+        """
+        🔥 FIX #8: Check if same question is being asked repeatedly
+        
+        Returns True if question is new or acceptable repeat, False if excessive repetition
+        """
+        import hashlib
+        
+        current_hash = _get_question_hash(current_question)
+        
+        logger.info(f"[ReceptionistFlow] 🔥 FIX #8: Checking question repetition")
+        logger.info(f"[ReceptionistFlow]    ├─ Current question hash: {current_hash}")
+        logger.info(f"[ReceptionistFlow]    ├─ Previous question hash: {self.context.last_question_hash}")
+        logger.info(f"[ReceptionistFlow]    ├─ Clarification count: {self.context.clarification_count}")
+        
+        # If this is a different question, reset counters
+        if current_hash != self.context.last_question_hash:
+            logger.info(f"[ReceptionistFlow]    └─ ✅ Different question, resetting counters")
+            self.context.last_question_hash = current_hash
+            self.context.clarification_count = 0
+            self.context.previous_question = current_question
+            return True
+        
+        # Same question is being asked again
+        self.context.clarification_count += 1
+        logger.info(f"[ReceptionistFlow]    └─ ⚠️  Same question asked {self.context.clarification_count} times")
+        
+        # Allow up to 2 repetitions (original + 2 retries = 3 times total)
+        # After that, skip to next question or use alternative phrasing
+        if self.context.clarification_count > 2:
+            logger.warning(f"[ReceptionistFlow] ❌ Question repeated {self.context.clarification_count} times! Skipping repetition")
+            return False  # Indicate excessive repetition
+        
+        return True  # Allow this repetition
     
     async def _detect_booking_intent(self, caller_text: str) -> bool:
         """Detect if caller wants to book

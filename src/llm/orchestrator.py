@@ -895,6 +895,122 @@ Remember: You are the voice of Apollo Healthcare. Every response should feel lik
             safe_response = SafetyManager.get_safe_response('medical_advice', language)
             return safe_response, conversation_history
         
+        # 🔥 FIX #6: FORCED DATABASE RETRIEVAL BEFORE LLM RESPONSE
+        # Always perform semantic search FIRST to get real data from vector DB/MySQL
+        # This ensures LLM context is grounded in actual healthcare data
+        logger.info(f"[ConversationManager] 🔥 FIX #6: Initiating FORCED database retrieval BEFORE LLM call")
+        
+        # Import retrieval tools
+        from src.llm.orchestrator import LLMTools
+        
+        retrieval_results = {
+            "tests": [],
+            "packages": [],
+            "faq": [],
+            "summary": ""
+        }
+        
+        try:
+            # Step 1: Search for similar tests
+            logger.info(f"[ConversationManager]    ├─ 🔍 Searching for similar tests...")
+            success, test_results = LLMTools._search_similar_tests({"query": caller_text, "language": language, "n_results": 3})
+            if success:
+                retrieval_results["tests"] = test_results
+                logger.info(f"[ConversationManager]    │  ✅ Found tests: {test_results[:100]}...")
+            else:
+                logger.info(f"[ConversationManager]    │  ⚠️ No tests found")
+            
+            # Step 2: Search for similar packages
+            logger.info(f"[ConversationManager]    ├─ 🔍 Searching for similar packages...")
+            success, package_results = LLMTools._search_similar_packages({"query": caller_text, "language": language, "n_results": 3})
+            if success:
+                retrieval_results["packages"] = package_results
+                logger.info(f"[ConversationManager]    │  ✅ Found packages: {package_results[:100]}...")
+            else:
+                logger.info(f"[ConversationManager]    │  ⚠️ No packages found")
+            
+            # Step 3: Search FAQ for answers
+            logger.info(f"[ConversationManager]    └─ 🔍 Searching for FAQ answers...")
+            success, faq_results = LLMTools._search_faq({"query": caller_text, "language": language, "n_results": 2})
+            if success:
+                retrieval_results["faq"] = faq_results
+                logger.info(f"[ConversationManager]       ✅ Found FAQ: {faq_results[:100]}...")
+            else:
+                logger.info(f"[ConversationManager]       ⚠️ No FAQ found")
+            
+            # Step 4: Build summary of retrieved data for context injection
+            context_summary = ""
+            
+            if retrieval_results["tests"]:
+                context_summary += "\n📋 AVAILABLE TESTS (from database):\n"
+                # Parse test results - they come as stringified JSON from tool execution
+                try:
+                    if isinstance(retrieval_results["tests"], str):
+                        import json
+                        test_data = json.loads(retrieval_results["tests"])
+                    else:
+                        test_data = retrieval_results["tests"]
+                    
+                    # Format test data for LLM context
+                    if isinstance(test_data, list):
+                        for test in test_data[:3]:
+                            if isinstance(test, dict):
+                                test_name = test.get("name", test.get("test_name", ""))
+                                test_price = test.get("price", test.get("cost", ""))
+                                test_desc = test.get("description", test.get("desc", ""))[:100]
+                                if test_name:
+                                    context_summary += f"- {test_name}: {test_desc} (₹{test_price if test_price else 'N/A'})\n"
+                except Exception as e:
+                    logger.warning(f"[ConversationManager] ⚠️ Error parsing test data: {e}")
+                    context_summary += f"- {retrieval_results['tests'][:200]}\n"
+            
+            if retrieval_results["packages"]:
+                context_summary += "\n🏥 AVAILABLE PACKAGES (from database):\n"
+                try:
+                    if isinstance(retrieval_results["packages"], str):
+                        import json
+                        package_data = json.loads(retrieval_results["packages"])
+                    else:
+                        package_data = retrieval_results["packages"]
+                    
+                    if isinstance(package_data, list):
+                        for pkg in package_data[:3]:
+                            if isinstance(pkg, dict):
+                                pkg_name = pkg.get("name", pkg.get("package_name", ""))
+                                pkg_price = pkg.get("price", pkg.get("cost", ""))
+                                pkg_desc = pkg.get("description", pkg.get("desc", ""))[:100]
+                                if pkg_name:
+                                    context_summary += f"- {pkg_name}: {pkg_desc} (₹{pkg_price if pkg_price else 'N/A'})\n"
+                except Exception as e:
+                    logger.warning(f"[ConversationManager] ⚠️ Error parsing package data: {e}")
+                    context_summary += f"- {retrieval_results['packages'][:200]}\n"
+            
+            if retrieval_results["faq"]:
+                context_summary += "\n❓ RELEVANT FAQ ANSWERS (from knowledge base):\n"
+                try:
+                    if isinstance(retrieval_results["faq"], str):
+                        import json
+                        faq_data = json.loads(retrieval_results["faq"])
+                    else:
+                        faq_data = retrieval_results["faq"]
+                    
+                    if isinstance(faq_data, list):
+                        for faq in faq_data[:2]:
+                            if isinstance(faq, dict):
+                                faq_q = faq.get("question", faq.get("q", ""))
+                                faq_a = faq.get("answer", faq.get("a", ""))[:100]
+                                if faq_q:
+                                    context_summary += f"- Q: {faq_q}\n  A: {faq_a}...\n"
+                except Exception as e:
+                    logger.warning(f"[ConversationManager] ⚠️ Error parsing FAQ data: {e}")
+                    context_summary += f"- {retrieval_results['faq'][:200]}\n"
+            
+            retrieval_results["summary"] = context_summary
+            logger.info(f"[ConversationManager] 🔥 RETRIEVAL SUMMARY:\n{context_summary}")
+            
+        except Exception as retrieval_error:
+            logger.warning(f"[ConversationManager] ⚠️ Error during forced retrieval: {retrieval_error}", exc_info=True)
+        
         # Build system prompt
         # 🔥 FIX: Use external system_prompt if provided (from receptionist_flow enhanced context)
         if system_prompt:
@@ -905,6 +1021,25 @@ Remember: You are the voice of Apollo Healthcare. Every response should feel lik
             logger.info(f"[ConversationManager] 🔀 Using routing-based system prompt for workflow: {routing_context.get('workflow_type')}")
         else:
             system_prompt = ConversationManager.build_system_prompt(tenant_id, language)
+        
+        # 🔥 FIX #6: INJECT RETRIEVED DATA INTO SYSTEM PROMPT
+        # Append the real database results to the system prompt so LLM has actual data
+        if retrieval_results["summary"]:
+            logger.info(f"[ConversationManager] 🔥 Injecting retrieved database results into system prompt")
+            system_prompt += f"""
+
+🔥 REAL-TIME DATABASE CONTEXT (Retrieved for this customer query):
+Customer asked: "{caller_text}"
+
+{retrieval_results['summary']}
+
+USE THIS DATA IN YOUR RESPONSE:
+1. Recommend specific tests/packages by name from the list above
+2. Include pricing information from database results
+3. Answer questions using FAQ knowledge base
+4. If customer wants something not in database, mention you can offer what we have
+5. Ground all recommendations in actual database data - never make up test names or prices
+"""
         
         # Prepare messages for LLM
         # 🔥 FIX: Put system prompt in first message, don't use 'system' parameter

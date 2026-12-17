@@ -213,6 +213,44 @@ async def start_conversation_orchestrator(call_id: str, language: str = "en") ->
                     logger.info(f"[ConvOrch]    ├─ Workflow: {workflow_type}")
                     logger.info(f"[ConvOrch]    └─ Config: {workflow_config}")
                     
+                    # 🔥 FIX #7: Prevent UNKNOWN → booking fallback
+                    # If routing resulted in clarification_request due to low confidence,
+                    # check if service detection found something (pathology, lab_tests, etc)
+                    # and override the routing to use service-specific workflow instead
+                    if workflow_type == "clarification_request":
+                        logger.info(f"[ConvOrch] 🔥 FIX #7: Low confidence routing detected, checking service override...")
+                        
+                        from ..services.service_mapping_service import ServiceMappingService
+                        service_result = ServiceMappingService.detect_service(stt_result, language=language)
+                        
+                        logger.info(f"[ConvOrch]    ├─ Service detection: {service_result.service_type.value} (confidence: {service_result.confidence:.2f})")
+                        
+                        # If service has high confidence, override routing to use service workflow
+                        if service_result.confidence > 0.6:
+                            logger.info(f"[ConvOrch]    ├─ 🔥 Service override active: {service_result.service_type.value}")
+                            
+                            # Map service to workflow type
+                            service_to_workflow = {
+                                'pathology': 'pathology_booking_workflow',
+                                'lab_tests': 'pathology_booking_workflow',
+                                'radiology': 'radiology_booking_workflow',
+                                'usg': 'usg_booking_workflow',
+                                'opd': 'doctor_appointment_workflow',
+                                'general_info': 'general_info_workflow',
+                            }
+                            
+                            override_workflow = service_to_workflow.get(service_result.service_type.value, 'general_llm_conversation')
+                            logger.info(f"[ConvOrch]    └─ ✅ Overriding routing: {workflow_type} → {override_workflow}")
+                            
+                            workflow_type = override_workflow
+                            workflow_config = {
+                                "service": service_result.service_type.value,
+                                "confidence": service_result.confidence,
+                                "original_intent_confidence": workflow_config.get("original_confidence", 0)
+                            }
+                        else:
+                            logger.info(f"[ConvOrch]    └─ Service confidence too low, keeping clarification workflow")
+                    
                     # Store routing context in receptionist for LLM to use
                     if hasattr(receptionist, 'routing_context'):
                         receptionist.routing_context = {
@@ -223,6 +261,42 @@ async def start_conversation_orchestrator(call_id: str, language: str = "en") ->
                     
                 except Exception as routing_error:
                     logger.warning(f"[ConvOrch] ⚠️ Intent routing failed: {routing_error}")
+                    
+                    # 🔥 FIX #7: On routing error, try service detection as fallback
+                    try:
+                        from ..services.service_mapping_service import ServiceMappingService
+                        
+                        logger.info(f"[ConvOrch] 🔥 FIX #7: Attempting service detection fallback...")
+                        service_result = ServiceMappingService.detect_service(stt_result, language=language)
+                        
+                        if service_result.confidence > 0.6:
+                            logger.info(f"[ConvOrch]    ├─ ✅ Service fallback successful: {service_result.service_type.value}")
+                            
+                            service_to_workflow = {
+                                'pathology': 'pathology_booking_workflow',
+                                'lab_tests': 'pathology_booking_workflow',
+                                'radiology': 'radiology_booking_workflow',
+                                'usg': 'usg_booking_workflow',
+                                'opd': 'doctor_appointment_workflow',
+                                'general_info': 'general_info_workflow',
+                            }
+                            
+                            workflow_type = service_to_workflow.get(service_result.service_type.value, 'general_llm_conversation')
+                            workflow_config = {"service": service_result.service_type.value}
+                            system_prompt = None
+                            
+                            logger.info(f"[ConvOrch]    └─ Routing to: {workflow_type}")
+                            
+                            if hasattr(receptionist, 'routing_context'):
+                                receptionist.routing_context = {
+                                    "workflow_type": workflow_type,
+                                    "workflow_config": workflow_config,
+                                }
+                        else:
+                            logger.warning(f"[ConvOrch]    └─ Service fallback also low confidence, using general flow")
+                    except Exception as fallback_error:
+                        logger.warning(f"[ConvOrch] ⚠️ Service fallback also failed: {fallback_error}")
+                    
                     # Continue with default LLM conversation
                 
                 # ========== STEP 3: GENERATE LLM RESPONSE ==========

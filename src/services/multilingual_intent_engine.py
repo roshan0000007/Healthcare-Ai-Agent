@@ -32,10 +32,11 @@ class PrimaryIntent(str, Enum):
     SERVICE_INFORMATION = "SERVICE_INFORMATION"
     TEST_INFORMATION = "TEST_INFORMATION"
     PACKAGE_INFORMATION = "PACKAGE_INFORMATION"
+    BLOOD_TEST_INFORMATION = "BLOOD_TEST_INFORMATION"  # 🔥 NEW
+    LAB_TEST_INFORMATION = "LAB_TEST_INFORMATION"  # 🔥 NEW
     HOME_SAMPLE_COLLECTION = "HOME_SAMPLE_COLLECTION"
     XRAY_INFORMATION = "XRAY_INFORMATION"
     ULTRASOUND_INFORMATION = "ULTRASOUND_INFORMATION"
-    LAB_TEST_INFORMATION = "LAB_TEST_INFORMATION"
     PATIENT_INFORMATION = "PATIENT_INFORMATION"
     SLOT_AVAILABILITY = "SLOT_AVAILABILITY"
     BOOKING_CONFIRMATION = "BOOKING_CONFIRMATION"
@@ -180,6 +181,34 @@ class MultilingualIntentEngine:
                        "घर पर खून की जांच", "घर पर ब्लड टेस्ट", "घर से खून लेना",
                        "ओम सैंपल", "ओम सैंपल कलेक्शन"],
             "variations": ["होम सैंपल", "घर से", "ओम सैंपल"]
+        },
+        # 🔥 NEW: Hindi test/lab categories
+        "BLOOD_TEST": {
+            "exact": ["ब्लड टेस्ट", "खून की जांच", "खून टेस्ट", "रक्त जांच"],
+            "partial": ["ब्लड टेस्ट कराना", "ब्लड टेस्ट करवाना", "खून की पूरी जांच",
+                       "खून जांच", "रक्त परीक्षण", "रक्त जांच करवाना",
+                       "CBC", "कम्पलीट ब्लड काउंट"],
+            "variations": ["ब्लड टेस्ट", "खून की जांच", "खून जांच", "रक्त जांच"]
+        },
+        "LAB_TEST": {
+            "exact": ["लैब टेस्ट", "प्रयोगशाला जांच", "टेस्ट"],
+            "partial": ["लैब टेस्ट कराना", "लैब में जांच", "प्रयोगशाला परीक्षण",
+                       "जांच कराना", "मेडिकल टेस्ट", "डायग्नोस्टिक टेस्ट",
+                       "शुगर टेस्ट", "थायराइड टेस्ट", "लिवर टेस्ट"],
+            "variations": ["लैब टेस्ट", "लैब जांच", "प्रयोगशाला", "डायग्नोस्टिक्स"]
+        },
+        "TEST_INFORMATION": {
+            "exact": ["टेस्ट की जानकारी", "जांच की जानकारी", "टेस्ट कीमत"],
+            "partial": ["टेस्ट कीमत क्या है", "टेस्ट की कीमत", "जांच कितने में होगी",
+                       "टेस्ट में क्या होता है", "टेस्ट की तैयारी", "टेस्ट से पहले क्या करें",
+                       "टेस्ट के बाद क्या हो", "टेस्ट का रिजल्ट कब मिलेगा"],
+            "variations": ["टेस्ट की कीमत", "कीमत क्या है", "कितने में होगा"]
+        },
+        "SERVICE_INFORMATION": {
+            "exact": ["सेवा की जानकारी", "सुविधाएं", "सेवाएं"],
+            "partial": ["कौन सी सेवाएं हैं", "कौन सी सुविधाएं उपलब्ध हैं",
+                       "आप क्या सेवाएं देते हैं", "कौन सी जांच होती है"],
+            "variations": ["सेवाएं", "सुविधाएं", "जानकारी"]
         }
     }
     
@@ -204,6 +233,16 @@ class MultilingualIntentEngine:
         
         # Slot availability
         (r"\b(kal|kal se|aaj|aaj se)\s+(slot|samay|time|available|milega)\b", "SLOT_AVAILABILITY"),
+        
+        # 🔥 NEW: Devanagari/Hindi-only patterns (for pure Hindi text)
+        (r"(ब्लड टेस्ट|खून की जांच|रक्त जांच)", "BOOKING_REQUEST"),
+        (r"(शुगर टेस्ट|शुगर जांच|ब्लड शुगर)", "BOOKING_REQUEST"),
+        (r"(थायराइड टेस्ट|थायराइड जांच|थायराइड प्रोफाइल)", "BOOKING_REQUEST"),
+        (r"(लिवर टेस्ट|लिवर जांच|लीवर फंक्शन)", "BOOKING_REQUEST"),
+        (r"(किडनी टेस्ट|किडनी जांच|किडनी फंक्शन)", "BOOKING_REQUEST"),
+        (r"(होम सैंपल|घर से सैंपल|घर पर संग्रह)", "HOME_SAMPLE_COLLECTION"),
+        (r"(टेस्ट की कीमत|जांच कितने में|दाम क्या है)", "TEST_INFORMATION"),
+        (r"(कौन सी सेवाएं|सुविधाएं क्या हैं|आप क्या करते हैं)", "SERVICE_INFORMATION"),
     ]
     
     # ========================================================================
@@ -377,6 +416,11 @@ class MultilingualIntentEngine:
             "ULTRASOUND": PrimaryIntent.ULTRASOUND_INFORMATION,
             "HOME_SAMPLE": PrimaryIntent.HOME_SAMPLE_COLLECTION,
             "HELP": PrimaryIntent.GENERAL_INFORMATION,
+            # 🔥 NEW: Test categories map to BOOKING_REQUEST (implicit booking context)
+            "BLOOD_TEST": PrimaryIntent.BOOKING_REQUEST,  
+            "LAB_TEST": PrimaryIntent.BOOKING_REQUEST,
+            "TEST_INFORMATION": PrimaryIntent.TEST_INFORMATION,
+            "SERVICE_INFORMATION": PrimaryIntent.SERVICE_INFORMATION,
         }
         
         if matched_category and alias_confidence > 0.6:
@@ -394,17 +438,17 @@ class MultilingualIntentEngine:
                 conversation_context={"from_alias_matching": True}
             )
         
-        # Hinglish pattern matching
-        if detected_language == 'hinglish':
+        # Hinglish pattern matching (also works for pure Hindi now)
+        if detected_language in ['hinglish', 'hi']:  # 🔥 UPDATED: Check pure Hindi too
             normalized = cls.normalize_text(user_input)
             for pattern, intent_str in cls.HINGLISH_PATTERNS:
-                if re.search(pattern, normalized, re.IGNORECASE):
+                if re.search(pattern, user_input, re.IGNORECASE | re.UNICODE):  # 🔥 Use original text for Devanagari matching
                     intent_enum = PrimaryIntent[intent_str]
                     return IntentClassification(
                         primary_intent=intent_enum,
                         confidence=0.85,
                         language=detected_language,
-                        matched_patterns=[f"hinglish:{pattern}"]
+                        matched_patterns=[f"pattern:{intent_str}"]
                     )
         
         # Context-based disambiguation
