@@ -427,7 +427,35 @@ except Exception as e:
     logger.error("   Please check TTS service configuration and API keys")
 
 # ============================================================
-# STEP 8: START FLASK SERVER
+# STEP 8: INITIALIZE GOOGLE SHEETS HEADERS
+# ============================================================
+logger.info("\n" + "=" * 80)
+logger.info("📊 INITIALIZING GOOGLE SHEETS")
+logger.info("=" * 80)
+
+try:
+    from src.services.google_sheets_booking_exporter import GoogleSheetsBookingExporter
+    
+    logger.info("\n📋 Setting up booking export columns in Google Sheet...")
+    
+    # Initialize sheet headers
+    headers_initialized = GoogleSheetsBookingExporter.initialize_sheet_headers()
+    
+    if headers_initialized:
+        logger.info("✅ Google Sheets headers configured successfully")
+        logger.info("   - Columns created for all booking fields")
+        logger.info("   - Ready to export bookings")
+    else:
+        logger.warning("⚠️  Google Sheets header initialization had issues")
+        logger.warning("   - Bookings may still export but columns may not be properly set")
+        logger.warning("   - Check GOOGLE_APPLICATION_CREDENTIALS and GOOGLE_SHEET_ID in .env")
+    
+except Exception as e:
+    logger.warning(f"⚠️  Google Sheets initialization error: {e}")
+    logger.warning("   Bookings will export via webhook, but headers may not be auto-created")
+
+# ============================================================
+# STEP 9: START FLASK SERVER
 # ============================================================
 logger.info("\n" + "=" * 80)
 logger.info("🚀 STARTING FLASK SERVER")
