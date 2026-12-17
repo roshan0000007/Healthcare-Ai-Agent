@@ -12,6 +12,10 @@ from src.agent_core import (
 )
 from src.vector_db import VectorDatabase
 from src.vector_db_initialization import VectorDatabaseQueryEngine
+from src.chromadb_llm_integration import (
+    ChromaDBManager, ChromaDBLLMRetriever, 
+    retrieve_from_chromadb, get_chromadb_context_for_llm
+)
 from src.models import db, Test, Package, Booking
 from src.config import GROQ_API_KEY, GROQ_MODEL
 from decimal import Decimal
@@ -19,6 +23,14 @@ from decimal import Decimal
 logger = logging.getLogger(__name__)
 
 groq_client = Groq(api_key=GROQ_API_KEY)
+
+# 🔥 CHROMADB INITIALIZATION AT MODULE LOAD
+logger.info("[Orchestrator] 🔥 Initializing ChromaDB connection...")
+chromadb_initialized = ChromaDBManager.initialize_chromadb(use_persistent=True)
+if chromadb_initialized:
+    logger.info("[Orchestrator] ✅ ChromaDB ready for LLM queries")
+else:
+    logger.warning("[Orchestrator] ⚠️ ChromaDB initialization issue, will continue")
 
 # 🔥 VECTOR DATABASE INTEGRATION FOR LLM QUERIES
 # The Vector Database (Chroma) now contains comprehensive embeddings from:
@@ -954,131 +966,83 @@ Remember: You are the voice of Apollo Healthcare. Every response should feel lik
         is_healthcare_query = any(keyword.lower() in caller_text.lower() for keyword in healthcare_keywords)
         logger.info(f"[ConversationManager]    └─ Healthcare query detected: {is_healthcare_query}")
         
-        # 🔥 ALWAYS PERFORM DATABASE RETRIEVAL for healthcare queries
-        # Even if no exact match found, LLM will generate appropriate response
-        logger.info(f"[ConversationManager] 🔥 Initiating database retrieval (healthcare-aware)...")
-        
-        # Import retrieval tools
-        from src.llm.orchestrator import LLMTools
+        # 🔥 DIRECT CHROMADB RETRIEVAL (New Direct Method)
+        logger.info(f"[ConversationManager] 🔥 Performing DIRECT ChromaDB retrieval...")
+        chromadb_retrieval = retrieve_from_chromadb(
+            query=caller_text,
+            language=language
+        )
         
         retrieval_results = {
             "tests": [],
             "packages": [],
             "faq": [],
             "summary": "",
+            "chromadb_data": chromadb_retrieval,
             "is_healthcare_query": is_healthcare_query
         }
         
+        # Build context from ChromaDB retrieval
+        context_summary = ""
         try:
-            # Step 1: Search for similar tests
-            logger.info(f"[ConversationManager]    ├─ 🔍 Searching for similar tests...")
-            success, test_results = LLMTools._search_similar_tests({"query": caller_text, "language": language, "n_results": 3})
-            if success:
-                retrieval_results["tests"] = test_results
-                logger.info(f"[ConversationManager]    │  ✅ Found tests: {test_results[:100]}...")
-            else:
-                logger.info(f"[ConversationManager]    │  ⚠️ No tests found in vector DB")
+            chromadb_data = chromadb_retrieval.get('retrieved_data', {})
             
-            # Step 2: Search for similar packages
-            logger.info(f"[ConversationManager]    ├─ 🔍 Searching for similar packages...")
-            success, package_results = LLMTools._search_similar_packages({"query": caller_text, "language": language, "n_results": 3})
-            if success:
-                retrieval_results["packages"] = package_results
-                logger.info(f"[ConversationManager]    │  ✅ Found packages: {package_results[:100]}...")
-            else:
-                logger.info(f"[ConversationManager]    │  ⚠️ No packages found in vector DB")
-            
-            # Step 3: Search FAQ for answers
-            logger.info(f"[ConversationManager]    └─ 🔍 Searching for FAQ answers...")
-            success, faq_results = LLMTools._search_faq({"query": caller_text, "language": language, "n_results": 2})
-            if success:
-                retrieval_results["faq"] = faq_results
-                logger.info(f"[ConversationManager]       ✅ Found FAQ: {faq_results[:100]}...")
-            else:
-                logger.info(f"[ConversationManager]       ⚠️ No FAQ found in knowledge base")
-            
-            # Step 4: Build summary of retrieved data for context injection
-            context_summary = ""
-            
-            if retrieval_results["tests"]:
-                context_summary += "\n📋 AVAILABLE TESTS (from database):\n"
-                # Parse test results - they come as stringified JSON from tool execution
-                try:
-                    if isinstance(retrieval_results["tests"], str):
-                        import json
-                        test_data = json.loads(retrieval_results["tests"])
-                    else:
-                        test_data = retrieval_results["tests"]
+            # Tests from ChromaDB
+            if chromadb_data.get('tests'):
+                context_summary += "\n📋 AVAILABLE TESTS (from ChromaDB):\n"
+                for test in chromadb_data['tests'][:3]:
+                    metadata = test.get('metadata', {})
+                    test_name = metadata.get('name', 'Test')
+                    doc = test.get('document', '')
+                    distance = test.get('distance', 0)
+                    match_score = int((1 - distance) * 100) if distance else 95
                     
-                    # Format test data for LLM context
-                    if isinstance(test_data, list):
-                        for test in test_data[:3]:
-                            if isinstance(test, dict):
-                                test_name = test.get("name", test.get("test_name", ""))
-                                test_price = test.get("price", test.get("cost", ""))
-                                test_desc = test.get("description", test.get("desc", ""))[:100]
-                                if test_name:
-                                    context_summary += f"- {test_name}: {test_desc} (₹{test_price if test_price else 'N/A'})\n"
-                except Exception as e:
-                    logger.warning(f"[ConversationManager] ⚠️ Error parsing test data: {e}")
-                    context_summary += f"- {retrieval_results['tests'][:200]}\n"
+                    context_summary += f"- {test_name} (Match: {match_score}%)\n"
+                    if doc and len(doc) > 0:
+                        context_summary += f"  Info: {doc[:150]}\n"
             
-            if retrieval_results["packages"]:
-                context_summary += "\n🏥 AVAILABLE PACKAGES (from database):\n"
-                try:
-                    if isinstance(retrieval_results["packages"], str):
-                        import json
-                        package_data = json.loads(retrieval_results["packages"])
-                    else:
-                        package_data = retrieval_results["packages"]
+            # Packages from ChromaDB
+            if chromadb_data.get('packages'):
+                context_summary += "\n🏥 AVAILABLE PACKAGES (from ChromaDB):\n"
+                for pkg in chromadb_data['packages'][:3]:
+                    metadata = pkg.get('metadata', {})
+                    pkg_name = metadata.get('name', 'Package')
+                    doc = pkg.get('document', '')
+                    distance = pkg.get('distance', 0)
+                    match_score = int((1 - distance) * 100) if distance else 95
+                    price = metadata.get('price', 'N/A')
                     
-                    if isinstance(package_data, list):
-                        for pkg in package_data[:3]:
-                            if isinstance(pkg, dict):
-                                pkg_name = pkg.get("name", pkg.get("package_name", ""))
-                                pkg_price = pkg.get("price", pkg.get("cost", ""))
-                                pkg_desc = pkg.get("description", pkg.get("desc", ""))[:100]
-                                if pkg_name:
-                                    context_summary += f"- {pkg_name}: {pkg_desc} (₹{pkg_price if pkg_price else 'N/A'})\n"
-                except Exception as e:
-                    logger.warning(f"[ConversationManager] ⚠️ Error parsing package data: {e}")
-                    context_summary += f"- {retrieval_results['packages'][:200]}\n"
+                    context_summary += f"- {pkg_name} (₹{price}) (Match: {match_score}%)\n"
+                    if doc and len(doc) > 0:
+                        context_summary += f"  Info: {doc[:150]}\n"
             
-            if retrieval_results["faq"]:
-                context_summary += "\n❓ RELEVANT FAQ ANSWERS (from knowledge base):\n"
-                try:
-                    if isinstance(retrieval_results["faq"], str):
-                        import json
-                        faq_data = json.loads(retrieval_results["faq"])
-                    else:
-                        faq_data = retrieval_results["faq"]
+            # FAQ from ChromaDB
+            if chromadb_data.get('faq'):
+                context_summary += "\n❓ RELEVANT FAQ ANSWERS:\n"
+                for faq in chromadb_data['faq'][:2]:
+                    doc = faq.get('document', '')
+                    distance = faq.get('distance', 0)
+                    match_score = int((1 - distance) * 100) if distance else 95
                     
-                    if isinstance(faq_data, list):
-                        for faq in faq_data[:2]:
-                            if isinstance(faq, dict):
-                                faq_q = faq.get("question", faq.get("q", ""))
-                                faq_a = faq.get("answer", faq.get("a", ""))[:100]
-                                if faq_q:
-                                    context_summary += f"- Q: {faq_q}\n  A: {faq_a}...\n"
-                except Exception as e:
-                    logger.warning(f"[ConversationManager] ⚠️ Error parsing FAQ data: {e}")
-                    context_summary += f"- {retrieval_results['faq'][:200]}\n"
+                    if doc and len(doc) > 0:
+                        context_summary += f"- {doc[:150]}... (Match: {match_score}%)\n"
             
-            # 🔥 HEALTHCARE-AWARE FALLBACK: If no data found but query is healthcare-related
-            if not context_summary and is_healthcare_query:
-                logger.warning(f"[ConversationManager] ⚠️ No data found in vector/mysql DB for healthcare query")
-                logger.info(f"[ConversationManager] 🔥 Enabling LLM generative response (not constrained to database)")
-                context_summary += "\n⚠️ NOTE: No specific database matches found for your query."
-                context_summary += "\nI will provide general healthcare guidance based on medical knowledge."
-                context_summary += "\nIf you need specific tests or packages, I can help you find them."
-            elif not context_summary:
-                logger.info(f"[ConversationManager] ℹ️ No healthcare data matches found (non-healthcare query or general question)")
+            # Services from ChromaDB
+            if chromadb_data.get('services'):
+                context_summary += "\n🏥 HEALTHCARE SERVICES:\n"
+                for service in chromadb_data['services'][:2]:
+                    metadata = service.get('metadata', {})
+                    service_name = metadata.get('name', 'Service')
+                    
+                    context_summary += f"- {service_name}\n"
             
             retrieval_results["summary"] = context_summary
-            logger.info(f"[ConversationManager] 🔥 RETRIEVAL SUMMARY:\n{context_summary}")
+            total_docs = sum(len(chromadb_data.get(key, [])) for key in ['tests', 'packages', 'faq', 'services'])
+            logger.info(f"[ConversationManager] ✅ ChromaDB retrieval complete: {total_docs} documents found")
+            logger.info(f"[ConversationManager] 📊 Context Summary:\n{context_summary}")
             
-        except Exception as retrieval_error:
-            logger.warning(f"[ConversationManager] ⚠️ Error during database retrieval: {retrieval_error}", exc_info=True)
+        except Exception as chromadb_error:
+            logger.warning(f"[ConversationManager] ⚠️ Error processing ChromaDB results: {chromadb_error}")
         
         # Build system prompt
         # 🔥 FIX: Use external system_prompt if provided (from receptionist_flow enhanced context)
@@ -1091,17 +1055,17 @@ Remember: You are the voice of Apollo Healthcare. Every response should feel lik
         else:
             system_prompt = ConversationManager.build_system_prompt(tenant_id, language)
         
-        # 🔥 FIX #6: INJECT RETRIEVED DATA INTO SYSTEM PROMPT
-        # Append the real database results to the system prompt so LLM has actual data
+        # 🔥 FIX #6: INJECT CHROMADB DATA INTO SYSTEM PROMPT
+        # Append the real ChromaDB results to the system prompt so LLM has actual data
         if retrieval_results["summary"]:
-            logger.info(f"[ConversationManager] 🔥 Injecting database results into system prompt")
+            logger.info(f"[ConversationManager] 🔥 Injecting ChromaDB context into system prompt")
             
             # 🔥 HEALTHCARE-AWARE INSTRUCTION
-            if retrieval_results.get("is_healthcare_query"):
+            if retrieval_results.get("is_healthcare_query") or retrieval_results["summary"]:
                 healthcare_instruction = """
 
 🔥 HEALTHCARE QUERY HANDLING:
-This is a healthcare-related query. Follow these rules:
+You have access to real data from our ChromaDB knowledge base. Follow these rules:
 
 1. IF DATABASE HAS MATCHING DATA (tests/packages/FAQ listed above):
    - Recommend specific tests/packages by name from the list above
@@ -1121,12 +1085,13 @@ This is a healthcare-related query. Follow these rules:
    - If unsure about specifics, direct them to our services
    - Keep responses conversational and brief (2-3 sentences)
    - Use multilingual support as needed
+   - NEVER make up data - only reference what's in the ChromaDB context below
 """
-                system_prompt += healthcare_instruction + "\n\nREAL-TIME DATABASE CONTEXT:\n" + retrieval_results['summary']
+                system_prompt += healthcare_instruction + "\n\n" + "="*80 + "\n" + "🔥 CHROMADB REAL-TIME CONTEXT:\n" + "="*80 + "\n" + retrieval_results['summary'] + "\n" + "="*80
             else:
                 system_prompt += f"""
 
-🔥 REAL-TIME DATABASE CONTEXT (Retrieved for this customer query):
+🔥 DATABASE CONTEXT (Retrieved from ChromaDB for this customer query):
 Customer asked: "{caller_text}"
 
 {retrieval_results['summary']}
@@ -1136,6 +1101,8 @@ USE THIS DATA IN YOUR RESPONSE:
 2. Include pricing information from database results
 3. Answer questions using FAQ knowledge base
 4. If customer wants something not in database, mention you can offer what we have
+5. NEVER make up data - only use what's retrieved from ChromaDB above
+"""
 5. Ground all recommendations in actual database data - never make up test names or prices
 """
         else:
