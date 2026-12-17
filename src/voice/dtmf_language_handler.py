@@ -160,7 +160,7 @@ class DTMFLanguageHandler:
             greetings = {
                 LanguageCode.ENGLISH: "Thank you for contacting Apollo Clinic. My name is Sandeep Dosi, your AI Virtual Assistant. How may I assist you today with doctor appointments, diagnostic tests, or clinic services?",
                 LanguageCode.HINDI: "अपोलो क्लिनिक में आपका स्वागत है। मेरा नाम संदीप दोसी है और मैं आपका AI वर्चुअल असिस्टेंट हूँ। आज मैं डॉक्टर अपॉइंटमेंट, जाँच (टेस्ट) या क्लिनिक से जुड़ी सेवाओं में आपकी किस प्रकार सहायता कर सकता हूँ?",
-                LanguageCode.BENGALI: "নমস্কার, অ্যাপোলো ক্লিনিক-এ আপনাকে স্বাগতম। আমার নাম জনদীপ দোসি, এবং আমি আপনার AI ভার্চুয়াল অ্যাসিস্ট্যান্ট। আজ আমি ডাক্তারের অ্যাপয়েন্টমেন্ট, ডায়াগনস্টিক টেস্ট বা ক্লিনিকের অন্যান্য পরিষেবা নিয়ে আপনাকে কী ভাবে সাহায্য করতে পারি?",
+                LanguageCode.BENGALI: "নমস্কার, অ্যাপোলো ক্লিনিক-এ আপনাকে স্বাগতম। আমার নাম জনদীপ দোসি, এবং আমি আপনার AI ভার্চুয়াল অ্যাসিস্ট্যান্ট। আজ আমি ডাক্তারের অ্যাপয়েন্টমেন্ট, ডায়াগনস্টিক টেস্ট বা ক্লিনিকের অন্যান্য পরিষেবা নিয়ে আপনাকে কী ভাবে সাহায्য করতে পারি?",
             }
             
             greeting = greetings.get(lang_code, greetings[LanguageCode.ENGLISH])
@@ -168,15 +168,67 @@ class DTMFLanguageHandler:
             
             from ..voice.dtmf_prompts import get_greeting_audio
             from ..services.media_service import MediaService
+            from ..tts import get_tts_service
+            from ..audio.converter import wav_to_ulaw_8k, pcm16_to_ulaw_8k
             
-            # Get cached greeting audio
+            # Get cached greeting audio first
             greeting_audio = get_greeting_audio(language)
+            
+            # If not cached, synthesize it in real-time
+            if not greeting_audio:
+                logger.info(f"[DTMF-Handler] 📢 Greeting not in cache, synthesizing in real-time...")
+                
+                try:
+                    tts_service = get_tts_service()
+                    if tts_service:
+                        result = await tts_service.convert_response_to_speech(
+                            call_id=self.call_id,
+                            text=greeting,
+                            language=language,
+                            voice="shubh",
+                            timeout_seconds=10,
+                            skip_aggressive_processing=True  # Skip aggressive processing
+                        )
+                        
+                        if result.get('success') and result.get('audio_data'):
+                            audio_bytes = result['audio_data']
+                            logger.info(f"[DTMF-Handler] ✅ Greeting synthesized: {len(audio_bytes)} bytes")
+                            
+                            # Convert to µ-law if needed
+                            try:
+                                if audio_bytes.startswith(b'RIFF'):
+                                    logger.info(f"[DTMF-Handler] Converting WAV to µ-law...")
+                                    greeting_audio = wav_to_ulaw_8k(audio_bytes)
+                                else:
+                                    logger.info(f"[DTMF-Handler] Converting PCM to µ-law...")
+                                    greeting_audio = pcm16_to_ulaw_8k(audio_bytes, input_sample_rate=16000, input_channels=1)
+                                
+                                # Pad to 160-byte alignment
+                                remainder = len(greeting_audio) % 160
+                                if remainder != 0:
+                                    padding_needed = 160 - remainder
+                                    greeting_audio = greeting_audio + (b'\x00' * padding_needed)
+                                
+                                logger.info(f"[DTMF-Handler] ✅ Converted to µ-law: {len(greeting_audio)} bytes")
+                            except Exception as e:
+                                logger.warning(f"[DTMF-Handler] ⚠️ Conversion failed, using raw audio: {e}")
+                                greeting_audio = audio_bytes
+                        else:
+                            logger.warning(f"[DTMF-Handler] ⚠️ TTS synthesis failed: {result}")
+                            return False
+                    else:
+                        logger.warning(f"[DTMF-Handler] ⚠️ TTS service not available")
+                        return False
+                
+                except Exception as e:
+                    logger.error(f"[DTMF-Handler] ❌ Error synthesizing greeting: {e}")
+                    return False
             
             if not greeting_audio:
                 logger.warning(f"[DTMF-Handler] ⚠️ Greeting audio not available for {language}")
                 return False
             
-            logger.info(f"[DTMF-Handler] 🎙️ Greeting audio retrieved: {len(greeting_audio)} bytes")
+            logger.info(f"[DTMF-Handler] 🎙️ Greeting audio ready: {len(greeting_audio)} bytes")
             
             # Send audio via media service
             media_service = MediaService.get_instance()
