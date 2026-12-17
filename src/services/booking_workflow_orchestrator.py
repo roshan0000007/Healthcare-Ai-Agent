@@ -172,6 +172,24 @@ class BookingWorkflowOrchestrator:
                         manager, caller_response, manager.state.language
                     )
                 
+                # 🔥 FIX: Handle SUGGESTIONS_NEEDED marker from service extraction
+                # This occurs when caller says "blood test" but exact match fails
+                # Instead of looping, we provide service suggestions
+                if (isinstance(field_value, dict) and 
+                    field_value.get('type') == 'SUGGESTIONS_NEEDED' and
+                    next_field == 'selected_service'):
+                    
+                    logger.info(f"[BookingOrch] 💡 SUGGESTIONS_NEEDED marker detected")
+                    logger.info(f"[BookingOrch]    Original input: {field_value.get('original_input')}")
+                    
+                    # Return special flag that triggers service suggestions in receptionist flow
+                    return False, next_field, {
+                        'needs_suggestions': True,
+                        'reason': 'service_not_recognized',
+                        'intent_confirmed': True,
+                        'original_input': field_value.get('original_input'),
+                    }
+                
                 # 🔥 PHASE 16 FIX: If service extraction failed, don't just return failure
                 # Instead, ask for confirmation or move to next field
                 if field_value is None and next_field == 'selected_service':

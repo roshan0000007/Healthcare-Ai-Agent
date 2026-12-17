@@ -895,10 +895,27 @@ Remember: You are the voice of Apollo Healthcare. Every response should feel lik
             safe_response = SafetyManager.get_safe_response('medical_advice', language)
             return safe_response, conversation_history
         
-        # 🔥 FIX #6: FORCED DATABASE RETRIEVAL BEFORE LLM RESPONSE
-        # Always perform semantic search FIRST to get real data from vector DB/MySQL
-        # This ensures LLM context is grounded in actual healthcare data
-        logger.info(f"[ConversationManager] 🔥 FIX #6: Initiating FORCED database retrieval BEFORE LLM call")
+        # 🔥 HEALTHCARE-AWARE QUERY DETECTION & FORCED DATABASE RETRIEVAL
+        # Step 1: Detect if this is a healthcare-related query
+        logger.info(f"[ConversationManager] 🏥 Detecting healthcare-related query...")
+        
+        # Healthcare keywords and patterns
+        healthcare_keywords = [
+            'blood', 'test', 'package', 'health', 'checkup', 'diagnostic', 'lab', 'pathology',
+            'appointment', 'booking', 'collection', 'fasting', 'report', 'usg', 'scan', 'xray',
+            'consultation', 'doctor', 'clinic', 'hospital', 'medical', 'disease', 'symptom',
+            'treatment', 'medicine', 'prescription', 'vaccine', 'injection', 'procedure',
+            'surgery', 'therapy', 'wellness', 'fitness', 'diet', 'nutrition', 'covid',
+            'bp', 'blood pressure', 'sugar', 'diabetes', 'thyroid', 'lipid', 'cholesterol',
+            'cbc', 'ultrasound', 'echo', 'ecg', 'ekg', 'ct', 'mri', 'ct scan', 'pet scan'
+        ]
+        
+        is_healthcare_query = any(keyword.lower() in caller_text.lower() for keyword in healthcare_keywords)
+        logger.info(f"[ConversationManager]    └─ Healthcare query detected: {is_healthcare_query}")
+        
+        # 🔥 ALWAYS PERFORM DATABASE RETRIEVAL for healthcare queries
+        # Even if no exact match found, LLM will generate appropriate response
+        logger.info(f"[ConversationManager] 🔥 Initiating database retrieval (healthcare-aware)...")
         
         # Import retrieval tools
         from src.llm.orchestrator import LLMTools
@@ -907,7 +924,8 @@ Remember: You are the voice of Apollo Healthcare. Every response should feel lik
             "tests": [],
             "packages": [],
             "faq": [],
-            "summary": ""
+            "summary": "",
+            "is_healthcare_query": is_healthcare_query
         }
         
         try:
@@ -918,7 +936,7 @@ Remember: You are the voice of Apollo Healthcare. Every response should feel lik
                 retrieval_results["tests"] = test_results
                 logger.info(f"[ConversationManager]    │  ✅ Found tests: {test_results[:100]}...")
             else:
-                logger.info(f"[ConversationManager]    │  ⚠️ No tests found")
+                logger.info(f"[ConversationManager]    │  ⚠️ No tests found in vector DB")
             
             # Step 2: Search for similar packages
             logger.info(f"[ConversationManager]    ├─ 🔍 Searching for similar packages...")
@@ -927,7 +945,7 @@ Remember: You are the voice of Apollo Healthcare. Every response should feel lik
                 retrieval_results["packages"] = package_results
                 logger.info(f"[ConversationManager]    │  ✅ Found packages: {package_results[:100]}...")
             else:
-                logger.info(f"[ConversationManager]    │  ⚠️ No packages found")
+                logger.info(f"[ConversationManager]    │  ⚠️ No packages found in vector DB")
             
             # Step 3: Search FAQ for answers
             logger.info(f"[ConversationManager]    └─ 🔍 Searching for FAQ answers...")
@@ -936,7 +954,7 @@ Remember: You are the voice of Apollo Healthcare. Every response should feel lik
                 retrieval_results["faq"] = faq_results
                 logger.info(f"[ConversationManager]       ✅ Found FAQ: {faq_results[:100]}...")
             else:
-                logger.info(f"[ConversationManager]       ⚠️ No FAQ found")
+                logger.info(f"[ConversationManager]       ⚠️ No FAQ found in knowledge base")
             
             # Step 4: Build summary of retrieved data for context injection
             context_summary = ""
@@ -1005,11 +1023,21 @@ Remember: You are the voice of Apollo Healthcare. Every response should feel lik
                     logger.warning(f"[ConversationManager] ⚠️ Error parsing FAQ data: {e}")
                     context_summary += f"- {retrieval_results['faq'][:200]}\n"
             
+            # 🔥 HEALTHCARE-AWARE FALLBACK: If no data found but query is healthcare-related
+            if not context_summary and is_healthcare_query:
+                logger.warning(f"[ConversationManager] ⚠️ No data found in vector/mysql DB for healthcare query")
+                logger.info(f"[ConversationManager] 🔥 Enabling LLM generative response (not constrained to database)")
+                context_summary += "\n⚠️ NOTE: No specific database matches found for your query."
+                context_summary += "\nI will provide general healthcare guidance based on medical knowledge."
+                context_summary += "\nIf you need specific tests or packages, I can help you find them."
+            elif not context_summary:
+                logger.info(f"[ConversationManager] ℹ️ No healthcare data matches found (non-healthcare query or general question)")
+            
             retrieval_results["summary"] = context_summary
             logger.info(f"[ConversationManager] 🔥 RETRIEVAL SUMMARY:\n{context_summary}")
             
         except Exception as retrieval_error:
-            logger.warning(f"[ConversationManager] ⚠️ Error during forced retrieval: {retrieval_error}", exc_info=True)
+            logger.warning(f"[ConversationManager] ⚠️ Error during database retrieval: {retrieval_error}", exc_info=True)
         
         # Build system prompt
         # 🔥 FIX: Use external system_prompt if provided (from receptionist_flow enhanced context)
@@ -1025,8 +1053,37 @@ Remember: You are the voice of Apollo Healthcare. Every response should feel lik
         # 🔥 FIX #6: INJECT RETRIEVED DATA INTO SYSTEM PROMPT
         # Append the real database results to the system prompt so LLM has actual data
         if retrieval_results["summary"]:
-            logger.info(f"[ConversationManager] 🔥 Injecting retrieved database results into system prompt")
-            system_prompt += f"""
+            logger.info(f"[ConversationManager] 🔥 Injecting database results into system prompt")
+            
+            # 🔥 HEALTHCARE-AWARE INSTRUCTION
+            if retrieval_results.get("is_healthcare_query"):
+                healthcare_instruction = """
+
+🔥 HEALTHCARE QUERY HANDLING:
+This is a healthcare-related query. Follow these rules:
+
+1. IF DATABASE HAS MATCHING DATA (tests/packages/FAQ listed above):
+   - Recommend specific tests/packages by name from the list above
+   - Include pricing information from database results
+   - Answer questions using FAQ knowledge base
+   - Ground all recommendations in actual database data
+
+2. IF DATABASE HAS NO MATCHING DATA:
+   - You can still provide general healthcare guidance and information
+   - Explain common health concepts, symptoms, benefits of tests, etc.
+   - Mention that specific test/package details aren't in our current database
+   - Offer to help them find similar services or book if available
+   - DO NOT refuse to answer healthcare questions - provide helpful information
+
+3. GENERAL RULES:
+   - Always be helpful and informative for health-related queries
+   - If unsure about specifics, direct them to our services
+   - Keep responses conversational and brief (2-3 sentences)
+   - Use multilingual support as needed
+"""
+                system_prompt += healthcare_instruction + "\n\nREAL-TIME DATABASE CONTEXT:\n" + retrieval_results['summary']
+            else:
+                system_prompt += f"""
 
 🔥 REAL-TIME DATABASE CONTEXT (Retrieved for this customer query):
 Customer asked: "{caller_text}"
@@ -1039,6 +1096,22 @@ USE THIS DATA IN YOUR RESPONSE:
 3. Answer questions using FAQ knowledge base
 4. If customer wants something not in database, mention you can offer what we have
 5. Ground all recommendations in actual database data - never make up test names or prices
+"""
+        else:
+            # No retrieval summary - still guide LLM appropriately
+            if retrieval_results.get("is_healthcare_query"):
+                logger.warning(f"[ConversationManager] 🔥 Healthcare query with no database matches - enabling LLM generation mode")
+                system_prompt += """
+
+🔥 HEALTHCARE QUERY WITHOUT DATABASE MATCHES:
+Customer asked about healthcare but no specific database matches were found.
+You can provide general healthcare information and guidance:
+- Explain health concepts and benefits
+- Answer questions about tests and procedures
+- Provide preparation advice
+- Help them understand health conditions
+- Keep responses helpful and informative
+- Mention our services when relevant
 """
         
         # Prepare messages for LLM

@@ -372,27 +372,74 @@ class ReceptionistFlow:
                         logger.info(f"[ReceptionistFlow]    Field extraction FAILED: {field_name}")
                         logger.info(f"[ReceptionistFlow]    Reason: {field_data}")
                         
-                        # 🔥 For service selection with needs_suggestions, ask next question again
-                        # DON'T offer suggestions - just ask the original service question again
-                        # Let the user provide the service name, don't force them to choose from list
+                        # 🔥 For service selection with needs_suggestions, provide suggestions
+                        # Instead of just repeating the same question, offer actual service options
                         if field_data and field_data.get('needs_suggestions'):
-                            logger.info(f"[ReceptionistFlow] 💡 Service not recognized - asking for service question again")
-                            # Just ask the original question again
-                            next_question = BookingWorkflowOrchestrator.get_next_question(self.booking_manager)
-                            if next_question:
-                                # 🔥 FIX #8: Check if same question asked too many times
-                                if self._check_and_track_question_repetition(next_question):
-                                    logger.info(f"[ReceptionistFlow] ❓ RE-ASKING: {next_question[:60]}...")
-                                    await self._synthesize_and_send(next_question, "booking_question")
-                                    return next_question
+                            logger.info(f"[ReceptionistFlow] 💡 Service not recognized - providing service suggestions")
+                            
+                            # Get suggested services based on original input or booking intent
+                            from ..vector_db import VectorDatabase
+                            
+                            original_input = field_data.get('original_input', response_text)
+                            suggestions = VectorDatabase.search_services(
+                                query=original_input,
+                                language=self.language,
+                                n_results=3
+                            )
+                            
+                            if suggestions:
+                                logger.info(f"[ReceptionistFlow]    ✅ Found {len(suggestions)} service suggestions")
+                                
+                                # Build response with service options
+                                if self.language == 'hi':
+                                    preamble = "कृपया निम्नलिखित में से चुनें:"
+                                    separator = "या"
+                                elif self.language == 'bn':
+                                    preamble = "অনুগ্রহ করে নিম্নলিখিত থেকে নির্বাচন করুন:"
+                                    separator = "বা"
                                 else:
-                                    # Too many repetitions - change approach
-                                    logger.warning(f"[ReceptionistFlow] 🔄 Too many repetitions, changing clarification approach...")
-                                    alt_question = f"Let me try a different way. {next_question}"
-                                    logger.info(f"[ReceptionistFlow] ❓ ALTERNATIVE PHRASING: {alt_question[:60]}...")
-                                    await self._synthesize_and_send(alt_question, "booking_question")
-                                    self.context.previous_question = alt_question
-                                    return alt_question
+                                    preamble = "Please choose from:"
+                                    separator = "or"
+                                
+                                services_list = []
+                                for i, sug in enumerate(suggestions, 1):
+                                    service_name = sug.get('name') or sug.get('text', '')
+                                    if service_name:
+                                        services_list.append(f"{i}. {service_name}")
+                                
+                                suggestion_text = f"{preamble} {', '.join(services_list)}"
+                                logger.info(f"[ReceptionistFlow] ❓ SUGGESTIONS: {suggestion_text[:80]}...")
+                                
+                                self.context.conversation_history.append({
+                                    "turn": self.context.turn_count,
+                                    "speaker": "assistant",
+                                    "text": suggestion_text
+                                })
+                                self.context.full_conversation_text += f"Assistant: {suggestion_text}\n"
+                                
+                                # 🔥 FIX #8: Mark suggestions question as different from original
+                                self.context.last_question_hash = None
+                                self.context.clarification_count = 0
+                                
+                                # Play suggestions
+                                await self._synthesize_and_send(suggestion_text, "booking_question")
+                                return suggestion_text
+                            else:
+                                # No suggestions found - just ask original question again
+                                logger.warning(f"[ReceptionistFlow] ⚠️  No suggestions found, asking original question")
+                                next_question = BookingWorkflowOrchestrator.get_next_question(self.booking_manager)
+                                if next_question:
+                                    # 🔥 FIX #8: Check if same question asked too many times
+                                    if self._check_and_track_question_repetition(next_question):
+                                        logger.info(f"[ReceptionistFlow] ❓ RE-ASKING: {next_question[:60]}...")
+                                        await self._synthesize_and_send(next_question, "booking_question")
+                                        return next_question
+                                    else:
+                                        # Too many repetitions - escalate
+                                        logger.warning(f"[ReceptionistFlow] 🔄 Too many question repetitions, escalating...")
+                                        alt_response = "I'm having trouble understanding which service you need. Let me connect you with our team for assistance."
+                                        await self._synthesize_and_send(alt_response, "booking_error")
+                                        return alt_response
                         
                         # For other errors, ask same field again
                         logger.info(f"[ReceptionistFlow] ⚠️  Asking field again: {field_name}")
@@ -1057,37 +1104,81 @@ Use real data provided above. Never make up information."""
         except Exception as e:
             logger.error(f"[ReceptionistFlow] ❌ LLM processing error: {e}", exc_info=True)
             
-            # 🔥 FIX: Use semantic search as fallback when LLM fails
-            # Try to find similar tests/packages instead of just asking to repeat
-            try:
-                from ..llm.orchestrator import SemanticSearchEngine
-                
-                logger.info(f"[ReceptionistFlow] 🔍 Trying semantic search for: '{customer_input}'")
-                
-                # Search for similar tests/packages
-                similar_tests = SemanticSearchEngine.search_similar_tests(customer_input, self.language, n_results=1)
-                similar_packages = SemanticSearchEngine.search_similar_packages(customer_input, self.language, n_results=1)
-                
-                if similar_tests or similar_packages:
-                    # Build response from semantic search results
-                    response = "I understood you're interested in "
-                    
-                    if similar_tests:
-                        test_name = similar_tests[0].get('name', 'a health test')
-                        response += f"{test_name}. "
-                    
-                    if similar_packages:
-                        package_name = similar_packages[0].get('name', 'a health package')
-                        response += f"We have {package_name} available. "
-                    
-                    response += "Would you like to know more details or proceed with booking?"
-                    logger.info(f"[ReceptionistFlow] ✅ Semantic search response: '{response}'")
-                    return response
-            except Exception as search_error:
-                logger.warning(f"[ReceptionistFlow] ⚠️ Semantic search also failed: {search_error}")
+            # 🔥 HEALTHCARE-AWARE FALLBACK: If error occurs on healthcare query, try to help anyway
+            # Detect if the original query was healthcare-related
+            healthcare_keywords = [
+                'blood', 'test', 'package', 'health', 'checkup', 'diagnostic', 'lab', 'pathology',
+                'appointment', 'booking', 'collection', 'fasting', 'report', 'usg', 'scan', 'xray',
+                'consultation', 'doctor', 'clinic', 'hospital', 'medical', 'disease', 'symptom',
+                'treatment', 'medicine', 'prescription', 'vaccine', 'injection', 'procedure',
+                'surgery', 'therapy', 'wellness', 'fitness', 'diet', 'nutrition', 'covid'
+            ]
             
-            # Fallback: Ask to repeat
-            fallback = "I didn't quite understand that. Could you please rephrase?"
+            is_healthcare_query = any(keyword.lower() in customer_input.lower() for keyword in healthcare_keywords)
+            
+            if is_healthcare_query:
+                # Try semantic search as healthcare-aware fallback
+                try:
+                    from ..llm.orchestrator import SemanticSearchEngine
+                    
+                    logger.info(f"[ReceptionistFlow] 🔍 Healthcare query error - trying semantic search...")
+                    
+                    # Search for similar tests/packages
+                    similar_tests = SemanticSearchEngine.search_similar_tests(customer_input, self.language, n_results=1)
+                    similar_packages = SemanticSearchEngine.search_similar_packages(customer_input, self.language, n_results=1)
+                    
+                    if similar_tests or similar_packages:
+                        # Build healthcare-aware response from semantic search results
+                        response = ""
+                        if self.language == 'hi':
+                            response = "समझा। आप "
+                            if similar_tests:
+                                test_name = similar_tests[0].get('name', 'एक स्वास्थ्य परीक्षण')
+                                response += f"{test_name} के बारे में पूछ रहे हैं। "
+                            if similar_packages:
+                                package_name = similar_packages[0].get('name', 'एक स्वास्थ्य पैकेज')
+                                response += f"हमारे पास {package_name} उपलब्ध है। "
+                            response += "क्या आप और विवरण जानना चाहेंगे या बुकिंग आगे बढ़ाना चाहेंगे?"
+                        elif self.language == 'bn':
+                            response = "বুঝেছি। আপনি "
+                            if similar_tests:
+                                test_name = similar_tests[0].get('name', 'একটি স্বাস্থ্য পরীক্ষা')
+                                response += f"{test_name} সম্পর্কে জিজ্ঞাসা করছেন। "
+                            if similar_packages:
+                                package_name = similar_packages[0].get('name', 'একটি স্বাস্থ্য প্যাকেজ')
+                                response += f"আমাদের কাছে {package_name} পাওয়া যায়। "
+                            response += "আপনি আরও বিবরণ জানতে চান বা বুকিং এগিয়ে নিতে চান?"
+                        else:
+                            response = "I understood you're interested in "
+                            if similar_tests:
+                                test_name = similar_tests[0].get('name', 'a health test')
+                                response += f"{test_name}. "
+                            if similar_packages:
+                                package_name = similar_packages[0].get('name', 'a health package')
+                                response += f"We have {package_name} available. "
+                            response += "Would you like to know more details or proceed with booking?"
+                        
+                        logger.info(f"[ReceptionistFlow] ✅ Healthcare fallback response: '{response[:60]}...'")
+                        return response
+                except Exception as search_error:
+                    logger.warning(f"[ReceptionistFlow] ⚠️ Semantic search also failed: {search_error}")
+                
+                # Last resort: Generic healthcare response
+                if self.language == 'hi':
+                    fallback = "माफ कीजिए, मुझे समझने में कठिनाई हो रही है। क्या आप अपनी क्वेरी फिर से बता सकते हैं?"
+                elif self.language == 'bn':
+                    fallback = "দুঃখিত, আমি বুঝতে পারছি না। আপনি আপনার প্রশ্ন আবার বলতে পারেন কি?"
+                else:
+                    fallback = "I didn't quite understand that healthcare query. Could you please rephrase?"
+            else:
+                # Non-healthcare query fallback
+                if self.language == 'hi':
+                    fallback = "माफ कीजिए, मुझे समझने में कठिनाई हो रही है। कृपया दोबारा कोशिश करें।"
+                elif self.language == 'bn':
+                    fallback = "দুঃখিত, আমি বুঝতে পারছি না। দয়া করে আবার চেষ্টা করুন।"
+                else:
+                    fallback = "I didn't quite understand that. Could you please rephrase?"
+            
             logger.info(f"[ReceptionistFlow] Using fallback: '{fallback}'")
             return fallback
 

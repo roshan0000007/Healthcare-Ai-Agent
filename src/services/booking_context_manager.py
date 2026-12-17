@@ -332,11 +332,78 @@ TONE: Professional, warm. E.g., "Let me confirm your booking details..."
                             'price': service_match.price,
                         }
                     
-                    # 🔥 NEW: If service not found but response contains booking intent,
-                    # try to extract date/time that might be mentioned
-                    # E.g., "कल के लिए बुकिंग चाहिए" = "I want booking for tomorrow"
-                    # Return None to trigger suggestions, NOT trying to extract something not asked
+                    # 🔥 NEW: Check if caller is selecting from suggestions (numeric like "1", "first", "2nd")
+                    import re
+                    
+                    # Try to match numeric selection (1, 2, 3 or "first", "second", "option 1")
+                    numeric_match = re.search(r'(first|second|third|1st|2nd|3rd|option\s+(\d+)|#?(\d+))', caller_response.lower())
+                    
+                    if numeric_match:
+                        # Get the latest service suggestions from vector DB
+                        from ..vector_db import VectorDatabase
+                        
+                        suggestions = VectorDatabase.search_services(
+                            query=caller_response,  # Try matching with what caller said
+                            language=language,
+                            n_results=3
+                        )
+                        
+                        if suggestions:
+                            # Determine which suggestion was selected
+                            option_text = numeric_match.group(1).lower()
+                            
+                            if 'first' in option_text or '1st' in option_text:
+                                selected_index = 0
+                            elif 'second' in option_text or '2nd' in option_text:
+                                selected_index = 1
+                            elif 'third' in option_text or '3rd' in option_text:
+                                selected_index = 2
+                            else:
+                                # Try to extract number
+                                num_match = re.search(r'\d+', numeric_match.group(0))
+                                if num_match:
+                                    selected_index = int(num_match.group(0)) - 1  # Convert to 0-indexed
+                                else:
+                                    selected_index = 0
+                            
+                            # Bounds check
+                            if 0 <= selected_index < len(suggestions):
+                                selected_service = suggestions[selected_index]
+                                logger.info(f"[BookingExtract] ✅ Extracted service from numeric selection: {selected_service.get('name')}")
+                                
+                                return {
+                                    'type': selected_service.get('type', 'test'),
+                                    'id': selected_service.get('id', 0),
+                                    'name': selected_service.get('name', ''),
+                                    'price': selected_service.get('price', 0),
+                                }
+                    
+                    # 🔥 FIX: If service not found, check if caller expressed booking intent
+                    # If yes, return a special marker to get service suggestions
+                    # This prevents infinite loops by marking the field as "needs disambiguation"
                     logger.warning(f"[BookingExtract] ⚠️  Service not matched: '{caller_response}'")
+                    
+                    # Check for booking intent keywords
+                    booking_keywords = {
+                        'en': ['book', 'appointment', 'schedule', 'test', 'check', 'want', 'need'],
+                        'hi': ['बुक', 'अपॉइंटमेंट', 'टेस्ट', 'चाहते', 'चाहती', 'करना', 'है', 'करनी', 'करना', 'चाह'],
+                        'bn': ['বুক', 'অ্যাপয়েন্টমেন্ট', 'পরীক্ষা', 'চান', 'প্রয়োজন']
+                    }
+                    
+                    keywords = booking_keywords.get(language, booking_keywords['en'])
+                    caller_lower = caller_response.lower()
+                    
+                    # 🔥 If booking intent confirmed, return special marker to get suggestions
+                    if any(kw.lower() in caller_lower for kw in keywords):
+                        logger.info(f"[BookingExtract]    ✅ Booking intent confirmed - will get service suggestions")
+                        # Return a special marker that tells the orchestrator to provide suggestions
+                        return {
+                            'type': 'SUGGESTIONS_NEEDED',
+                            'reason': 'service_not_recognized_but_intent_confirmed',
+                            'original_input': caller_response,
+                        }
+                    
+                    # No booking intent and no service match - uncertain response
                     logger.warning(f"[BookingExtract]    Caller may need service suggestions")
                     return None
             
