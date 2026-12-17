@@ -208,9 +208,9 @@ WEBRTC_NS_ENABLED = os.getenv('WEBRTC_NS_ENABLED', 'false').lower() == 'true'
 # ============================================================
 # CLIENT BUSINESS INFORMATION
 # ============================================================
-CLIENT_BUSINESS_NAME = os.getenv('CLIENT_BUSINESS_NAME', 'Apollo Healthcare Services')
+CLIENT_BUSINESS_NAME = os.getenv('CLIENT_BUSINESS_NAME', 'Apollo Clinic')
 CLIENT_DEFAULT_LANGUAGE = os.getenv('CLIENT_DEFAULT_LANGUAGE', 'en')
-CLIENT_GREETING = os.getenv('CLIENT_GREETING', 'Hello! Welcome to Apollo Healthcare. How can I assist you today?')
+CLIENT_GREETING = os.getenv('CLIENT_GREETING', 'Good [Morning/Afternoon/Evening]! Thank you for contacting Apollo Clinic. My name is Sandeep Dosi, your AI Virtual Assistant. How may I assist you today with doctor appointments, diagnostic tests, or clinic services?')
 CLIENT_CLOSING_MESSAGE = os.getenv('CLIENT_CLOSING_MESSAGE', 'Thank you for your time! Our team will be in touch shortly.')
 
 # ============================================================
@@ -229,12 +229,13 @@ import os
 RECEPTIONIST_FLOW = {
     'en': {
         # Initial greeting (plays automatically after DTMF language selection)
-        'greeting': 'Hello! Welcome to Apollo Healthcare. I\'m shubh, your healthcare assistant. How can I help you today?',
+        # 🎙️ Apollo Clinic Standard Greeting - Warm & Professional
+        'greeting': 'Thank you for contacting Apollo Clinic. My name is Sandeep Dosi, your AI Virtual Assistant. How may I assist you today with doctor appointments, diagnostic tests, or clinic services?',
         
         # Opening prompts for different customer needs
         'opening_prompts': [
-            'Are you looking to book a health checkup, or do you have questions about our wellness packages?',
-            'Would you like to know about our available test packages, or would you prefer to book an appointment?',
+            'Are you looking to book a doctor appointment or diagnostic tests?',
+            'Would you like to know about our available services, or would you prefer to book an appointment?',
         ],
         
         # Test/Package Discovery
@@ -338,11 +339,12 @@ RECEPTIONIST_FLOW = {
     },
     
     'hi': {
-        # 🔥 FIX: Use CLIENT_GREETING from .env translated to Hindi
-        'greeting': 'नमस्ते! अपोलो हेल्थकेयर में आपका स्वागत है। मैं आपको हमारे स्वास्थ्य पैकेजों को समझने और आपकी वेलनेस चेकअप बुक करने में मदद करने के लिए यहां हूं। मैं आपकी कैसे मदद कर सकता हूं?',
+        # 🎙️ Apollo Clinic Standard Greeting - Hindi Version
+        # Professional greeting adapted from English with warmth and clarity
+        'greeting': 'अपोलो क्लिनिक में आपका स्वागत है। मेरा नाम संदीप दोसी है और मैं आपका AI वर्चुअल असिस्टेंट हूँ। आज मैं डॉक्टर अपॉइंटमेंट, जाँच (टेस्ट) या क्लिनिक से जुड़ी सेवाओं में आपकी किस प्रकार सहायता कर सकता हूँ?',
         'opening_prompts': [
-            'क्या आप एक स्वास्थ्य जाँच बुक करना चाहते हैं, या आपको हमारे वेलनेस पैकेजों के बारे में सवाल हैं?',
-            'क्या आप हमारे उपलब्ध टेस्ट पैकेजों के बारे में जानना चाहते हैं, या आप एक अपॉइंटमेंट बुक करना पसंद करेंगे?',
+            'क्या आप डॉक्टर से अपॉइंटमेंट बुक करना चाहते हैं या किसी जाँच के लिए?',
+            'क्या आप हमारी उपलब्ध सेवाओं के बारे में जानना चाहते हैं, या आप अपॉइंटमेंट बुक करना पसंद करेंगे?',
         ],
         'package_inquiry': {
             'intro': 'शानदार! हमारे पास आपकी जरूरतों के अनुसार व्यापक स्वास्थ्य पैकेज हैं।',
@@ -374,7 +376,7 @@ RECEPTIONIST_FLOW = {
     
     'bn': {
         # 🔥 FIX: Use CLIENT_GREETING from .env translated to Bengali
-        'greeting': 'স্বাগতম অ্যাপোলো হেলথকেয়ারে। আমি আপনাকে আমাদের স্বাস্থ্য প্যাকেজগুলি বুঝতে এবং আপনার ওয়েলনেস চেকআপ বুক করতে সাহায্য করতে এখানে আছি। আমি আপনাকে কীভাবে সাহায্য করতে পারি?',
+        'greeting': 'নমস্কার, অ্যাপোলো ক্লিনিক-এ আপনাকে স্বাগতম। আমার নাম জনদীপ দোসি, এবং আমি আপনার AI ভার্চুয়াল অ্যাসিস্ট্যান্ট। আজ আমি ডাক্তারের অ্যাপয়েন্টমেন্ট, ডায়াগনস্টিক টেস্ট বা ক্লিনিকের অন্যান্য পরিষেবা নিয়ে আপনাকে কী ভাবে সাহায্য করতে পারি?',
         'opening_prompts': [
             'আপনি কি স্বাস্থ্য পরীক্ষা বুক করতে চান বা আমাদের ওয়েলনেস প্যাকেজ সম্পর্কে প্রশ্ন রয়েছে?',
             'আপনি কি আমাদের উপলब্ধ পরীক্ষা প্যাকেজ সম্পর্কে জানতে চান বা অ্যাপয়েন্টমেন্ট বুক করতে পছন্দ করেন?',
@@ -578,12 +580,12 @@ DEMO_PATIENTS_COUNT = int(os.getenv('DEMO_PATIENTS_COUNT', 5))
 # ============================================================
 TENANTS_CONFIG = {
     'apollo': {
-        'name': 'Apollo Healthcare Services',
+        'name': 'Apollo Clinic',
         'business_name': CLIENT_BUSINESS_NAME,
         'did': '1800-123-4567',
         'greeting_en': CLIENT_GREETING,
-        'greeting_hi': 'अपोलो हेल्थकेयर सेवाओं में आपका स्वागत है। आज मैं आपकी कैसे मदद कर सकता हूँ?',
-        'greeting_bn': 'Apollo Healthcare Services-এ স্বাগতম। আজ আমি আপনাকে কীভাবে সাহায্য করতে পারি?',
+        'greeting_hi': 'अपोलो क्लिनिक में आपका स्वागत है। मेरा नाम संदीप दोसी है और मैं आपका AI वर्चुअल असिस्टेंट हूँ। आज मैं डॉक्टर अपॉइंटमेंट, जाँच (टेस्ट) या क्लिनिक से जुड़ी सेवाओं में आपकी किस प्रकार सहायता कर सकता हूँ?',
+        'greeting_bn': 'নমস্কার, অ্যাপোলো ক্লিনিক-এ আপনাকে স্বাগতম। আমার নাম জনদীপ দোসি, এবং আমি আপনার AI ভার্চুয়াল অ্যাসিস্ট্যান্ট। আজ আমি ডাক্তারের অ্যাপয়েন্টমেন্ট, ডায়াগনস্টিক টেস্ট বা ক্লিনিকের অন্যান্য পরিষেবা নিয়ে আপনাকে কী ভাবে সাহায্য করতে পারি?',
         'closing_en': CLIENT_CLOSING_MESSAGE,
         'closing_hi': 'आपके समय के लिए धन्यवाद! हमारी टीम शीघ्र ही आपसे संपर्क में रहेगी।',
         'closing_bn': 'আপনার সময়ের জন্য ধন্যবাদ! আমাদের দল শীঘ्रই আপনার সাথে যোগাযোগ করবে।',

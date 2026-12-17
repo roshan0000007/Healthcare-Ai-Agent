@@ -58,7 +58,7 @@ async def init_dtmf_prompts():
         try:
             # 🔥 PHASE 1: Generate welcome message ONLY (separate from DTMF menu)
             logger.info("[DTMFPrompts] 🎙️ Generating welcome message...")
-            welcome_text = "Welcome to Apollo Healthcare. Please select your language."
+            welcome_text = "Welcome to Apollo Clinic. Please select your language."
             
             try:
                 result = await tts_service.convert_response_to_speech(
@@ -219,7 +219,7 @@ async def init_dtmf_prompts():
             
             # 3. Generate Hindi greeting
             logger.info("[DTMFPrompts] 🎙️ Generating Hindi greeting...")
-            greeting_hi_text = "नमस्ते! अपोलो हेल्थकेयर में आपका स्वागत है। मैं आपको हमारे स्वास्थ्य पैकेजों को समझने और आपकी वेलनेस चेकअप बुक करने में मदद करने के लिए यहां हूं। मैं आपकी कैसे मदद कर सकता हूं?"
+            greeting_hi_text = "अपोलो क्लिनिक में आपका स्वागत है। मेरा नाम संदीप दोसी है और मैं आपका AI वर्चुअल असिस्टेंट हूँ। आज मैं डॉक्टर अपॉइंटमेंट, जाँच (टेस्ट) या क्लिनिक से जुड़ी सेवाओं में आपकी किस प्रकार सहायता कर सकता हूँ?"
             
             try:
                 result = await tts_service.convert_response_to_speech(
@@ -272,7 +272,7 @@ async def init_dtmf_prompts():
             
             # 4. Generate Bengali greeting
             logger.info("[DTMFPrompts] 🎙️ Generating Bengali greeting...")
-            greeting_bn_text = "আপনাকে স্বাগতম অ্যাপোলো হেলথকেয়ারে। আমি আপনাকে আমাদের স্বাস্থ্য প্যাকেজগুলি বুঝতে এবং আপনার সুস্থতা পরীক্ষা বুক করতে সাহায্য করতে এখানে আছি। আমি আপনাকে কীভাবে সাহায্য করতে পারি?"
+            greeting_bn_text = "নমস্কার, অ্যাপোলো ক্লিনিক-এ আপনাকে স্বাগতম। আমার নাম জনদীপ দোসি, এবং আমি আপনার AI ভার্চুয়াল অ্যাসিস্ট্যান্ট। আজ আমি ডাক্তারের অ্যাপয়েন্টমেন্ট, ডায়াগনস্টিক টেস্ট বা ক্লিনিকের অন্যান্য পরিষেবা নিয়ে আপনাকে কী ভাবে সাহায্য করতে পারি?"
             
             try:
                 result = await tts_service.convert_response_to_speech(

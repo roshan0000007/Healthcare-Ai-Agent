@@ -25,25 +25,24 @@ logger = logging.getLogger(__name__)
 RECEPTIONIST_FLOW = {
     'en': {
         'opening_prompts': [
-            "Hello! Welcome to Apollo Healthcare. How can I help you today?",
-            "Hi there! What can I assist you with?",
-            "Hello! What brings you to Apollo Healthcare today?",
+            "Thank you for contacting Apollo Clinic. How may I assist you today with doctor appointments, diagnostic tests, or clinic services?",
+            "Are you looking to book a doctor appointment or diagnostic tests?",
         ],
-        'greeting': "Hello! Welcome to Apollo Healthcare."
+        'greeting': "Thank you for contacting Apollo Clinic. My name is Sandeep Dosi, your AI Virtual Assistant."
     },
     'hi': {
         'opening_prompts': [
-            "नमस्ते! अपोलो हेल्थकेयर में स्वागत है। आज आपको कैसे मदद कर सकते हैं?",
-            "नमस्ते! आपको क्या सहायता चाहिए?",
+            "अपोलो क्लिनिक में आपका स्वागत है। आज आपको कैसे मदद कर सकते हैं?",
+            "आप डॉक्टर से अपॉइंटमेंट बुक करना चाहते हैं या किसी जाँच के लिए?",
         ],
-        'greeting': "नमस्ते! अपोलो हेल्थकेयर में आपका स्वागत है।"
+        'greeting': "अपोलो क्लिनिक में आपका स्वागत है। मेरा नाम संदीप दोसी है।"
     },
     'bn': {
         'opening_prompts': [
-            "নমস্কার! অ্যাপোলো হেলথকেয়ারে স্বাগতম। আজ আপনাকে কীভাবে সাহায্য করতে পারি?",
-            "নমস্কার! আপনার কী সহায়তা প্রয়োজন?",
+            "অ্যাপোলো ক্লিনিক-এ আপনাকে স্বাগতম। আজ আপনাকে কীভাবে সাহায্য করতে পারি?",
+            "আপনি ডাক্তারের অ্যাপয়েন্টমেন্ট বুক করতে চান বা কোন টেস্ট করাতে চান?",
         ],
-        'greeting': "নমস্কার! অ্যাপোলো হেলথকেয়ারে আপনার স্বাগতম।"
+        'greeting': "অ্যাপোলো ক্লিনিক-এ আপনাকে স্বাগতম। আমার নাম জনদীপ দোসি।"
     }
 }
 
