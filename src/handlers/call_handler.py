@@ -725,26 +725,77 @@ class CallHandler:
                         tenant_id = call_log.tenant_id
                         dnid = call_log.did
                         
-                        # Get conversation context from receptionist flow
+                        # 🔥 Get conversation context from receptionist flow
                         from ..voice.receptionist_flow import get_receptionist_flow
                         receptionist = get_receptionist_flow(call_id)
                         context = receptionist.context
                         
-                        # Get STT manager to get full transcript
-                        from ..stt import get_stt_manager
-                        stt_manager = get_stt_manager()
-                        stt_transcript = ""
-                        if stt_manager:
-                            stt_session = stt_manager.get_session(call_id)
-                            if stt_session:
-                                stt_transcript = stt_session.full_transcript.strip()
+                        log.info(f"[CallHandler] 📊 Context Data:")
+                        log.info(f"[CallHandler]    ├─ turn_count: {context.turn_count}")
+                        log.info(f"[CallHandler]    ├─ conversation_history length: {len(context.conversation_history)}")
+                        log.info(f"[CallHandler]    ├─ full_conversation_text length: {len(context.full_conversation_text) if context.full_conversation_text else 0}")
+                        log.info(f"[CallHandler]    └─ customer_name: {context.customer_name}")
                         
-                        # Combine conversation text from both sources
-                        conversation_text = context.full_conversation_text or stt_transcript or "No conversation recorded"
+                        # 🔥 Build complete conversation text from history
+                        # Priority 1: Use full_conversation_text if available
+                        if context.full_conversation_text and context.full_conversation_text.strip():
+                            conversation_text = context.full_conversation_text
+                            log.info(f"[CallHandler] ✅ Using full_conversation_text ({len(conversation_text)} chars)")
+                        
+                        # Priority 2: Rebuild from conversation_history if full_text missing
+                        elif context.conversation_history and len(context.conversation_history) > 0:
+                            log.info(f"[CallHandler] 🔄 Rebuilding conversation text from {len(context.conversation_history)} turns...")
+                            conversation_lines = []
+                            for turn in context.conversation_history:
+                                speaker = turn.get("speaker", "unknown")
+                                text = turn.get("text", "")
+                                if speaker and text:
+                                    conversation_lines.append(f"{speaker.capitalize()}: {text}")
+                            conversation_text = "\n".join(conversation_lines)
+                            log.info(f"[CallHandler] ✅ Rebuilt conversation text ({len(conversation_text)} chars from {len(conversation_lines)} lines)")
+                        
+                        # Priority 3: Try STT manager transcript
+                        else:
+                            from ..stt import get_stt_manager
+                            stt_manager = get_stt_manager()
+                            stt_transcript = ""
+                            if stt_manager:
+                                try:
+                                    stt_session = stt_manager.get_session(call_id)
+                                    if stt_session and hasattr(stt_session, 'full_transcript'):
+                                        stt_transcript = stt_session.full_transcript.strip()
+                                        log.info(f"[CallHandler] ✅ Using STT transcript ({len(stt_transcript)} chars)")
+                                except Exception as stt_error:
+                                    log.warning(f"[CallHandler] ⚠️ STT retrieval failed: {stt_error}")
+                            
+                            if stt_transcript:
+                                conversation_text = stt_transcript
+                            else:
+                                log.warning(f"[CallHandler] ⚠️ No conversation text available")
+                                conversation_text = "No conversation recorded"
                         
                         # Count customer and assistant messages from context history
                         customer_messages = [t for t in context.conversation_history if t.get("speaker") == "customer"]
                         assistant_messages = [t for t in context.conversation_history if t.get("speaker") == "assistant"]
+                        
+                        log.info(f"[CallHandler] 💬 Message Count:")
+                        log.info(f"[CallHandler]    ├─ Customer messages: {len(customer_messages)}")
+                        log.info(f"[CallHandler]    ├─ Assistant messages: {len(assistant_messages)}")
+                        log.info(f"[CallHandler]    └─ Total turns: {context.turn_count}")
+                        
+                        # 🔥 Store conversation history as JSON if available (for detailed tracking)
+                        conversation_history_json = []
+                        try:
+                            for idx, turn in enumerate(context.conversation_history):
+                                conversation_history_json.append({
+                                    "turn_number": idx + 1,
+                                    "speaker": turn.get("speaker", "unknown"),
+                                    "message": turn.get("text", "")
+                                })
+                        except Exception as e:
+                            log.warning(f"[CallHandler] ⚠️ Error building conversation history JSON: {e}")
+                        
+                        log.info(f"[CallHandler] 📝 Conversation history prepared: {len(conversation_history_json)} turns")
                         
                         # 🔥 ANALYZE SENTIMENT
                         dominant_sentiment, sentiment_data = analyze_sentiment(
@@ -804,7 +855,7 @@ class CallHandler:
                                 customer_name=context.customer_name,
                                 customer_phone=context.customer_phone,
                                 product_of_interest=context.selected_package,
-                                total_turns=context.turn_count,
+                                total_turns=len(context.conversation_history) or context.turn_count,  # 🔥 Use actual count
                                 total_customer_messages=len(customer_messages),
                                 total_shubh_messages=len(assistant_messages),
                                 extracted_slots=extracted_slots,
@@ -817,11 +868,12 @@ class CallHandler:
                                 log.info(f"[CallHandler]    UUID: {result.uuid}")
                                 log.info(f"[CallHandler]    Intent: {detected_intent}")
                                 log.info(f"[CallHandler]    Sentiment: {dominant_sentiment}")
-                                log.info(f"[CallHandler]    Turns: {context.turn_count}")
+                                log.info(f"[CallHandler]    Turns: {len(context.conversation_history)}")
                                 log.info(f"[CallHandler]    Customer msgs: {len(customer_messages)}")
                                 log.info(f"[CallHandler]    Assistant msgs: {len(assistant_messages)}")
                                 log.info(f"[CallHandler]    Extracted slots: {list(extracted_slots.keys())}")
                                 log.info(f"[CallHandler]    Key intents: {key_intents}")
+                                log.info(f"[CallHandler]    Conversation text length: {len(conversation_text)} chars")
                             else:
                                 log.error(f"[CallHandler] ❌ Conversation save returned None")
                         
