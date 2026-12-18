@@ -160,10 +160,12 @@ class UnifiedIntentRouter:
                 logger.info(f"[UnifiedRouter] 📚 Retrieving Vector DB context...")
                 try:
                     from ..vector_db import VectorDatabase
-                    vector_db_context = VectorDatabase.search(
+                    # Use semantic_search method which is the unified search
+                    vector_db_context = VectorDatabase.semantic_search(
                         query=caller_input,
                         language=language,
-                        top_k=3,
+                        tenant_id=tenant_id or 1,
+                        n_results=3,
                     )
                     logger.info(f"[UnifiedRouter]    ✅ Retrieved {len(vector_db_context or [])} context items")
                 except Exception as vec_error:

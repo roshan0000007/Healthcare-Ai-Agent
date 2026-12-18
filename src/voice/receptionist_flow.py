@@ -470,10 +470,11 @@ class ReceptionistFlow:
                         elif keyword_type == 'specific_test':
                             # Caller mentioned specific test - retrieve test details from Vector DB
                             logger.info(f"[ReceptionistFlow]    → Retrieving test info from Vector DB for: '{service_name}'")
-                            test_context = VectorDatabase.search(
+                            test_context = VectorDatabase.search_tests(
                                 query=service_name,
                                 language=language,
-                                top_k=1,
+                                tenant_id=getattr(self, 'tenant_id', 1) or 1,
+                                n_results=1,
                             )
                             if test_context:
                                 # Generate LLM response based on test context
@@ -497,10 +498,11 @@ class ReceptionistFlow:
                         elif keyword_type == 'package':
                             # Caller mentioned package - retrieve package details from Vector DB
                             logger.info(f"[ReceptionistFlow]    → Retrieving package info from Vector DB for: '{service_name}'")
-                            package_context = VectorDatabase.search(
+                            package_context = VectorDatabase.search_packages(
                                 query=service_name,
                                 language=language,
-                                top_k=1,
+                                tenant_id=getattr(self, 'tenant_id', 1) or 1,
+                                n_results=1,
                             )
                             if package_context:
                                 # Generate LLM response based on package context
