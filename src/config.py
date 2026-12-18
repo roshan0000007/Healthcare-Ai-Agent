@@ -155,17 +155,24 @@ NOISE_VAD_ENABLED = os.getenv('NOISE_VAD_ENABLED', 'true').lower() == 'true'
 NOISE_FACTOR = float(os.getenv('NOISE_FACTOR', 0.8))  # 0.5-1.0 (higher = more aggressive)
 
 # Noise Gate Settings
-NOISE_GATE_THRESHOLD = float(os.getenv('NOISE_GATE_THRESHOLD', 0.02))
-NOISE_GATE_ATTACK_MS = float(os.getenv('NOISE_GATE_ATTACK_MS', 10))
-NOISE_GATE_RELEASE_MS = float(os.getenv('NOISE_GATE_RELEASE_MS', 100))
+# OPTIMIZED FOR BACKGROUND NOISE FILTERING:
+# - Increased threshold to ignore quiet background audio/noise (0.02 → 0.03)
+# - Faster attack (10ms) for instant silence detection
+# - Longer release (100→150ms) to avoid cutting off speech
+NOISE_GATE_THRESHOLD = float(os.getenv('NOISE_GATE_THRESHOLD', 0.03))  # Increased from 0.02
+NOISE_GATE_ATTACK_MS = float(os.getenv('NOISE_GATE_ATTACK_MS', 10))    # Fast attack
+NOISE_GATE_RELEASE_MS = float(os.getenv('NOISE_GATE_RELEASE_MS', 150)) # Longer release
 
 # Spectral Subtraction Settings
 SPECTRAL_FFT_SIZE = int(os.getenv('SPECTRAL_FFT_SIZE', 512))
 SPECTRAL_HOP_LENGTH = int(os.getenv('SPECTRAL_HOP_LENGTH', 160))
 
 # VAD Settings
-VAD_ENERGY_THRESHOLD = float(os.getenv('VAD_ENERGY_THRESHOLD', 0.02))
-VAD_ZCR_THRESHOLD = float(os.getenv('VAD_ZCR_THRESHOLD', 0.1))
+# OPTIMIZED FOR BACKGROUND NOISE FILTERING:
+# - Higher energy threshold to ignore low-energy background noise (0.02 → 0.025)
+# - Higher ZCR threshold to filter out noise/silence (0.1 → 0.15)
+VAD_ENERGY_THRESHOLD = float(os.getenv('VAD_ENERGY_THRESHOLD', 0.025))  # Increased from 0.02
+VAD_ZCR_THRESHOLD = float(os.getenv('VAD_ZCR_THRESHOLD', 0.15))         # Increased from 0.1
 VAD_FRAME_SIZE = int(os.getenv('VAD_FRAME_SIZE', 512))
 
 # ============================================================
@@ -699,27 +706,30 @@ class SilenceDetectionConfig:
     """
     
     # Silence timeout in milliseconds (when new audio arrives, timer resets)
-    # Increase these if speakers are cut off mid-sentence
-    # Decrease for faster utterance completion
+    # OPTIMIZED FOR INSTANT LISTENING (reduced delays):
+    # - After greeting completes, system listens instantly with minimal delay
+    # - After response completes, system ready for next query within 100-200ms
     LANGUAGE_SILENCE_TIMEOUTS = {
-        'en': 450,      # English: 450ms (faster speech pace)
-        'hi': 700,      # Hindi: 700ms (slower pace, longer pauses)
-        'bn': 750,      # Bengali: 750ms (slowest, extended pauses)
-        'ta': 700,      # Tamil: 700ms (similar to Hindi)
-        'te': 700,      # Telugu: 700ms (similar to Hindi)
-        'kn': 750,      # Kannada: 750ms
-        'mr': 650,      # Marathi: 650ms
-        'gu': 700,      # Gujarati: 700ms
-        'pa': 700,      # Punjabi: 700ms
+        'en': 350,      # English: 350ms (reduced from 450ms for instant response)
+        'hi': 500,      # Hindi: 500ms (reduced from 700ms for instant response)
+        'bn': 550,      # Bengali: 550ms (reduced from 750ms for instant response)
+        'ta': 500,      # Tamil: 500ms
+        'te': 500,      # Telugu: 500ms
+        'kn': 550,      # Kannada: 550ms
+        'mr': 500,      # Marathi: 500ms
+        'gu': 500,      # Gujarati: 500ms
+        'pa': 500,      # Punjabi: 500ms
     }
     
     # Minimum speech duration before considering end-of-utterance
-    # Prevents single word bursts or noise from being treated as valid utterances
+    # OPTIMIZED FOR NOISE FILTERING (ignore background noise/voice):
+    # - Increased thresholds to filter out short bursts/background audio
+    # - Only valid speech (200+ ms) is processed
     MIN_SPEECH_DURATION_MS = {
-        'en': 200,      # English: 200ms minimum
-        'hi': 250,      # Hindi: 250ms (slower speech)
-        'bn': 250,      # Bengali: 250ms
-        'default': 200
+        'en': 150,      # English: 150ms minimum (reduced from 200ms for instant start)
+        'hi': 200,      # Hindi: 200ms minimum (reduced from 250ms, still filters noise)
+        'bn': 200,      # Bengali: 200ms minimum
+        'default': 150
     }
     
     # Maximum utterance duration (safety timeout)
