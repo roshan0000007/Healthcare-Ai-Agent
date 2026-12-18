@@ -184,7 +184,158 @@ class TestPackageMatchingService:
             
             logger.debug(f"[ServiceMatch] Keyword matching: original='{caller_query}' → cleaned='{query_clean}'")
             
-            # 🔥 NEW: Hindi-to-English test/package name mapping (EXPANDED)
+            # 🔥 PHASE 17: Comprehensive multilingual keyword mapping (English, Hindi Devanagari, Romanized Hindi, Bengali)
+            keyword_mapping = {
+                # ========== PACKAGES (English) ==========
+                'package': 'package',
+                'packages': 'package',
+                'pkg': 'package',
+                'checkup': 'package',
+                'prohealth': 'package',
+                'fullbody': 'package',
+                'full body': 'package',
+                'apollo': 'package',
+                
+                # ========== PACKAGES (Hindi Devanagari) ==========
+                'पैकेज': 'package',
+                'पैकेजेस': 'package',
+                'चेकअप': 'package',
+                'हेल्थ': 'package',
+                'स्वास्थ्य': 'package',
+                
+                # ========== PACKAGES (Hindi Romanized) ==========
+                'paket': 'package',
+                'pakage': 'package',
+                'check': 'package',
+                'checkup': 'package',
+                'health': 'package',
+                
+                # ========== PACKAGES (Bengali) ==========
+                'প্যাকেজ': 'package',
+                'চেকআপ': 'package',
+                'স্বাস্থ্য': 'package',
+                
+                # ========== TESTS (English) ==========
+                'test': 'test',
+                'tests': 'test',
+                'sugar': 'bs',  # Blood Sugar
+                'cbc': 'cbc',   # Complete Blood Count
+                'blood': 'blood_general',  # Generic blood test
+                'hba1c': 'hba1c',  # HbA1c (diabetes)
+                'thyroid': 'tsh',  # Thyroid
+                'tsh': 'tsh',
+                'lipid': 'lipid',  # Lipid profile
+                'lft': 'lft',  # Liver Function
+                'kft': 'kft',  # Kidney Function
+                'vitamin': 'vitamin',  # Vitamin deficiency
+                'urine': 'urine',  # Urinalysis
+                'dengue': 'dengue',  # Dengue
+                'malaria': 'malaria',  # Malaria
+                'widal': 'widal',  # Widal (typhoid)
+                'ecg': 'ecg',  # ECG/EKG
+                'ekg': 'ecg',
+                
+                # ========== TESTS (Hindi Devanagari) ==========
+                'शुगर': 'bs',
+                'रक्त': 'blood_general',
+                'सीबीसी': 'cbc',
+                'ब्लड': 'blood_general',
+                'एचबीए1सी': 'hba1c',
+                'हेमोग्लोबिन': 'hba1c',
+                'थायराइड': 'tsh',
+                'टीएसएच': 'tsh',
+                'लिपिड': 'lipid',
+                'यकृत': 'lft',  # Liver
+                'लीवर': 'lft',
+                'किडनी': 'kft',
+                'वृक्क': 'kft',
+                'विटामिन': 'vitamin',
+                'पेशाब': 'urine',
+                'मूत्र': 'urine',
+                'डेंगू': 'dengue',
+                'मलेरिया': 'malaria',
+                'विडाल': 'widal',
+                'ईसीजी': 'ecg',
+                'ईकेजी': 'ecg',
+                'टेस्ट': 'test',
+                'जांच': 'test',
+                'परीक्षा': 'test',
+                
+                # ========== TESTS (Hindi Romanized/Transliterated) ==========
+                'blood sugar': 'bs',
+                'bs': 'bs',
+                'cbc': 'cbc',
+                'complete blood count': 'cbc',
+                'hba1c': 'hba1c',
+                'hemoglobin': 'hba1c',
+                'thyroid test': 'tsh',
+                'thyroid': 'tsh',
+                'tsh': 'tsh',
+                'lipid profile': 'lipid',
+                'lipid': 'lipid',
+                'liver function': 'lft',
+                'lft': 'lft',
+                'kidney function': 'kft',
+                'kft': 'kft',
+                'vitamin d': 'vitamin',
+                'vitamin b12': 'vitamin',
+                'urinalysis': 'urine',
+                'urine test': 'urine',
+                'dengue test': 'dengue',
+                'malaria test': 'malaria',
+                'widal test': 'widal',
+                'electrocardiogram': 'ecg',
+                'ecg': 'ecg',
+                'ekg': 'ecg',
+                'test': 'test',
+                'janch': 'test',
+                'pariksha': 'test',
+                
+                # ========== TESTS (Bengali) ==========
+                'টেস্ট': 'test',
+                'পরীক্ষা': 'test',
+                'রক্ত': 'blood_general',
+                'রক্তপরীক্ষা': 'blood_general',
+                'সিবিসি': 'cbc',
+                'এইচবিএ1সি': 'hba1c',
+                'থাইরয়েড': 'tsh',
+                'টিএসএইচ': 'tsh',
+                'লিপিড': 'lipid',
+                'যকৃত': 'lft',
+                'কিডনি': 'kft',
+                'ভিটামিন': 'vitamin',
+                'প্রস্রাব': 'urine',
+                'ডেঙ্গু': 'dengue',
+                'ম্যালেরিয়া': 'malaria',
+                'ইসিজি': 'ecg',
+                
+                # ========== REPEAT/CLARIFY (English) ==========
+                'again': 'repeat',
+                'repeat': 'repeat',
+                'that': 'repeat',
+                'same': 'repeat',
+                
+                # ========== REPEAT/CLARIFY (Hindi Devanagari) ==========
+                'फिर': 'repeat',
+                'फिरसे': 'repeat',
+                'दोबारा': 'repeat',
+                'वही': 'repeat',
+                'पहले': 'repeat',
+                
+                # ========== REPEAT/CLARIFY (Hindi Romanized) ==========
+                'phir': 'repeat',
+                'phir se': 'repeat',
+                'dobara': 'repeat',
+                'wahi': 'repeat',
+                'pehle': 'repeat',
+                
+                # ========== REPEAT/CLARIFY (Bengali) ==========
+                'আবার': 'repeat',
+                'সেই': 'repeat',
+                'পুনরায়': 'repeat',
+            }
+            
+            # 🔥 PHASE 17: Legacy Hindi mapping (kept for backward compatibility)
             hindi_mapping = {
                 # Packages
                 'सुपर': 'super',
@@ -195,24 +346,40 @@ class TestPackageMatchingService:
                 'child': 'child',
                 'बाल': 'child',
                 'हृदय': 'heart',
-                # Tests (🔥 NEW: Added Hindi test names)
-                'शुगर': 'bs',  # Hindi "sugar" → Blood Sugar (BS)
-                'ईसीजी': 'ecg',  # Hindi "ECG" 
-                'ईकेजी': 'ecg',  # Alternate spelling
-                'थायराइड': 'tsh',  # Thyroid
-                'टीएसएच': 'tsh',  # TSH in Hindi
-                'सीबीसी': 'cbc',  # CBC in Hindi
-                'एचबीए1सी': 'hba1c',  # HbA1c in Hindi
-                'लिपिड': 'lipid',  # Lipid in Hindi
-                'किडनी': 'kft',  # Kidney → KFT
-                'यकृत': 'lft',  # Liver → LFT
+                # Tests
+                'शुगर': 'bs',
+                'ईसीजी': 'ecg',
+                'ईकेजी': 'ecg',
+                'थायराइड': 'tsh',
+                'टीएसएच': 'tsh',
+                'सीबीसी': 'cbc',
+                'एचबीए1सी': 'hba1c',
+                'लिपिड': 'lipid',
+                'किडनी': 'kft',
+                'यकृत': 'lft',
             }
             
-            # Apply hindi-to-english mapping
+            # 🔥 PHASE 17: Apply comprehensive keyword mapping (multilingual)
+            # First check if any keyword matches directly - single token matching
             normalized_query = query_lower
-            for hindi_word, english_equiv in hindi_mapping.items():
-                if hindi_word.lower() in normalized_query:
-                    normalized_query = normalized_query.replace(hindi_word.lower(), english_equiv)
+            matched_category = None
+            
+            # Check for exact keyword match (case-insensitive, single words/phrases)
+            for keyword, category in keyword_mapping.items():
+                # Match as complete word or phrase
+                if keyword in normalized_query or normalized_query in keyword:
+                    normalized_query = category
+                    matched_category = category
+                    logger.debug(f"[ServiceMatch] Keyword matched: '{keyword}' → category '{category}'")
+                    break
+            
+            # If no direct keyword match, apply legacy Hindi mapping for compatibility
+            if not matched_category:
+                for hindi_word, english_equiv in hindi_mapping.items():
+                    if hindi_word.lower() in normalized_query:
+                        normalized_query = normalized_query.replace(hindi_word.lower(), english_equiv)
+                        logger.debug(f"[ServiceMatch] Hindi mapping applied: '{hindi_word}' → '{english_equiv}'")
+                        break
             
             logger.debug(f"[ServiceMatch] Normalized query: '{query_lower}' → '{normalized_query}'")
             

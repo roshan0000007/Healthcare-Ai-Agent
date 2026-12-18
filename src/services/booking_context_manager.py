@@ -319,16 +319,19 @@ TONE: Professional, warm. E.g., "Let me confirm your booking details..."
                         return 'O'
             
                 elif next_field == 'selected_service':
-                    # 🔥 CRITICAL: Try to extract service from response
+                    # 🔥 PHASE 17: Enhanced service extraction with keyword capture and Vector DB/LLM responses
                     from .test_package_matching_service import TestPackageMatchingService
+                    logger.info(f"[BookingExtract] 🔍 Service extraction for: '{caller_response}'")
                     
-                    # First try direct service matching
+                    # Strategy 1: Try direct service matching (alias, keyword, vector)
                     service_match = TestPackageMatchingService.match_service(
                         caller_response, booking_manager.state.tenant_id, language
                     )
                     
                     if service_match:
-                        logger.info(f"[BookingExtract] ✅ Extracted service: {service_match.service_type} {service_match.service_id}")
+                        logger.info(f"[BookingExtract] ✅ Service matched: {service_match.service_type}/{service_match.service_id} = {service_match.name}")
+                        # Capture service details in state for reference
+                        booking_manager.state.selected_service_name = service_match.name
                         return {
                             'type': service_match.service_type,
                             'id': service_match.service_id,
@@ -336,13 +339,12 @@ TONE: Professional, warm. E.g., "Let me confirm your booking details..."
                             'price': service_match.price,
                         }
                     
-                    # 🔥 NEW: Check if caller is selecting from suggestions (numeric like "1", "first", "2nd")
+                    # Strategy 2: Check if caller is selecting from suggestions (numeric like "1", "first", "2nd")
                     import re
                     
-                    # Try to match numeric selection (1, 2, 3 or "first", "second", "option 1")
-                    numeric_match = re.search(r'(first|second|third|1st|2nd|3rd|option\s+(\d+)|#?(\d+))', caller_response.lower())
                     
                     if numeric_match:
+                        logger.info(f"[BookingExtract] 🔢 Numeric selection detected: '{numeric_match.group(1)}'")
                         # Get the latest service suggestions from vector DB
                         from ..vector_db import VectorDatabase
                         
@@ -373,7 +375,8 @@ TONE: Professional, warm. E.g., "Let me confirm your booking details..."
                             # Bounds check
                             if 0 <= selected_index < len(suggestions):
                                 selected_service = suggestions[selected_index]
-                                logger.info(f"[BookingExtract] ✅ Extracted service from numeric selection: {selected_service.get('name')}")
+                                logger.info(f"[BookingExtract] ✅ Selected from suggestions: {selected_service.get('name')}")
+                                booking_manager.state.selected_service_name = selected_service.get('name')
                                 
                                 return {
                                     'type': selected_service.get('type', 'test'),
@@ -382,12 +385,87 @@ TONE: Professional, warm. E.g., "Let me confirm your booking details..."
                                     'price': selected_service.get('price', 0),
                                 }
                     
-                    # 🔥 FIX: If service not found, check if caller expressed booking intent
-                    # If yes, return a special marker to get service suggestions
-                    # This prevents infinite loops by marking the field as "needs disambiguation"
-                    logger.warning(f"[BookingExtract] ⚠️  Service not matched: '{caller_response}'")
+                    # Strategy 3: Check for keyword-based test/package/repeat capture even if service_id is None
+                    # 🔥 NEW: Capture keywords and prepare Vector DB/LLM response
+                    logger.info(f"[BookingExtract] 🔎 Checking for keywords (even without service match)...")
                     
-                    # Check for booking intent keywords
+                    # Comprehensive multilingual keywords
+                    keyword_patterns = {
+                        'en': {
+                            'test': ['test', 'tests', 'blood', 'check', 'examine'],
+                            'package': ['package', 'packages', 'pkg', 'checkup', 'prohealth', 'full body', 'apollo'],
+                            'specific_test': ['sugar', 'cbc', 'hba1c', 'thyroid', 'tsh', 'lipid', 'lft', 'kft', 'vitamin', 'urine', 'dengue', 'malaria', 'widal', 'ecg', 'ekg'],
+                            'repeat': ['again', 'repeat', 'that', 'same'],
+                        },
+                        'hi': {
+                            'test': ['टेस्ट', 'जांच', 'परीक्षा', 'रक्त', 'ब्लड'],
+                            'package': ['पैकेज', 'पैकेजेस', 'चेकअप', 'हेल्थ', 'स्वास्थ्य'],
+                            'specific_test': ['शुगर', 'सीबीसी', 'एचबीए1सी', 'थायराइड', 'टीएसएच', 'लिपिड', 'यकृत', 'किडनी', 'विटामिन', 'पेशाब', 'डेंगू', 'मलेरिया', 'विडाल', 'ईसीजी'],
+                            'repeat': ['फिर', 'दोबारा', 'फिरसे', 'वही', 'पहले'],
+                        },
+                        'bn': {
+                            'test': ['টেস्ট', 'পরীক্षা', 'রক্ত', 'রক্তপরীক্ষা'],
+                            'package': ['প্যাকেজ', 'চেকআপ', 'স্বাস্থ্য'],
+                            'specific_test': ['সিবিসি', 'এইচবিএ1সি', 'থাইরয়েড', 'টিএসএইচ', 'লিপিড', 'যকৃত', 'কিডনি', 'ভিটামিন', 'প্রস্রাব', 'ডেঙ্গু', 'ম্যালেরিয়া', 'ইসিজি'],
+                            'repeat': ['আবার', 'পুনরায়', 'সেই'],
+                        }
+                    }
+                    
+                    caller_lower = caller_response.lower().strip()
+                    keywords = keyword_patterns.get(language, keyword_patterns['en'])
+                    
+                    captured_service_name = None
+                    captured_keyword_type = None
+                    
+                    # Check which keywords match
+                    if any(kw in caller_lower for kw in keywords.get('repeat', [])):
+                        logger.info(f"[BookingExtract] 🔁 REPEAT/CLARIFY intent detected - will return context from Vector DB")
+                        captured_keyword_type = 'repeat'
+                        captured_service_name = "clarification_requested"
+                        
+                    elif any(kw in caller_lower for kw in keywords.get('specific_test', [])):
+                        logger.info(f"[BookingExtract] 💉 SPECIFIC TEST keyword detected")
+                        # Find which specific test
+                        for test_kw in keywords.get('specific_test', []):
+                            if test_kw in caller_lower:
+                                captured_service_name = test_kw
+                                captured_keyword_type = 'specific_test'
+                                logger.info(f"[BookingExtract]    ├─ Test keyword: '{test_kw}'")
+                                break
+                    
+                    elif any(kw in caller_lower for kw in keywords.get('package', [])):
+                        logger.info(f"[BookingExtract] 📦 PACKAGE keyword detected")
+                        for pkg_kw in keywords.get('package', []):
+                            if pkg_kw in caller_lower:
+                                captured_service_name = pkg_kw
+                                captured_keyword_type = 'package'
+                                logger.info(f"[BookingExtract]    ├─ Package keyword: '{pkg_kw}'")
+                                break
+                    
+                    elif any(kw in caller_lower for kw in keywords.get('test', [])):
+                        logger.info(f"[BookingExtract] 🧪 GENERIC TEST keyword detected")
+                        captured_keyword_type = 'test'
+                        captured_service_name = "generic_test"
+                    
+                    # If keyword captured, return marker to trigger Vector DB/LLM response
+                    if captured_keyword_type:
+                        logger.info(f"[BookingExtract] ✅ Keyword captured: type='{captured_keyword_type}', name='{captured_service_name}'")
+                        
+                        # Persist captured service details in booking state (even if service_id is None)
+                        booking_manager.state.selected_service_name = captured_service_name
+                        booking_manager.state.selected_service_type = captured_keyword_type
+                        
+                        # Return marker to trigger Vector DB/LLM response
+                        return {
+                            'type': 'KEYWORD_CAPTURED',
+                            'keyword_type': captured_keyword_type,
+                            'service_name': captured_service_name,
+                            'original_input': caller_response,
+                            'language': language,
+                            'requires_vector_db_response': True,  # Signal to get Vector DB context
+                        }
+                    
+                    # Strategy 4: Check for booking intent keywords
                     booking_keywords = {
                         'en': ['book', 'appointment', 'schedule', 'test', 'check', 'want', 'need'],
                         'hi': ['बुक', 'अपॉइंटमेंट', 'टेस्ट', 'चाहते', 'चाहती', 'करना', 'है', 'करनी', 'करना', 'चाह'],

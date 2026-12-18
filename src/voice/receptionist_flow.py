@@ -296,33 +296,12 @@ class ReceptionistFlow:
                 from ..services.booking_state_manager import BookingPhase
                 
                 try:
-                    # 🔥 FIX: If booking just initialized and customer hasn't provided service yet,
-                    # just ask for service directly instead of trying to process generic "Book my slot"
-                    next_field_to_collect = self.booking_manager.get_next_field_to_collect()
-                    if self.booking_manager.state.phase == BookingPhase.SERVICE_SELECTION and \
-                       not self.booking_manager.state.selected_service_id and \
-                       next_field_to_collect == 'selected_service':
-                        # Fresh booking workflow - customer said something like "Book my slot"
-                        # This is just an indicator they want to book, not a specific service
-                        logger.info(f"[ReceptionistFlow] 🔥 Fresh booking workflow - ask for service directly")
-                        logger.info(f"[ReceptionistFlow]    Next field to collect: {next_field_to_collect}")
-                        
-                        next_question = BookingWorkflowOrchestrator.get_next_question(self.booking_manager)
-                        if next_question:
-                            question_text = next_question.get('prompt', '') if isinstance(next_question, dict) else next_question
-                            logger.info(f"[ReceptionistFlow] ❓ FIRST BOOKING QUESTION (service): {question_text[:80]}...")
-                            self.context.conversation_history.append({
-                                "turn": self.context.turn_count,
-                                "speaker": "assistant",
-                                "text": question_text
-                            })
-                            self.context.full_conversation_text += f"Assistant: {question_text}\n"
-                            
-                            await self._synthesize_and_send(question_text, "booking_question")
-                            logger.info(f"[ReceptionistFlow] ✅ Booking service question asked, waiting for caller response")
-                            return question_text
+                    # 🔥 PHASE 17 FIX: Removed selected_service_id early-override gate
+                    # - Service selection now works identically on Windows & CentOS
+                    # - Keyword-based capture happens in process_caller_response
+                    # - No early short-circuit based on None values
+                    # - Process ALL caller responses through the booking workflow manager
                     
-                    # Process caller response for booking (not for initial "Book my slot" intent phrase)
                     logger.info(f"[ReceptionistFlow] 📥 Calling BookingWorkflowOrchestrator.process_caller_response()")
                     success, field_name, field_data = BookingWorkflowOrchestrator.process_caller_response(
                         manager=self.booking_manager,
@@ -410,6 +389,96 @@ class ReceptionistFlow:
                     # Still collecting details - ask next question
                     logger.info(f"[ReceptionistFlow] 📝 Still collecting booking details...")
                     logger.info(f"[ReceptionistFlow]    Success: {success}, Field: {field_name}, Data: {field_data}")
+                    
+                    # 🔥 PHASE 17: Handle KEYWORD_CAPTURED marker - keyword-based service capture without blocking on service_id
+                    if field_data and field_data.get('type') == 'KEYWORD_CAPTURED':
+                        logger.info(f"[ReceptionistFlow] 🔑 KEYWORD_CAPTURED marker detected")
+                        logger.info(f"[ReceptionistFlow]    ├─ Keyword type: {field_data.get('keyword_type')}")
+                        logger.info(f"[ReceptionistFlow]    ├─ Service name: {field_data.get('service_name')}")
+                        logger.info(f"[ReceptionistFlow]    ├─ Original input: {field_data.get('original_input')}")
+                        
+                        # Retrieve context from Vector DB / LLM for the captured keyword
+                        from ..vector_db import VectorDatabase
+                        from ..llm.orchestrator import LLMOrchestrator
+                        
+                        keyword_type = field_data.get('keyword_type')
+                        service_name = field_data.get('service_name')
+                        original_input = field_data.get('original_input')
+                        language = field_data.get('language', self.language)
+                        
+                        # Based on keyword type, get relevant response
+                        vector_db_response = None
+                        
+                        if keyword_type == 'repeat':
+                            # Caller asking for clarification/repeat - return previous context
+                            logger.info(f"[ReceptionistFlow]    → Retrieving clarification context from previous turn...")
+                            if len(self.context.conversation_history) > 1:
+                                # Get the last question/context
+                                prev_turn = self.context.conversation_history[-2:] if len(self.context.conversation_history) > 1 else []
+                                vector_db_response = "Let me repeat that for you: " + (prev_turn[-1].get('text', '') if prev_turn else '')
+                            else:
+                                vector_db_response = "I want to help you book an appointment. What service would you like to book?"
+                        
+                        elif keyword_type == 'specific_test':
+                            # Caller mentioned specific test - retrieve test details from Vector DB
+                            logger.info(f"[ReceptionistFlow]    → Retrieving test info from Vector DB for: '{service_name}'")
+                            test_context = VectorDatabase.search(
+                                query=service_name,
+                                language=language,
+                                top_k=1,
+                            )
+                            if test_context:
+                                # Generate LLM response based on test context
+                                llm_response = await LLMOrchestrator.generate_response(
+                                    prompt=f"User is asking about {service_name}. Provide brief, friendly info about this test in {language}.",
+                                    context=test_context,
+                                    language=language
+                                )
+                                vector_db_response = llm_response
+                            else:
+                                vector_db_response = f"Great! {service_name} is an important test. Would you like to proceed with booking?"
+                        
+                        elif keyword_type == 'package':
+                            # Caller mentioned package - retrieve package details from Vector DB
+                            logger.info(f"[ReceptionistFlow]    → Retrieving package info from Vector DB for: '{service_name}'")
+                            package_context = VectorDatabase.search(
+                                query=service_name,
+                                language=language,
+                                top_k=1,
+                            )
+                            if package_context:
+                                # Generate LLM response based on package context
+                                llm_response = await LLMOrchestrator.generate_response(
+                                    prompt=f"User is interested in {service_name} package. Provide brief, friendly info in {language}.",
+                                    context=package_context,
+                                    language=language
+                                )
+                                vector_db_response = llm_response
+                            else:
+                                vector_db_response = f"Excellent choice! The {service_name} package is very popular. Ready to book?"
+                        
+                        elif keyword_type == 'test':
+                            # Caller mentioned generic test - ask for more specific test
+                            logger.info(f"[ReceptionistFlow]    → Caller mentioned generic test, asking for specifics...")
+                            vector_db_response = "Which specific test would you like? We offer blood tests, sugar tests, thyroid tests, and many more."
+                        
+                        # Send Vector DB/LLM response
+                        if vector_db_response:
+                            logger.info(f"[ReceptionistFlow] 📢 Sending Vector DB/LLM contextual response")
+                            logger.info(f"[ReceptionistFlow]    Response: {vector_db_response[:100]}...")
+                            
+                            self.context.conversation_history.append({
+                                "turn": self.context.turn_count,
+                                "speaker": "assistant",
+                                "text": vector_db_response
+                            })
+                            self.context.full_conversation_text += f"Assistant: {vector_db_response}\n"
+                            
+                            await self._synthesize_and_send(vector_db_response, "contextual_service_info")
+                            
+                            # Continue with next question (don't block on service_id being None)
+                            # For now, return this response and let caller provide more info
+                            return vector_db_response
                     
                     # 🔥 CRITICAL FIX: Handle field extraction results properly
                     if not success and field_name:

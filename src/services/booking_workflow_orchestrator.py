@@ -221,12 +221,44 @@ class BookingWorkflowOrchestrator:
                         'tried_text': caller_response
                     }
                 
-                # Validate field
-                is_valid, error = BookingContextManager.validate_field_value(next_field, field_value)
+                # 🔥 PHASE 17: For service selection with dict field_value, don't validate strict requirements
+                # (selected_service_id being None is acceptable for keyword-captured services)
+                if next_field == 'selected_service' and isinstance(field_value, dict):
+                    # Skip strict validation - keyword-captured services may not have ID yet
+                    logger.info(f"[BookingOrch] ⏭️  Skipping strict validation for service field (keyword capture OK)")
+                    is_valid = True
+                else:
+                    # Validate field for other fields
+                    is_valid, error = BookingContextManager.validate_field_value(next_field, field_value)
+                    
+                    if not is_valid:
+                        logger.warning(f"[BookingOrch] ❌ Validation failed: {error}")
+                        return False, next_field, {'error': error}
                 
-                if not is_valid:
-                    logger.warning(f"[BookingOrch] ❌ Validation failed: {error}")
-                    return False, next_field, {'error': error}
+                # 🔥 PHASE 17: Handle KEYWORD_CAPTURED and SUGGESTIONS_NEEDED markers
+                # These don't block state persistence - they just provide context
+                if isinstance(field_value, dict):
+                    if field_value.get('type') == 'KEYWORD_CAPTURED':
+                        logger.info(f"[BookingOrch] 🔑 KEYWORD_CAPTURED detected - no service_id yet, but keyword captured")
+                        logger.info(f"[BookingOrch]    ├─ Keyword type: {field_value.get('keyword_type')}")
+                        logger.info(f"[BookingOrch]    ├─ Service name: {field_value.get('service_name')}")
+                        logger.info(f"[BookingOrch]    └─ Requires Vector DB response: {field_value.get('requires_vector_db_response')}")
+                        
+                        # Return marker to trigger Vector DB/LLM response in receptionist_flow
+                        # DON'T block state persistence
+                        return False, next_field, field_value
+                    
+                    if field_value.get('type') == 'SUGGESTIONS_NEEDED':
+                        logger.info(f"[BookingOrch] 💡 SUGGESTIONS_NEEDED marker - service not specific enough")
+                        logger.info(f"[BookingOrch]    ├─ Reason: {field_value.get('reason')}")
+                        logger.info(f"[BookingOrch]    └─ Original input: {field_value.get('original_input')}")
+                        
+                        # Return marker for suggestions (don't block on service_id being None)
+                        return False, next_field, {
+                            'needs_suggestions': True,
+                            'reason': field_value.get('reason', 'service_not_specific'),
+                            'original_input': field_value.get('original_input')
+                        }
                 
                 # Store collected value
                 turn_number = manager.state.turn_number + 1
@@ -235,26 +267,35 @@ class BookingWorkflowOrchestrator:
                 logger.info(f"[BookingOrch] ✅ Collected {next_field} = {str(field_value)[:50]}")
                 
                 # 🔥 FIX: Persist booking state to Redis after each response
+                # Safe to persist even if selected_service_id is None (PHASE 17 FIX)
                 manager.persist_to_redis()
+                logger.info(f"[BookingOrch]    Booking state persisted to Redis")
                 
                 # 🔥 PHASE 16 FIX: Properly advance phases based on field collected
                 if next_field == 'patient_name' and manager.state.is_new_patient:
                     manager.state.patient_name = field_value
                 
                 elif next_field == 'selected_service' and isinstance(field_value, dict):
-                    # Service selected - prepare for date/time collection
+                    # 🔥 PHASE 17: Service selected - handle both full match and keyword-only capture
+                    # Even if service_id is None, we can still persist the captured service_name and proceed
+                    logger.info(f"[BookingOrch] 📦 Service field handling:")
+                    logger.info(f"[BookingOrch]    ├─ Type: {field_value.get('type')}")
+                    logger.info(f"[BookingOrch]    ├─ ID: {field_value.get('id')}")
+                    logger.info(f"[BookingOrch]    ├─ Name: {field_value.get('name')}")
+                    
                     manager.state.selected_service_type = field_value.get('type')
-                    manager.state.selected_service_id = field_value.get('id')
+                    manager.state.selected_service_id = field_value.get('id')  # May be None if only keyword captured
                     manager.state.selected_service_name = field_value.get('name')
                     manager.state.selected_service_price = field_value.get('price')
-                    # For new patients, next is patient_name; for existing, next is date
-                    # 🔥 BUG FIX: Properly advance phase for BOTH new and existing patients
+                    
+                    # Advance phase regardless of whether service_id was resolved
+                    # (selected_service_id being None doesn't block progression)
                     if manager.state.is_new_patient:
-                        manager.advance_phase(BookingPhase.PATIENT_DETAILS)  # Move to patient details collection
-                        logger.info(f"[BookingOrch] ✅ Service selected for NEW patient → advancing to PATIENT_DETAILS phase")
+                        manager.advance_phase(BookingPhase.PATIENT_DETAILS)
+                        logger.info(f"[BookingOrch] ✅ Service captured (ID={field_value.get('id')}) for NEW patient → advancing to PATIENT_DETAILS phase")
                     else:
-                        manager.advance_phase(BookingPhase.DATE_SELECTION)  # Existing patient, skip to date
-                        logger.info(f"[BookingOrch] ✅ Service selected for EXISTING patient → advancing to DATE_SELECTION phase")
+                        manager.advance_phase(BookingPhase.DATE_SELECTION)
+                        logger.info(f"[BookingOrch] ✅ Service captured (ID={field_value.get('id')}) for EXISTING patient → advancing to DATE_SELECTION phase")
                 
                 elif next_field == 'patient_age':
                     manager.state.patient_age = field_value
