@@ -438,7 +438,13 @@ class ReceptionistFlow:
                                 )
                                 vector_db_response = llm_response if isinstance(llm_response, str) else str(llm_response)
                             else:
-                                vector_db_response = f"Great! {service_name} is an important test. Would you like to proceed with booking?"
+                                # Generate response in caller's language
+                                if language == 'hi':
+                                    vector_db_response = f"शानदार! {service_name} एक महत्वपूर्ण परीक्षा है। क्या आप बुकिंग के साथ आगे बढ़ना चाहते हैं?"
+                                elif language == 'bn':
+                                    vector_db_response = f"দুর্দান্ত! {service_name} একটি গুরুত্বপূর্ণ পরীক্ষা। আপনি কি বুকিংয়ের সাথে এগিয়ে যেতে চান?"
+                                else:
+                                    vector_db_response = f"Great! {service_name} is an important test. Would you like to proceed with booking?"
                         
                         elif keyword_type == 'package':
                             # Caller mentioned package - retrieve package details from Vector DB
@@ -459,12 +465,25 @@ class ReceptionistFlow:
                                 )
                                 vector_db_response = llm_response if isinstance(llm_response, str) else str(llm_response)
                             else:
-                                vector_db_response = f"Excellent choice! The {service_name} package is very popular. Ready to book?"
+                                # Generate response in caller's language
+                                if language == 'hi':
+                                    vector_db_response = f"शानदार पसंद! {service_name} पैकेज बहुत लोकप्रिय है। बुकिंग के लिए तैयार हैं?"
+                                elif language == 'bn':
+                                    vector_db_response = f"চমৎকার পছন্দ! {service_name} প্যাকেজ খুবই জনপ্রিয়। বুকিংয়ের জন্য প্রস্তুত?"
+                                else:
+                                    vector_db_response = f"Excellent choice! The {service_name} package is very popular. Ready to book?"
                         
                         elif keyword_type == 'test':
                             # Caller mentioned generic test - ask for more specific test
                             logger.info(f"[ReceptionistFlow]    → Caller mentioned generic test, asking for specifics...")
-                            vector_db_response = "Which specific test would you like? We offer blood tests, sugar tests, thyroid tests, and many more."
+                            
+                            # Generate response in caller's language
+                            if language == 'hi':
+                                vector_db_response = "कौन सी विशिष्ट परीक्षा चाहते हैं? हमारे पास रक्त परीक्षण, शर्करा परीक्षण, थायराइड परीक्षण और कई अन्य परीक्षाएं हैं।"
+                            elif language == 'bn':
+                                vector_db_response = "আপনি কোন নির্দিষ্ট পরীক্ষা চান? আমাদের কাছে রক্ত পরীক্ষা, চিনি পরীক্ষা, থাইরয়েড পরীক্ষা এবং আরও অনেক কিছু আছে।"
+                            else:  # Default to English
+                                vector_db_response = "Which specific test would you like? We offer blood tests, sugar tests, thyroid tests, and many more."
                         
                         # Send Vector DB/LLM response
                         if vector_db_response:

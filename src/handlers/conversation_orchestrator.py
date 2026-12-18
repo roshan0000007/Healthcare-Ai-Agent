@@ -189,8 +189,15 @@ async def start_conversation_orchestrator(call_id: str, language: str = "en") ->
                 logger.info(f"[ConvOrch] ✅ Query is clear enough to process (ambiguity: {query_analysis.ambiguity_score:.2f})")
                 
                 try:
-                    # 🔥 PHASE 4: Use UNIFIED INTENT ROUTER - Single source of truth
-                    from ..routing.unified_intent_router import UnifiedIntentRouter
+                    # 🔥 PHASE 4: Try to use UNIFIED INTENT ROUTER (if available)
+                    # Fallback to existing routing if module not deployed yet
+                    try:
+                        from ..routing.unified_intent_router import UnifiedIntentRouter
+                        use_unified_router = True
+                    except (ImportError, ModuleNotFoundError):
+                        logger.warning(f"[ConvOrch] ⚠️  UnifiedIntentRouter not available, using existing routing")
+                        use_unified_router = False
+                    
                     from ..session_manager import get_call_session
                     
                     # Get current session for context
@@ -202,43 +209,70 @@ async def start_conversation_orchestrator(call_id: str, language: str = "en") ->
                     if session and session.call_session and session.call_session.conversation_history:
                         conversation_history = session.call_session.conversation_history
                     
-                    logger.info(f"[ConvOrch] 🎯 ========== UNIFIED ROUTING DECISION ==========")
-                    logger.info(f"[ConvOrch]    Input: '{stt_result[:60]}...'")
-                    logger.info(f"[ConvOrch]    Language: {language}, Tenant: {tenant_id}")
-                    
-                    # Make UNIFIED intent decision (replaces 3 competing systems)
-                    unified_decision = await UnifiedIntentRouter.make_decision(
-                        caller_input=stt_result,
-                        language=language,
-                        call_id=call_id,
-                        tenant_id=tenant_id,
-                        conversation_history=conversation_history or [],
-                        vector_db_context=None  # Will retrieve if needed
-                    )
-                    
-                    logger.info(f"[ConvOrch] 📋 UNIFIED DECISION RESULT:")
-                    logger.info(f"[ConvOrch]    ├─ Intent: {unified_decision.intent.value}")
-                    logger.info(f"[ConvOrch]    ├─ Confidence: {unified_decision.confidence:.2f}")
-                    logger.info(f"[ConvOrch]    ├─ Workflow: {unified_decision.workflow_type}")
-                    logger.info(f"[ConvOrch]    ├─ Strategy: {unified_decision.response_strategy.value if unified_decision.response_strategy else 'none'}")
-                    logger.info(f"[ConvOrch]    └─ Service: {unified_decision.service_category or 'none'}")
-                    
-                    # Map unified decision to orchestrator workflow
-                    workflow_type = unified_decision.workflow_type or "general_llm_conversation"
-                    workflow_config = {
-                        "intent": unified_decision.intent.value,
-                        "confidence": unified_decision.confidence,
-                        "service_category": unified_decision.service_category,
-                        "strategy": unified_decision.response_strategy.value if unified_decision.response_strategy else None,
-                    }
-                    
-                    # Use LLM response if available
-                    system_prompt = unified_decision.llm_response if unified_decision.response_strategy == unified_decision.response_strategy.DIRECT_RESPONSE else None
-                    
-                    logger.info(f"[ConvOrch] ✅ Routing mapped to orchestrator:")
-                    logger.info(f"[ConvOrch]    ├─ Workflow: {workflow_type}")
-                    logger.info(f"[ConvOrch]    ├─ Config keys: {list(workflow_config.keys())}")
-                    logger.info(f"[ConvOrch]    └─ Has system prompt override: {system_prompt is not None}")
+                    if use_unified_router:
+                        logger.info(f"[ConvOrch] 🎯 ========== UNIFIED ROUTING DECISION ==========")
+                        logger.info(f"[ConvOrch]    Input: '{stt_result[:60]}...'")
+                        logger.info(f"[ConvOrch]    Language: {language}, Tenant: {tenant_id}")
+                        
+                        # Make UNIFIED intent decision (replaces 3 competing systems)
+                        unified_decision = await UnifiedIntentRouter.make_decision(
+                            caller_input=stt_result,
+                            language=language,
+                            call_id=call_id,
+                            tenant_id=tenant_id,
+                            conversation_history=conversation_history or [],
+                            vector_db_context=None  # Will retrieve if needed
+                        )
+                        
+                        logger.info(f"[ConvOrch] 📋 UNIFIED DECISION RESULT:")
+                        logger.info(f"[ConvOrch]    ├─ Intent: {unified_decision.intent.value}")
+                        logger.info(f"[ConvOrch]    ├─ Confidence: {unified_decision.confidence:.2f}")
+                        logger.info(f"[ConvOrch]    ├─ Workflow: {unified_decision.workflow_type}")
+                        logger.info(f"[ConvOrch]    ├─ Strategy: {unified_decision.response_strategy.value if unified_decision.response_strategy else 'none'}")
+                        logger.info(f"[ConvOrch]    └─ Service: {unified_decision.service_category or 'none'}")
+                        
+                        # Map unified decision to orchestrator workflow
+                        workflow_type = unified_decision.workflow_type or "general_llm_conversation"
+                        workflow_config = {
+                            "intent": unified_decision.intent.value,
+                            "confidence": unified_decision.confidence,
+                            "service_category": unified_decision.service_category,
+                            "strategy": unified_decision.response_strategy.value if unified_decision.response_strategy else None,
+                        }
+                        
+                        # Use LLM response if available
+                        system_prompt = unified_decision.llm_response if unified_decision.response_strategy == unified_decision.response_strategy.DIRECT_RESPONSE else None
+                        
+                        logger.info(f"[ConvOrch] ✅ Routing mapped to orchestrator:")
+                        logger.info(f"[ConvOrch]    ├─ Workflow: {workflow_type}")
+                        logger.info(f"[ConvOrch]    ├─ Config keys: {list(workflow_config.keys())}")
+                        logger.info(f"[ConvOrch]    └─ Has system prompt override: {system_prompt is not None}")
+                    else:
+                        # 🔥 FALLBACK: Use existing RoutingDecision if UnifiedIntentRouter not available
+                        logger.info(f"[ConvOrch] 🔄 Using existing routing system (fallback)")
+                        from ..routing.intent_router import RoutingDecision
+                        
+                        routing_result = await RoutingDecision.make_decision(
+                            customer_input=stt_result,
+                            language=language,
+                            call_id=call_id,
+                            tenant_id=tenant_id,
+                            conversation_history=conversation_history or [],
+                            vector_db=None
+                        )
+                        
+                        # Safely unpack routing result
+                        if routing_result and len(routing_result) >= 3:
+                            workflow_type, workflow_config, system_prompt = routing_result
+                        else:
+                            logger.warning(f"[ConvOrch] ⚠️  Invalid routing result, using defaults")
+                            workflow_type, workflow_config, system_prompt = "general_llm_conversation", {}, None
+                        
+                        # Guard against None values
+                        if not workflow_type:
+                            workflow_type = "general_llm_conversation"
+                        if workflow_config is None:
+                            workflow_config = {}
                     
                     # Store routing context in receptionist for LLM to use
                     if hasattr(receptionist, 'routing_context'):
@@ -246,11 +280,10 @@ async def start_conversation_orchestrator(call_id: str, language: str = "en") ->
                             "workflow_type": workflow_type,
                             "workflow_config": workflow_config,
                             "system_prompt_override": system_prompt,
-                            "unified_decision": unified_decision,  # Store full decision for reference
                         }
                     
                 except Exception as routing_error:
-                    logger.error(f"[ConvOrch] ❌ Unified routing failed: {routing_error}", exc_info=True)
+                    logger.error(f"[ConvOrch] ❌ Routing failed: {routing_error}", exc_info=True)
                     
                     # Fallback to safe defaults
                     logger.warning(f"[ConvOrch] 🔄 Using safe defaults: general_llm_conversation")
