@@ -591,6 +591,30 @@ class MediaSession:
                 self.last_activity = datetime.utcnow()
                 logger.info(f"[RTP-TX] ✅ Successfully sent {transmitted_frames} frames")
                 logger.info(f"[RTP-TX]    Total frames sent in session: {self.frames_sent}")
+                
+                # 🔥 PHASE 8 FIX: Calculate actual playback duration and wait for completion
+                # This fixes audio gating issue (2-second resume vs 4+ second response)
+                # Every RTP frame @ 8kHz = 160 samples = 20ms of audio
+                playback_duration_ms = transmitted_frames * 20  # milliseconds
+                
+                # Add 200ms buffer for Asterisk processing and RTP transmission delay
+                total_wait_ms = playback_duration_ms + 200
+                total_wait_seconds = total_wait_ms / 1000.0
+                
+                logger.info(f"[RTP-TX] ⏱️ AUDIO GATING FIX:")
+                logger.info(f"[RTP-TX]    ├─ Transmitted frames: {transmitted_frames}")
+                logger.info(f"[RTP-TX]    ├─ Playback duration: {playback_duration_ms}ms")
+                logger.info(f"[RTP-TX]    ├─ Processing buffer: 200ms")
+                logger.info(f"[RTP-TX]    └─ Total wait time: {total_wait_seconds:.2f}s")
+                
+                # 🔥 CRITICAL: Wait for actual playback to complete before returning
+                # This ensures audio input gate remains locked until playback finishes
+                # Prevents STT from capturing audio while TTS is still playing
+                logger.info(f"[RTP-TX] ⏳ Waiting {total_wait_seconds:.2f}s for playback completion...")
+                import asyncio
+                await asyncio.sleep(total_wait_seconds)
+                
+                logger.info(f"[RTP-TX] ✅ Playback complete - audio input gate can now be released")
                 return True
             else:
                 logger.error(f"[RTP-TX] ❌ Failed to transmit frames (0 sent)")

@@ -342,6 +342,8 @@ TONE: Professional, warm. E.g., "Let me confirm your booking details..."
                     # Strategy 2: Check if caller is selecting from suggestions (numeric like "1", "first", "2nd")
                     import re
                     
+                    # 🔥 FIX #1: Define numeric_match BEFORE using it
+                    numeric_match = re.search(r'(first|second|third|1st|2nd|3rd|1|2|3|one|two|three)', caller_response, re.IGNORECASE)
                     
                     if numeric_match:
                         logger.info(f"[BookingExtract] 🔢 Numeric selection detected: '{numeric_match.group(1)}'")

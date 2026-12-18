@@ -189,85 +189,56 @@ async def start_conversation_orchestrator(call_id: str, language: str = "en") ->
                 logger.info(f"[ConvOrch] ✅ Query is clear enough to process (ambiguity: {query_analysis.ambiguity_score:.2f})")
                 
                 try:
-                    from ..routing.intent_router import RoutingDecision
-                    from ..session_manager import get_call_session  # 🔥 FIX #8: Use correct import
+                    # 🔥 PHASE 4: Use UNIFIED INTENT ROUTER - Single source of truth
+                    from ..routing.unified_intent_router import UnifiedIntentRouter
+                    from ..session_manager import get_call_session
                     
-                    # Get current session
+                    # Get current session for context
                     session = get_call_session(call_id)
+                    tenant_id = getattr(session, 'tenant_id', 1) if session else 1
                     
-                    # Retrieve conversation history from Redis or session
+                    # Retrieve conversation history
                     conversation_history = []
                     if session and session.call_session and session.call_session.conversation_history:
                         conversation_history = session.call_session.conversation_history
                     
-                    # Make routing decision
-                    routing_result = await RoutingDecision.make_decision(
-                        customer_input=stt_result,
+                    logger.info(f"[ConvOrch] 🎯 ========== UNIFIED ROUTING DECISION ==========")
+                    logger.info(f"[ConvOrch]    Input: '{stt_result[:60]}...'")
+                    logger.info(f"[ConvOrch]    Language: {language}, Tenant: {tenant_id}")
+                    
+                    # Make UNIFIED intent decision (replaces 3 competing systems)
+                    unified_decision = await UnifiedIntentRouter.make_decision(
+                        caller_input=stt_result,
                         language=language,
                         call_id=call_id,
-                        tenant_id=1,  # TODO: Get from session
+                        tenant_id=tenant_id,
                         conversation_history=conversation_history or [],
-                        vector_db=None  # Will use module-level instance
+                        vector_db_context=None  # Will retrieve if needed
                     )
                     
-                    # 🔥 FIX: Safely unpack routing result
-                    if routing_result and len(routing_result) >= 3:
-                        workflow_type, workflow_config, system_prompt = routing_result
-                    else:
-                        logger.warning(f"[ConvOrch] ⚠️  Invalid routing result, using defaults")
-                        workflow_type, workflow_config, system_prompt = "general_llm_conversation", {}, None
+                    logger.info(f"[ConvOrch] 📋 UNIFIED DECISION RESULT:")
+                    logger.info(f"[ConvOrch]    ├─ Intent: {unified_decision.intent.value}")
+                    logger.info(f"[ConvOrch]    ├─ Confidence: {unified_decision.confidence:.2f}")
+                    logger.info(f"[ConvOrch]    ├─ Workflow: {unified_decision.workflow_type}")
+                    logger.info(f"[ConvOrch]    ├─ Strategy: {unified_decision.response_strategy.value if unified_decision.response_strategy else 'none'}")
+                    logger.info(f"[ConvOrch]    └─ Service: {unified_decision.service_category or 'none'}")
                     
-                    # 🔥 FIX: Guard against None values
-                    if not workflow_type:
-                        logger.warning(f"[ConvOrch] ⚠️  Workflow type is None, defaulting to general_llm_conversation")
-                        workflow_type = "general_llm_conversation"
+                    # Map unified decision to orchestrator workflow
+                    workflow_type = unified_decision.workflow_type or "general_llm_conversation"
+                    workflow_config = {
+                        "intent": unified_decision.intent.value,
+                        "confidence": unified_decision.confidence,
+                        "service_category": unified_decision.service_category,
+                        "strategy": unified_decision.response_strategy.value if unified_decision.response_strategy else None,
+                    }
                     
-                    if workflow_config is None:
-                        logger.warning(f"[ConvOrch] ⚠️  Workflow config is None, using empty dict")
-                        workflow_config = {}
+                    # Use LLM response if available
+                    system_prompt = unified_decision.llm_response if unified_decision.response_strategy == unified_decision.response_strategy.DIRECT_RESPONSE else None
                     
-                    logger.info(f"[ConvOrch] 🔀 Routing Result:")
+                    logger.info(f"[ConvOrch] ✅ Routing mapped to orchestrator:")
                     logger.info(f"[ConvOrch]    ├─ Workflow: {workflow_type}")
-                    logger.info(f"[ConvOrch]    ├─ Config keys: {list(workflow_config.keys()) if workflow_config else 'none'}")
-                    logger.info(f"[ConvOrch]    └─ System prompt: {'provided' if system_prompt else 'none'}")
-                    
-                    # 🔥 FIX #7: Prevent UNKNOWN → booking fallback
-                    # If routing resulted in clarification_request due to low confidence,
-                    # check if service detection found something (pathology, lab_tests, etc)
-                    # and override the routing to use service-specific workflow instead
-                    if workflow_type == "clarification_request":
-                        logger.info(f"[ConvOrch] 🔥 FIX #7: Low confidence routing detected, checking service override...")
-                        
-                        from ..services.service_mapping_service import ServiceMappingService
-                        service_result = ServiceMappingService.detect_service(stt_result, language=language)
-                        
-                        logger.info(f"[ConvOrch]    ├─ Service detection: {service_result.service_type} (confidence: {service_result.confidence:.2f})")
-                        
-                        # If service has high confidence, override routing to use service workflow
-                        if service_result.confidence > 0.6:
-                            logger.info(f"[ConvOrch]    ├─ 🔥 Service override active: {service_result.service_type}")
-                            
-                            # Map service to workflow type
-                            service_to_workflow = {
-                                'pathology': 'pathology_booking_workflow',
-                                'lab_tests': 'pathology_booking_workflow',
-                                'radiology': 'radiology_booking_workflow',
-                                'usg': 'usg_booking_workflow',
-                                'opd': 'doctor_appointment_workflow',
-                                'general_info': 'general_info_workflow',
-                            }
-                            
-                            override_workflow = service_to_workflow.get(service_result.service_type, 'general_llm_conversation')
-                            logger.info(f"[ConvOrch]    └─ ✅ Overriding routing: {workflow_type} → {override_workflow}")
-                            
-                            workflow_type = override_workflow
-                            workflow_config = {
-                                "service": service_result.service_type,
-                                "confidence": service_result.confidence,
-                                "original_intent_confidence": workflow_config.get("original_confidence", 0)
-                            }
-                        else:
-                            logger.info(f"[ConvOrch]    └─ Service confidence too low, keeping clarification workflow")
+                    logger.info(f"[ConvOrch]    ├─ Config keys: {list(workflow_config.keys())}")
+                    logger.info(f"[ConvOrch]    └─ Has system prompt override: {system_prompt is not None}")
                     
                     # Store routing context in receptionist for LLM to use
                     if hasattr(receptionist, 'routing_context'):
@@ -275,52 +246,23 @@ async def start_conversation_orchestrator(call_id: str, language: str = "en") ->
                             "workflow_type": workflow_type,
                             "workflow_config": workflow_config,
                             "system_prompt_override": system_prompt,
+                            "unified_decision": unified_decision,  # Store full decision for reference
                         }
                     
                 except Exception as routing_error:
-                    logger.error(f"[ConvOrch] ❌ Intent routing failed: {routing_error}", exc_info=True)
+                    logger.error(f"[ConvOrch] ❌ Unified routing failed: {routing_error}", exc_info=True)
                     
-                    # 🔥 FIX: On routing error, try service detection as fallback instead of full LLM
-                    try:
-                        from ..services.service_mapping_service import ServiceMappingService
-                        
-                        logger.info(f"[ConvOrch] 🔥 FIX: Attempting service detection fallback...")
-                        service_result = ServiceMappingService.detect_service(stt_result, language=language)
-                        
-                        if service_result and service_result.confidence > 0.6:
-                            logger.info(f"[ConvOrch]    ├─ ✅ Service fallback successful: {service_result.service_type}")
-                            
-                            service_to_workflow = {
-                                'pathology': 'pathology_booking_workflow',
-                                'lab_tests': 'pathology_booking_workflow',
-                                'radiology': 'radiology_booking_workflow',
-                                'usg': 'usg_booking_workflow',
-                                'opd': 'doctor_appointment_workflow',
-                                'general_info': 'general_info_workflow',
-                            }
-                            
-                            workflow_type = service_to_workflow.get(service_result.service_type, 'general_llm_conversation')
-                            workflow_config = {"service": service_result.service_type}
-                            system_prompt = None
-                            
-                            logger.info(f"[ConvOrch]    └─ Routing to: {workflow_type}")
-                            
-                            if hasattr(receptionist, 'routing_context'):
-                                receptionist.routing_context = {
-                                    "workflow_type": workflow_type,
-                                    "workflow_config": workflow_config,
-                                }
-                        else:
-                            logger.warning(f"[ConvOrch]    └─ ⚠️  Service fallback also low confidence or None, using general flow")
-                            workflow_type = "general_llm_conversation"
-                            workflow_config = {}
-                            system_prompt = None
-                    except Exception as fallback_error:
-                        logger.error(f"[ConvOrch] ❌ Service fallback also failed: {fallback_error}", exc_info=True)
-                        logger.warning(f"[ConvOrch] 🔄 Using general_llm_conversation as final fallback")
-                        workflow_type = "general_llm_conversation"
-                        workflow_config = {}
-                        system_prompt = None
+                    # Fallback to safe defaults
+                    logger.warning(f"[ConvOrch] 🔄 Using safe defaults: general_llm_conversation")
+                    workflow_type = "general_llm_conversation"
+                    workflow_config = {"intent": "unknown", "confidence": 0.0}
+                    system_prompt = None
+                    
+                    if hasattr(receptionist, 'routing_context'):
+                        receptionist.routing_context = {
+                            "workflow_type": workflow_type,
+                            "workflow_config": workflow_config,
+                        }
                 
                 # ========== STEP 3: GENERATE LLM RESPONSE ==========
                 logger.info(f"[ConvOrch] 🤖 Processing through LLM...")

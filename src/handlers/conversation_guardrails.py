@@ -130,25 +130,58 @@ class ConversationGuardrails:
                               caller_input: str,
                               llm_response: str,
                               stt_confidence: float = 1.0,
-                              skip_qualification_check: bool = False) -> GuardrailDecision:
+                              skip_qualification_check: bool = False,
+                              turn_id: str = None) -> GuardrailDecision:
         """
         Check if LLM response should be allowed or blocked
         
         Args:
-            caller_input: Transcribed caller speech
+            caller_input: Transcribed caller speech (MUST be validated current turn)
             llm_response: Generated LLM response
             stt_confidence: STT confidence (0-1)
             skip_qualification_check: Skip qualification phase guardrails for natural queries
+            turn_id: Optional turn ID to verify context is current (for debugging stale context)
             
         Returns:
             GuardrailDecision with action and reasoning
         """
         try:
+            # 🔥 FIX #2: Validate that caller_input is not stale/from previous turn
+            # If turn_id provided, verify it matches current turn
+            if turn_id and hasattr(self, '_current_turn_id'):
+                if turn_id != self._current_turn_id:
+                    logger.warning(f"[ConvGuardrails] ⚠️  STALE CONTEXT DETECTED!")
+                    logger.warning(f"[ConvGuardrails]    ├─ Expected turn: {self._current_turn_id}")
+                    logger.warning(f"[ConvGuardrails]    ├─ Received turn: {turn_id}")
+                    logger.warning(f"[ConvGuardrails]    └─ Caller input may be from previous turn, rejecting")
+                    return GuardrailDecision(
+                        phase=self.current_phase,
+                        restriction=ResponseRestriction.REPEAT,
+                        reason="Stale context detected - turn ID mismatch",
+                        action="ask_repeat",
+                        confidence=0.95
+                    )
+            
+            # Store current turn ID for future validation
+            if turn_id:
+                self._current_turn_id = turn_id
+            
             self.turn_count += 1
             
             # 🔥 FIX: Don't count turns for natural conversation queries in qualification
             if not skip_qualification_check:
                 self.phase_turn_count[self.current_phase] += 1
+            
+            # 🔥 FIX #2: Validate caller_input is not empty/null
+            if not caller_input or not caller_input.strip():
+                logger.warning(f"[ConvGuardrails] ❌ Empty caller input received")
+                return GuardrailDecision(
+                    phase=self.current_phase,
+                    restriction=ResponseRestriction.REPEAT,
+                    reason="Empty caller input",
+                    action="ask_repeat",
+                    confidence=0.95
+                )
             
             self.last_caller_input = caller_input
             
