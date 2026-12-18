@@ -151,6 +151,7 @@ CALL_LOG_SCHEMA = {
         {'name': 'language', 'type': 'VARCHAR(10)', 'default': 'en'},
         {'name': 'status', 'type': 'VARCHAR(20)', 'default': 'initiated'},
         {'name': 'duration_seconds', 'type': 'INTEGER'},
+        {'name': 'conversation_text', 'type': 'TEXT'},  # 🔥 PHASE 10: Store complete conversation from greeting to hangup
         {'name': 'notes', 'type': 'TEXT'},
         {'name': 'created_at', 'type': 'TIMESTAMP', 'default': 'CURRENT_TIMESTAMP'},
         {'name': 'ended_at', 'type': 'TIMESTAMP'},

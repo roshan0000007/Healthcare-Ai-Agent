@@ -225,6 +225,7 @@ class CallLog(db.Model):
     start_time = db.Column(db.DateTime, default=datetime.utcnow)
     end_time = db.Column(db.DateTime)
     duration_seconds = db.Column(db.Integer)
+    conversation_text = db.Column(db.Text)  # 🔥 PHASE 10: Store complete conversation from greeting to hangup
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
     
     turns = db.relationship('CallTurn', backref='call_log', lazy=True, cascade='all, delete-orphan')

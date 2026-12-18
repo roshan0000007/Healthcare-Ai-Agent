@@ -905,6 +905,21 @@ class CallHandler:
                         except Exception as e:
                             log.error(f"[CallHandler] ❌ Error saving conversation: {e}", exc_info=True)
                             # Never block hangup on persistence failure
+                        
+                        # 🔥 PHASE 10 FIX: Also update CallLog directly with conversation_text
+                        try:
+                            from ..db import db
+                            call_log.conversation_text = conversation_text
+                            call_log.end_time = datetime.utcnow()
+                            call_log.duration_seconds = int((datetime.utcnow() - (call_log.created_at or datetime.utcnow())).total_seconds())
+                            db.session.commit()
+                            log.info(f"[CallHandler] ✅ CallLog updated with conversation_text ({len(conversation_text)} chars)")
+                        except Exception as db_error:
+                            log.warning(f"[CallHandler] ⚠️ Error updating CallLog: {db_error}")
+                            try:
+                                db.session.rollback()
+                            except:
+                                pass
             
             except Exception as e:
                 log.warning(f"[CallHandler] ⚠️ Error in conversation persistence: {e}", exc_info=True)
