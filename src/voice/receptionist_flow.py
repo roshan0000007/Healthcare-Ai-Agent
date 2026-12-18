@@ -399,7 +399,7 @@ class ReceptionistFlow:
                         
                         # Retrieve context from Vector DB / LLM for the captured keyword
                         from ..vector_db import VectorDatabase
-                        from ..llm.orchestrator import LLMOrchestrator
+                        from ..llm.orchestrator import ConversationManager
                         
                         keyword_type = field_data.get('keyword_type')
                         service_name = field_data.get('service_name')
@@ -429,12 +429,14 @@ class ReceptionistFlow:
                             )
                             if test_context:
                                 # Generate LLM response based on test context
-                                llm_response = await LLMOrchestrator.generate_response(
-                                    prompt=f"User is asking about {service_name}. Provide brief, friendly info about this test in {language}.",
-                                    context=test_context,
-                                    language=language
+                                llm_response = await ConversationManager.process_message(
+                                    call_id=self.call_id,
+                                    tenant_id=1,
+                                    language=language,
+                                    caller_text=f"User is asking about {service_name}. Provide brief, friendly info about this test.",
+                                    conversation_history=[],
                                 )
-                                vector_db_response = llm_response
+                                vector_db_response = llm_response if isinstance(llm_response, str) else str(llm_response)
                             else:
                                 vector_db_response = f"Great! {service_name} is an important test. Would you like to proceed with booking?"
                         
@@ -448,12 +450,14 @@ class ReceptionistFlow:
                             )
                             if package_context:
                                 # Generate LLM response based on package context
-                                llm_response = await LLMOrchestrator.generate_response(
-                                    prompt=f"User is interested in {service_name} package. Provide brief, friendly info in {language}.",
-                                    context=package_context,
-                                    language=language
+                                llm_response = await ConversationManager.process_message(
+                                    call_id=self.call_id,
+                                    tenant_id=1,
+                                    language=language,
+                                    caller_text=f"User is interested in {service_name} package. Provide brief, friendly info.",
+                                    conversation_history=[],
                                 )
-                                vector_db_response = llm_response
+                                vector_db_response = llm_response if isinstance(llm_response, str) else str(llm_response)
                             else:
                                 vector_db_response = f"Excellent choice! The {service_name} package is very popular. Ready to book?"
                         
@@ -743,37 +747,42 @@ class ReceptionistFlow:
         1. LLM tool call detection (book_appointment, book_service)
         2. MultilingualIntentEngine.detect_intent()
         3. Keyword matching (fallback)
+        
+        CRITICAL: "What packages do you have?" is INFORMATION, not BOOKING
+        Only trigger booking if caller explicitly says "book", "schedule", "want", "need"
         """
         try:
             from ..services.multilingual_intent_engine import MultilingualIntentEngine, PrimaryIntent
             
             logger.info(f"[ReceptionistFlow] 🔍 Detecting booking intent for: '{caller_text[:80]}'")
             
-            # Layer 1: LLM tool call detection (highest priority)
-            # If LLM detected booking_appointment or book_service tools, it's definitely booking
-            if 'book' in caller_text.lower() or 'appointment' in caller_text.lower() or 'schedule' in caller_text.lower():
-                logger.info(f"[ReceptionistFlow]    Layer 1: Booking keywords detected")
+            # Layer 1: Check for EXPLICIT booking verbs (not just nouns)
+            # Must have verb + noun, not just noun
+            explicit_booking_verbs_en = ['book', 'booking', 'schedule', 'want to', 'like to', 'need to', 'can i', 'can you', 'could you', 'would you']
+            explicit_booking_verbs_hi = ['बुक', 'करना', 'चाहता', 'चाहती', 'चाहते', 'दीजिए', 'करिए']
+            explicit_booking_verbs_bn = ['বুক', 'করতে', 'চাই', 'দিন', 'পারবেন']
             
-            # Layer 2: MultilingualIntentEngine detection
+            text_lower = caller_text.lower()
+            has_explicit_booking_verb = any(verb in text_lower for verb in explicit_booking_verbs_en)
+            
+            if self.language == 'hi':
+                has_explicit_booking_verb = has_explicit_booking_verb or any(verb in caller_text for verb in explicit_booking_verbs_hi)
+            elif self.language == 'bn':
+                has_explicit_booking_verb = has_explicit_booking_verb or any(verb in caller_text for verb in explicit_booking_verbs_bn)
+            
+            if not has_explicit_booking_verb:
+                logger.info(f"[ReceptionistFlow] ❌ No explicit booking verb detected - treating as INFORMATION query")
+                logger.info(f"[ReceptionistFlow]    Text: '{caller_text[:80]}...'")
+                return False
+            
+            logger.info(f"[ReceptionistFlow]    Layer 1: Explicit booking verb detected")
+            
+            # Layer 2: MultilingualIntentEngine detection (only if verb found)
             result = MultilingualIntentEngine.detect_intent(caller_text, language=self.language)
             logger.info(f"[ReceptionistFlow]    Layer 2: Intent={result.primary_intent.value if result.primary_intent else 'None'}, Confidence={result.confidence:.2f}")
             
             if result.confidence >= 0.65 and result.primary_intent == PrimaryIntent.BOOKING_REQUEST:
                 logger.info(f"[ReceptionistFlow] ✅ Booking intent confirmed (confidence: {result.confidence:.2f})")
-                return True
-            
-            # Layer 3: Keyword matching (fallback)
-            booking_keywords = [
-                'book', 'booking', 'schedule', 'appointment', 
-                'want to book', 'like to book', 'need to book',
-                'बुक', 'बुकिंग', 'appointment', 'टेस्ट', 'test',
-                'অ্যাপয়েন্টমেন্ট'
-            ]
-            is_booking_keyword = any(kw in caller_text.lower() for kw in booking_keywords)
-            
-            if is_booking_keyword:
-                logger.info(f"[ReceptionistFlow]    Layer 3: Booking keywords detected")
-                logger.info(f"[ReceptionistFlow] ✅ Booking intent confirmed (from keywords)")
                 return True
             
             logger.info(f"[ReceptionistFlow] ❌ No booking intent detected")
