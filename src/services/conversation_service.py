@@ -64,15 +64,67 @@ class ConversationService:
             logger.info(f"[ConvService]    total_shubh_messages: {total_shubh_messages}")
             logger.info(f"[ConvService]    detected_intent: {detected_intent}")
             logger.info(f"[ConvService]    detected_language: {detected_language}")
+            logger.info(f"[ConvService]    customer_name: {customer_name}")
+            logger.info(f"[ConvService]    customer_phone: {customer_phone}")
             
-            # Convert dicts to JSON strings if needed
+            # 🔥 FIX: Ensure extracted_slots is JSON string
             extracted_slots_str = extracted_slots
             if isinstance(extracted_slots, dict):
-                extracted_slots_str = json.dumps(extracted_slots)
+                extracted_slots_str = json.dumps(extracted_slots) if extracted_slots else "{}"
+            elif not extracted_slots_str:
+                extracted_slots_str = "{}"
             
+            # 🔥 FIX: Ensure key_intents is JSON string
             key_intents_str = key_intents
             if isinstance(key_intents, list):
-                key_intents_str = json.dumps(key_intents)
+                key_intents_str = json.dumps(key_intents) if key_intents else "[]"
+            elif not key_intents_str:
+                key_intents_str = "[]"
+            
+            # 🔥 FIX: Detect booking intent from conversation
+            if not detected_intent or detected_intent == "general_query":
+                # Check if booking mentioned in conversation
+                booking_keywords = ["book", "booking", "appointment", "test", "thyroid", "blood", "slot", "collection", "schedule", "reserve", "medical"]
+                if conversation_text and any(word in conversation_text.lower() for word in booking_keywords):
+                    detected_intent = "booking_inquiry"
+                    intent_confidence = 0.90
+                    logger.info(f"[ConvService] 🔥 DETECTED BOOKING INTENT FROM CONVERSATION")
+                    logger.info(f"[ConvService]    Confidence: {intent_confidence}")
+                
+                # Further refine if appointment date or slot is mentioned
+                if any(phrase in conversation_text.lower() for phrase in ["tomorrow", "today", "next", "schedule", "date", "time"]):
+                    detected_intent = "appointment_booking"
+                    intent_confidence = 0.95
+                    logger.info(f"[ConvService] 🔥 REFINED TO APPOINTMENT_BOOKING INTENT (date/time mentioned)")
+            
+            # 🔥 FIX: Extract customer name from conversation if not provided
+            if not customer_name and conversation_text:
+                # Look for patterns like "Thank you, X" or "my name is X" or extracted from conversation
+                import re
+                
+                # Pattern 1: "Thank you, X" - most reliable from assistant response
+                match = re.search(r'Thank you,?\s+(\w+)', conversation_text, re.IGNORECASE)
+                if match:
+                    customer_name = match.group(1).capitalize()
+                    logger.info(f"[ConvService] 🔥 EXTRACTED CUSTOMER NAME (from Thank you): {customer_name}")
+                else:
+                    # Pattern 2: "my name is X"
+                    match = re.search(r'my name is\s+(\w+)', conversation_text, re.IGNORECASE)
+                    if match:
+                        customer_name = match.group(1).capitalize()
+                        logger.info(f"[ConvService] 🔥 EXTRACTED CUSTOMER NAME (from my name is): {customer_name}")
+                    else:
+                        # Pattern 3: "i'm X" or "i am X"
+                        match = re.search(r"i'?m\s+(\w+)|i am\s+(\w+)", conversation_text, re.IGNORECASE)
+                        if match:
+                            customer_name = (match.group(1) or match.group(2)).capitalize()
+                            logger.info(f"[ConvService] 🔥 EXTRACTED CUSTOMER NAME (from i'm/i am): {customer_name}")
+                        else:
+                            # Pattern 4: "call me X"
+                            match = re.search(r'call me\s+(\w+)', conversation_text, re.IGNORECASE)
+                            if match:
+                                customer_name = match.group(1).capitalize()
+                                logger.info(f"[ConvService] 🔥 EXTRACTED CUSTOMER NAME (from call me): {customer_name}")
             
             # 🔥 BEFORE INSERT LOGGING
             logger.info(f"[ConvService] 🔧 Creating ConversationHistory record...")
@@ -128,6 +180,8 @@ class ConversationService:
             logger.info(f"[ConvService]    Call ID: {call_id}")
             logger.info(f"[ConvService]    Text: {len(conversation_text)} chars")
             logger.info(f"[ConvService]    Turns: {total_turns}")
+            logger.info(f"[ConvService]    Intent: {record.detected_intent}")
+            logger.info(f"[ConvService]    Customer: {record.customer_name}")
             
             return record
             

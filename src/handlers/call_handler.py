@@ -822,6 +822,23 @@ class CallHandler:
                         # Remove None values
                         extracted_slots = {k: v for k, v in extracted_slots.items() if v}
                         
+                        # 🔥 FIX: If booking manager is active, also extract from booking state
+                        if receptionist.booking_manager:
+                            booking_state = receptionist.booking_manager.state
+                            extracted_slots.update({
+                                "patient_name": booking_state.patient_name,
+                                "patient_age": booking_state.patient_age,
+                                "patient_gender": booking_state.patient_gender,
+                                "service_type": booking_state.service_type,
+                                "service_id": booking_state.selected_package_id,
+                                "service_name": booking_state.selected_package_name,
+                                "slot_id": booking_state.slot_id,
+                                "collection_mode": booking_state.collection_mode,
+                                "booking_phase": booking_state.phase.value if booking_state.phase else None,
+                            })
+                            # Remove None values
+                            extracted_slots = {k: v for k, v in extracted_slots.items() if v}
+                        
                         # Key intents list
                         key_intents = []
                         if context.selected_package:
@@ -921,6 +938,80 @@ class CallHandler:
                                 db.session.rollback()
                             except:
                                 pass
+                        
+                        # 🔥 NEW FIX: If booking flow was started but incomplete, try to persist partial booking
+                        try:
+                            from ..voice.receptionist_flow import get_receptionist_flow
+                            receptionist = get_receptionist_flow(call_id)
+                            
+                            if receptionist and receptionist.booking_manager:
+                                log.info(f"[CallHandler] 💾 BOOKING FLOW WAS ACTIVE - Attempting to persist partial booking...")
+                                
+                                booking_state = receptionist.booking_manager.state
+                                
+                                # Check if booking has minimum viable info
+                                if booking_state.selected_package_id and booking_state.slot_id:
+                                    log.info(f"[CallHandler] 🔍 Partial booking found:")
+                                    log.info(f"[CallHandler]    ├─ Patient: {booking_state.patient_name}")
+                                    log.info(f"[CallHandler]    ├─ Phone: {booking_state.patient_phone}")
+                                    log.info(f"[CallHandler]    ├─ Age: {booking_state.patient_age}")
+                                    log.info(f"[CallHandler]    ├─ Gender: {booking_state.patient_gender}")
+                                    log.info(f"[CallHandler]    ├─ Service: {booking_state.selected_package_name}")
+                                    log.info(f"[CallHandler]    ├─ Slot: {booking_state.slot_id}")
+                                    log.info(f"[CallHandler]    └─ Collection: {booking_state.collection_mode}")
+                                    
+                                    # Try to persist
+                                    from ..services.booking_persistence_service import BookingPersistenceService
+                                    
+                                    result = BookingPersistenceService.persist_complete_booking(
+                                        tenant_id=booking_state.tenant_id,
+                                        call_id=call_id,
+                                        patient_id=booking_state.patient_id,
+                                        patient_name=booking_state.patient_name or "Unknown",
+                                        patient_phone=booking_state.patient_phone,
+                                        patient_age=booking_state.patient_age,
+                                        patient_gender=booking_state.patient_gender,
+                                        service_type=booking_state.service_type or 'test',
+                                        service_id=booking_state.selected_package_id,
+                                        service_name=booking_state.selected_package_name,
+                                        service_price=booking_state.service_price or 0.0,
+                                        slot_id=booking_state.slot_id,
+                                        collection_mode=booking_state.collection_mode,
+                                        collection_address=booking_state.collection_address,
+                                        collection_pin=booking_state.collection_pin,
+                                    )
+                                    
+                                    if result.success:
+                                        log.info(f"[CallHandler] ✅ PARTIAL BOOKING PERSISTED!")
+                                        log.info(f"[CallHandler]    ├─ Booking ID: {result.booking_id}")
+                                        log.info(f"[CallHandler]    ├─ Reference: {result.booking_ref}")
+                                        log.info(f"[CallHandler]    └─ Details: {result.details}")
+                                        
+                                        # 🔥 NEW: Trigger Google Sheets export for partial booking
+                                        try:
+                                            log.info(f"[CallHandler] 📊 Triggering Google Sheets export for partial booking...")
+                                            from ..services.booking_workflow_orchestrator import BookingWorkflowOrchestrator
+                                            
+                                            BookingWorkflowOrchestrator._export_to_google_sheets_async(
+                                                result.details,
+                                                receptionist.booking_manager
+                                            )
+                                            log.info(f"[CallHandler] ✅ Google Sheets export triggered")
+                                        except Exception as export_error:
+                                            log.warning(f"[CallHandler] ⚠️ Error triggering Google Sheets export: {export_error}")
+                                    else:
+                                        log.warning(f"[CallHandler] ⚠️ Partial booking persistence failed: {result.error}")
+                                        log.warning(f"[CallHandler]    Details: {result.details}")
+                                else:
+                                    log.info(f"[CallHandler] ℹ️ Booking flow started but incomplete (missing required fields)")
+                                    log.info(f"[CallHandler]    ├─ Package: {booking_state.selected_package_id}")
+                                    log.info(f"[CallHandler]    ├─ Slot: {booking_state.slot_id}")
+                                    log.info(f"[CallHandler]    └─ Cannot persist without at least package + slot")
+                            else:
+                                log.debug(f"[CallHandler] ℹ️ No active booking flow for this call")
+                        
+                        except Exception as booking_error:
+                            log.warning(f"[CallHandler] ⚠️ Error attempting partial booking persistence: {booking_error}", exc_info=True)
             
             except Exception as e:
                 log.warning(f"[CallHandler] ⚠️ Error in conversation persistence: {e}", exc_info=True)
