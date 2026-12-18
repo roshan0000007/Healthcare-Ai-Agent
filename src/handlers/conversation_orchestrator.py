@@ -224,29 +224,39 @@ async def start_conversation_orchestrator(call_id: str, language: str = "en") ->
                             vector_db_context=None  # Will retrieve if needed
                         )
                         
-                        logger.info(f"[ConvOrch] 📋 UNIFIED DECISION RESULT:")
-                        logger.info(f"[ConvOrch]    ├─ Intent: {unified_decision.intent.value}")
-                        logger.info(f"[ConvOrch]    ├─ Confidence: {unified_decision.confidence:.2f}")
-                        logger.info(f"[ConvOrch]    ├─ Workflow: {unified_decision.workflow_type}")
-                        logger.info(f"[ConvOrch]    ├─ Strategy: {unified_decision.response_strategy.value if unified_decision.response_strategy else 'none'}")
-                        logger.info(f"[ConvOrch]    └─ Service: {unified_decision.service_category or 'none'}")
-                        
-                        # Map unified decision to orchestrator workflow
-                        workflow_type = unified_decision.workflow_type or "general_llm_conversation"
-                        workflow_config = {
-                            "intent": unified_decision.intent.value,
-                            "confidence": unified_decision.confidence,
-                            "service_category": unified_decision.service_category,
-                            "strategy": unified_decision.response_strategy.value if unified_decision.response_strategy else None,
-                        }
-                        
-                        # Use LLM response if available
-                        system_prompt = unified_decision.llm_response if unified_decision.response_strategy == unified_decision.response_strategy.DIRECT_RESPONSE else None
-                        
-                        logger.info(f"[ConvOrch] ✅ Routing mapped to orchestrator:")
-                        logger.info(f"[ConvOrch]    ├─ Workflow: {workflow_type}")
-                        logger.info(f"[ConvOrch]    ├─ Config keys: {list(workflow_config.keys())}")
-                        logger.info(f"[ConvOrch]    └─ Has system prompt override: {system_prompt is not None}")
+                        # 🔥 PHASE 10 FIX: Handle None response from unified_decision
+                        if unified_decision is None:
+                            logger.warning(f"[ConvOrch] ⚠️  UnifiedIntentRouter returned None, falling back to safe defaults")
+                            workflow_type = "general_llm_conversation"
+                            workflow_config = {"intent": "unknown", "confidence": 0.0}
+                            system_prompt = None
+                        else:
+                            logger.info(f"[ConvOrch] 📋 UNIFIED DECISION RESULT:")
+                            logger.info(f"[ConvOrch]    ├─ Intent: {unified_decision.intent.value}")
+                            logger.info(f"[ConvOrch]    ├─ Confidence: {unified_decision.confidence:.2f}")
+                            logger.info(f"[ConvOrch]    ├─ Workflow: {unified_decision.workflow_type}")
+                            logger.info(f"[ConvOrch]    ├─ Strategy: {unified_decision.response_strategy.value if unified_decision.response_strategy else 'none'}")
+                            logger.info(f"[ConvOrch]    └─ Service: {unified_decision.service_category or 'none'}")
+                            
+                            # Map unified decision to orchestrator workflow
+                            workflow_type = unified_decision.workflow_type or "general_llm_conversation"
+                            workflow_config = {
+                                "intent": unified_decision.intent.value,
+                                "confidence": unified_decision.confidence,
+                                "service_category": unified_decision.service_category,
+                                "strategy": unified_decision.response_strategy.value if unified_decision.response_strategy else None,
+                            }
+                            
+                            # 🔥 PHASE 10 FIX: Check if response_strategy exists before accessing its attributes
+                            system_prompt = None
+                            if unified_decision.response_strategy and hasattr(unified_decision.response_strategy, 'DIRECT_RESPONSE'):
+                                if unified_decision.response_strategy == unified_decision.response_strategy.DIRECT_RESPONSE:
+                                    system_prompt = unified_decision.llm_response
+                            
+                            logger.info(f"[ConvOrch] ✅ Routing mapped to orchestrator:")
+                            logger.info(f"[ConvOrch]    ├─ Workflow: {workflow_type}")
+                            logger.info(f"[ConvOrch]    ├─ Config keys: {list(workflow_config.keys())}")
+                            logger.info(f"[ConvOrch]    └─ Has system prompt override: {system_prompt is not None}")
                     else:
                         # 🔥 FALLBACK: Use existing RoutingDecision if UnifiedIntentRouter not available
                         logger.info(f"[ConvOrch] 🔄 Using existing routing system (fallback)")
