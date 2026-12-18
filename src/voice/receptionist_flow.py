@@ -228,6 +228,48 @@ class ReceptionistFlow:
             })
             self.context.full_conversation_text += f"Customer: {response_text}\n"
             
+            # 🔥 NEW: HEALTHCARE INTENT MATCHING - Check if query matches healthcare data
+            # This ensures follow-up queries get correct data-driven responses
+            logger.info(f"[ReceptionistFlow] 🏥 Healthcare intent matching...")
+            from ..services.healthcare_intent_matcher import HealthcareIntentMatcher, get_healthcare_data_response
+            
+            intent_match = HealthcareIntentMatcher.match_intent(
+                query=response_text,
+                language=self.language
+            )
+            
+            logger.info(f"[ReceptionistFlow]    Intent: {intent_match.intent_tag.value}, Confidence: {intent_match.confidence:.2f}")
+            
+            # If healthcare data matched with high confidence, use it
+            if intent_match.should_query_database and intent_match.confidence >= 0.6:
+                logger.info(f"[ReceptionistFlow] 📚 Retrieving healthcare data for: {intent_match.intent_tag.value}")
+                
+                healthcare_response = await get_healthcare_data_response(
+                    intent_match=intent_match,
+                    language=self.language,
+                    tenant_id=getattr(self, 'tenant_id', 1) or 1
+                )
+                
+                if healthcare_response:
+                    logger.info(f"[ReceptionistFlow] ✅ Found healthcare data, using it instead of LLM")
+                    logger.info(f"[ReceptionistFlow]    Response: {healthcare_response[:100]}...")
+                    
+                    # Add to conversation history
+                    self.context.conversation_history.append({
+                        "turn": self.context.turn_count,
+                        "speaker": "assistant",
+                        "text": healthcare_response
+                    })
+                    self.context.full_conversation_text += f"Assistant: {healthcare_response}\n"
+                    
+                    # Synthesize and send
+                    await self._synthesize_and_send(healthcare_response, "healthcare_data")
+                    return healthcare_response
+                else:
+                    logger.info(f"[ReceptionistFlow] ⚠️  No healthcare data found, falling back to LLM")
+            
+            logger.info(f"[ReceptionistFlow] 🔄 Proceeding with LLM for general queries")
+            
             # 🔥 CHECK IF BOOKING INTENT - HIGHEST PRIORITY!
             # Must be checked BEFORE LLM processing to prevent general conversation
             logger.info(f"[ReceptionistFlow] 🔍 Checking for booking intent in: '{response_text[:60]}...'")
