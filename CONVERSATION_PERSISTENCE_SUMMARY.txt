@@ -1,0 +1,63 @@
+================================================================================
+                    PHASE 10: CONVERSATION PERSISTENCE COMPLETE
+================================================================================
+
+✅ WHAT WAS FIXED
+================================================================================
+Issue: CallLog.conversation_text was NULL or "No conversation recorded"
+Solution: Implemented complete conversation persistence from greeting to hangup
+
+Before:
+  conversation_text: "No conversation recorded"
+  total_turns: 0
+  
+After:
+  conversation_text: "Assistant: Hello, welcome to Apollo Healthcare...\n
+                      Customer: I want to book a thyroid test...\n
+                      Assistant: Sure, we have TSH, Free T3, Free T4...\n
+                      ..." (complete 100+ turn conversation)
+  total_turns: 15
+  total_customer_messages: 7
+  total_shubh_messages: 8
+
+
+✅ FILES MODIFIED
+================================================================================
+
+1. src/models.py (Line 228)
+   - Added: conversation_text = db.Column(db.Text)
+   - Type: TEXT field for 100+ turn conversations
+   
+2. src/db/schema.py (Line 154)
+   - Added schema definition for conversation_text
+   - Ensures auto-migration when db.create_all() runs
+   
+3. src/handlers/call_handler.py (Lines 909-920)
+   - New code block: "🔥 PHASE 10 FIX: Also update CallLog directly"
+   - Saves conversation_text on call_end()
+   - Updates end_time and duration_seconds atomically
+
+
+✅ DATA FLOW
+================================================================================
+
+During Call:
+  1. ReceptionistFlow starts → adds greeting to full_conversation_text
+  2. Customer speaks → adds "Customer: {text}" to full_conversation_text
+  3. AI responds → adds "Assistant: {text}" to full_conversation_text
+  4. Booking questions asked → appends to full_conversation_text
+  5. Customer provides details → appends to full_conversation_text
+  6. ... repeats for 15-50 turns typically
+  
+On Call End:
+  7. on_call_end() triggered
+  8. Retrieves context from ReceptionistFlow
+  9. Gets full_conversation_text (priority 1) OR rebuilds from conversation_history
+  10. Saves to CallLog.conversation_text via db.session.commit()
+  11. Single atomic INSERT preserves all data
+
+
+✅ CONVERSATION FORMAT IN DATABASE
+================================================================================
+
+Example stored conversation:
