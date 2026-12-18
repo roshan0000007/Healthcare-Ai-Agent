@@ -334,10 +334,11 @@ class BookingStateManager:
     
     def get_next_question(self) -> Optional[Dict[str, str]]:
         """
-        Get the prompt for the next field to collect
+        Get the prompt for the next field to collect with LLM-GENERATED contextual response
         
-        🔥 PHASE 12 FIX: Add service suggestions when asking for service selection
-        🔥 DIAGNOSTIC: Returns prompt WITHOUT database suggestions (avoid blocking)
+        🔥 PHASE 14 FIX: Integrate LLM generation to avoid hardcoded repetitive questions
+        Instead of returning same hardcoded prompt, calls LLM to generate contextual question
+        based on booking workflow state and Vector DB context
         
         Returns:
             Dict with 'field' and 'prompt', or None if all done
@@ -347,23 +348,160 @@ class BookingStateManager:
             logger.info(f"[BookingStateManager] No more fields to collect")
             return None
         
-        prompt = self.FIELD_PROMPTS.get(field, {}).get(
-            self.state.language, 
-            self.FIELD_PROMPTS[field].get('en')
-        )
+        # 🔥 PHASE 14 FIX: Get LLM-generated question instead of hardcoded
+        # Build context for LLM about current booking state
+        booking_context = self._build_booking_context_for_llm()
         
-        logger.info(f"[BookingStateManager] ✅ NEXT_QUESTION: field={field}, prompt='{prompt[:60]}...'")
+        # Call LLM to generate contextual question
+        llm_prompt = self._generate_llm_prompt_for_field(field, booking_context)
         
-        result = {
-            'field': field,
-            'prompt': prompt,
-            'language': self.state.language,
+        # 🔥 FIX: Call LLM to get varied, contextual question
+        from ..llm.orchestrator import ConversationManager
+        
+        try:
+            logger.info(f"[BookingStateManager] 🤖 Generating LLM-contextual question for field: {field}")
+            
+            response = ConversationManager.process_message(
+                call_id=self.state.call_id,
+                tenant_id=self.state.tenant_id,
+                language=self.state.language,
+                caller_text=llm_prompt,
+                conversation_history=[],  # Fresh context for each question
+                routing_context={
+                    "workflow_type": "booking_question_generation",
+                    "booking_phase": self.state.phase.value,
+                    "field": field,
+                    "skip_acknowledgment": True,  # Just question, no prefix
+                },
+                system_prompt=self._get_booking_question_system_prompt(field),
+            )
+            
+            # Extract text response from returned structure
+            if isinstance(response, dict):
+                generated_question = response.get('tts_text', '')
+            else:
+                generated_question = str(response)
+            
+            logger.info(f"[BookingStateManager] ✅ LLM generated question: '{generated_question[:60]}...'")
+            
+            return {
+                'field': field,
+                'prompt': generated_question,
+                'language': self.state.language,
+                'is_llm_generated': True,
+            }
+        
+        except Exception as e:
+            logger.warning(f"[BookingStateManager] ⚠️ LLM generation failed, using fallback: {e}")
+            # Fallback to hardcoded prompt
+            fallback_prompt = self.FIELD_PROMPTS.get(field, {}).get(
+                self.state.language, 
+                self.FIELD_PROMPTS[field].get('en')
+            )
+            
+            logger.info(f"[BookingStateManager] ✅ NEXT_QUESTION (fallback): field={field}, prompt='{fallback_prompt[:60]}...'")
+            
+            return {
+                'field': field,
+                'prompt': fallback_prompt,
+                'language': self.state.language,
+                'is_llm_generated': False,
+            }
+    
+    def _build_booking_context_for_llm(self) -> Dict[str, Any]:
+        """
+        Build comprehensive context about current booking for LLM question generation
+        
+        Returns:
+            Dictionary with booking context
+        """
+        return {
+            'phase': self.state.phase.value,
+            'is_new_patient': self.state.is_new_patient,
+            'patient_name': self.state.patient_name,
+            'patient_age': self.state.patient_age,
+            'patient_gender': self.state.patient_gender,
+            'selected_service_name': self.state.selected_service_name,
+            'selected_service_price': self.state.selected_service_price,
+            'preferred_date': self.state.preferred_date,
+            'preferred_time': self.state.preferred_time,
+            'collection_mode': self.state.collection_mode,
+            'collected_details': list(self.state.collected_details.keys()),
         }
+    
+    def _generate_llm_prompt_for_field(self, field: str, booking_context: Dict[str, Any]) -> str:
+        """
+        Generate system context for LLM to generate natural booking question
         
-        # 🔥 FIX: Return immediately without database queries
-        # Service suggestions will be added LATER if needed
-        # This prevents blocking and ensures prompt is returned instantly
-        return result
+        Args:
+            field: Field being collected
+            booking_context: Current booking state context
+        
+        Returns:
+            Prompt text for LLM
+        """
+        if field == 'selected_service':
+            return """Generate a natural, conversational question asking which test or health package the customer 
+wants to book. Make it sound like a real receptionist asking, not robotic. 
+Include context that we have many tests and packages available. Keep it brief (1 sentence)."""
+        
+        elif field == 'patient_name':
+            return """Generate a natural question asking for the patient's name. Sound friendly and professional. 
+Make it short and natural (1 sentence)."""
+        
+        elif field == 'patient_age':
+            return """Generate a natural question asking for the patient's age. Sound conversational. 
+Keep it brief (1 sentence)."""
+        
+        elif field == 'patient_gender':
+            return """Generate a natural question asking for the patient's gender. Provide options like 
+'male, female, or other'. Make it sound natural (1 sentence)."""
+        
+        elif field == 'preferred_date':
+            return """Generate a natural question asking when the customer wants to come for their test/appointment.
+Mention options like 'today, tomorrow, or any specific date'. Sound like a real receptionist (1 sentence)."""
+        
+        elif field == 'preferred_time':
+            return """Generate a natural question asking what time slot they prefer for their appointment.
+Sound friendly and brief (1 sentence)."""
+        
+        elif field == 'collection_mode':
+            return """Generate a natural question asking if they prefer home collection or visiting our center.
+Make it sound like you're offering a helpful choice (1 sentence)."""
+        
+        elif field == 'collection_address':
+            return """Generate a natural question asking for their address for home collection. 
+Make it sound easy and natural (1 sentence)."""
+        
+        elif field == 'collection_pin':
+            return """Generate a natural question asking for their PIN code/postal code for home collection.
+Keep it brief (1 sentence)."""
+        
+        else:
+            return f"Ask for {field} naturally"
+    
+    def _get_booking_question_system_prompt(self, field: str) -> str:
+        """
+        Get system prompt for LLM to generate natural booking question
+        
+        Args:
+            field: Field being collected
+        
+        Returns:
+            System prompt for question generation
+        """
+        return f"""You are a friendly healthcare receptionist in India booking appointments and tests.
+Your task is to generate a SINGLE, natural, conversational question to ask the customer.
+
+CRITICAL RULES:
+1. Generate ONLY the question - no greeting, no explanation, no multiple options
+2. Make it sound like a real person asking, not a robot
+3. Keep it SHORT - maximum 1 sentence
+4. Use the customer's language naturally
+5. For {field}: Make the question specific and helpful
+6. Sound warm, professional, and efficient
+
+Generate the question NOW. Only the question, nothing else."""
     
     def advance_phase(self, new_phase: BookingPhase) -> None:
         """Move to next phase in booking workflow"""
