@@ -1657,8 +1657,8 @@ Use real data provided above. Never make up information."""
                 
                 logger.info(f"[ReceptionistFlow] ✅ Playback verified complete")
                 logger.info(f"[ReceptionistFlow]    ├─ Response ID: {response_id}")
-                logger.info(f"[ReceptionistFlow]    ├─ Instant listening buffer: {instant_listening_buffer_ms}ms")
-                logger.info(f"[ReceptionistFlow]    ├─ Audio duration: {audio_duration_ms/1000:.2f}s (playing in background)")
+                logger.info(f"[ReceptionistFlow]    ├─ Listening buffer: {listening_buffer_ms}ms")
+                logger.info(f"[ReceptionistFlow]    ├─ Audio duration: {audio_duration_ms/1000:.2f}s")
                 logger.info(f"[ReceptionistFlow]    └─ System ready for caller input NOW")
                 
                 # Mark synthesis complete in guard (success path)

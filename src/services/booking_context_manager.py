@@ -224,11 +224,19 @@ TONE: Professional, warm. E.g., "Let me confirm your booking details..."
                 
                 # Field-specific extraction logic
                 if next_field == 'patient_name':
-                    # 🔥 PHASE 6 FIX: Validate name more rigorously
-                    # - Reject sentences, phrases, numbers, special characters
-                    # - Only accept proper names (letters, spaces, hyphens, apostrophes)
+                    # 🔥 PHASE 7 FIX: Accept Indian language names with Devanagari punctuation
+                    # Strip punctuation first, then validate
+                    
+                    import re
                     
                     name = caller_response.strip()
+                    
+                    # 🔥 CRITICAL: Strip Devanagari punctuation (।, ॥, etc.)
+                    # Remove trailing punctuation marks (dots, commas, danda, double danda)
+                    name = re.sub(r'[।॥।।॥\.\,\!\?]+$', '', name)
+                    name = name.strip()
+                    
+                    logger.info(f"[BookingExtract] Cleaned name: '{name}' (from: '{caller_response}')")
                     
                     # Check length
                     if len(name) < 2:
@@ -245,8 +253,8 @@ TONE: Professional, warm. E.g., "Let me confirm your booking details..."
                         return None
                     
                     # Reject if contains special characters except space, hyphen, apostrophe
-                    import re
-                    invalid_chars = re.findall(r'[^a-zA-Z\s\-\'\u0900-\u097F\u0980-\u09FF\u0400-\u04FF]', name)
+                    # Accept Devanagari (U+0900-U+097F), Bengali (U+0980-U+09FF), and other Indic scripts
+                    invalid_chars = re.findall(r'[^a-zA-Z\s\-\'\u0900-\u097F\u0980-\u09FF\u0A00-\u0A7F\u0A80-\u0AFF\u0B00-\u0B7F\u0B80-\u0BFF\u0C00-\u0C7F\u0C80-\u0CFF\u0D00-\u0D7F]', name)
                     if invalid_chars:
                         logger.warning(f"[BookingExtract] ❌ Name contains invalid characters: {set(invalid_chars)}")
                         return None
@@ -568,29 +576,52 @@ TONE: Professional, warm. E.g., "Let me confirm your booking details..."
         
         try:
             if field_name == 'patient_name':
-                # 🔥 PHASE 6 FIX: More strict name validation
+                # 🔥 PHASE 7 FIX: Accept Indian language names with Devanagari punctuation
                 if not isinstance(value, str):
                     return False, "Name must be a string"
                 
-                if len(value) < 2:
-                    return False, "Name must be at least 2 characters"
-                
-                if len(value) > 100:
-                    return False, "Name is too long (max 100 characters)"
-                
-                # Check for invalid patterns
                 import re
                 
-                # Must have mostly letters and spaces
-                letter_count = sum(1 for c in value if c.isalpha() or c.isspace() or c in "-'")
-                if letter_count < len(value) * 0.9:  # At least 90% should be letters/spaces/valid punctuation
-                    return False, "Name contains too many special characters"
+                # Strip Devanagari punctuation marks (।, ॥, etc.) and trailing noise
+                cleaned_name = value.strip()
+                # Remove Devanagari punctuation: । (danda), ॥ (double danda), etc.
+                cleaned_name = re.sub(r'[।॥।।॥\.\,\!\?]+$', '', cleaned_name)  # Remove trailing punctuation
+                cleaned_name = cleaned_name.strip()
                 
-                # Reject common sentence starters
+                if len(cleaned_name) < 2:
+                    return False, "Name must be at least 2 characters"
+                
+                if len(cleaned_name) > 100:
+                    return False, "Name is too long (max 100 characters)"
+                
+                # Accept names with:
+                # - All Unicode letters (Latin, Devanagari, Bengali, etc.)
+                # - Devanagari/Indic combining marks (diacritics, vowel marks)
+                # - Spaces, hyphens, apostrophes
+                # Count invalid characters (anything that's NOT a letter, space, hyphen, apostrophe, or Indic combining mark)
+                invalid_char_count = sum(1 for c in cleaned_name 
+                                        if not (c.isalpha() or c.isspace() or c in "-'" or 
+                                               # Indic combining marks (0x0900-0x0954 for Devanagari, etc.)
+                                               '\u0900' <= c <= '\u0954' or  # Devanagari combining marks
+                                               '\u0980' <= c <= '\u09FE' or  # Bengali combining marks
+                                               '\u0A00' <= c <= '\u0A7E' or  # Gujarati
+                                               '\u0A80' <= c <= '\u0AFF' or  # Punjabi
+                                               '\u0B00' <= c <= '\u0B7E' or  # Tamil
+                                               '\u0B80' <= c <= '\u0BFF' or  # Telugu
+                                               '\u0C00' <= c <= '\u0C7E' or  # Kannada
+                                               '\u0C80' <= c <= '\u0CFF' or  # Malayalam
+                                               '\u0D00' <= c <= '\u0D7E'))    # Odia
+                
+                # Allow if less than 20% are invalid chars (i.e., 80%+ are valid)
+                if len(cleaned_name) > 0 and invalid_char_count > len(cleaned_name) * 0.2:
+                    return False, f"Name contains too many special characters: {cleaned_name}"
+                
+                # Reject common sentence starters (English only)
                 sentence_starts = ['my ', 'name ', 'called ', 'book', 'want', 'need', 'hello', 'yes', 'no', 'phone']
-                if any(value.lower().startswith(s) for s in sentence_starts):
+                if any(cleaned_name.lower().startswith(s) for s in sentence_starts):
                     return False, "Invalid name format - appears to be a sentence"
                 
+                logger.info(f"[BookingValidate] ✅ Patient name accepted: {cleaned_name} (cleaned from: {value})")
                 return True, None
             
             elif field_name == 'patient_age':
