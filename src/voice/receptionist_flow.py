@@ -1628,8 +1628,8 @@ Use real data provided above. Never make up information."""
                 # - User perception (greeting should finish completely)
                 # - Real-time responsiveness (responses should enable listening immediately)
                 
-                # Determine if this is initial greeting or regular response
-                is_initial_greeting = response_context.get("response_type") == "greeting" or response_context.get("is_greeting", False)
+                # Determine if this is initial greeting or regular response based on purpose parameter
+                is_initial_greeting = purpose in ("greeting", "opening_prompt")
                 
                 if is_initial_greeting:
                     # GREETING: Wait for full playback (don't interrupt greeting)
