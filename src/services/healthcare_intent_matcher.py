@@ -377,7 +377,8 @@ async def get_healthcare_data_response(
     Returns:
         Healthcare FAQ/data response text
     """
-    from ..db import db
+    # 🔥 FIX: Import db from src.models, not from src.db
+    from ..models import db
     from src.models import TestFAQ, PreparationFAQ
     
     logger.info(f"[HealthcareData] 📚 Retrieving data for intent: {intent_match.intent_tag.value}")

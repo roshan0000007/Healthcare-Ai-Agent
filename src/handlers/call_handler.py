@@ -12,7 +12,7 @@ from datetime import datetime
 from src.llm.orchestrator import ConversationManager
 from src.services.conversation_service import ConversationService
 from src.redis import save_call_session, update_call_session, get_call_session, delete_call_session, get_session_manager
-from src.models import db
+from src.models import db  # 🔥 FIX: Import db from src.models, not from src.db
 
 log = logging.getLogger(__name__)
 
@@ -908,7 +908,8 @@ class CallHandler:
                         
                         # 🔥 PHASE 10 FIX: Also update CallLog directly with conversation_text
                         try:
-                            from ..db import db
+                            # 🔥 FIX: Import db from src.models, not from src.db
+                            from ..models import db
                             call_log.conversation_text = conversation_text
                             call_log.end_time = datetime.utcnow()
                             call_log.duration_seconds = int((datetime.utcnow() - (call_log.created_at or datetime.utcnow())).total_seconds())
