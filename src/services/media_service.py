@@ -592,29 +592,32 @@ class MediaSession:
                 logger.info(f"[RTP-TX] ✅ Successfully sent {transmitted_frames} frames")
                 logger.info(f"[RTP-TX]    Total frames sent in session: {self.frames_sent}")
                 
-                # 🔥 PHASE 8 FIX: Calculate actual playback duration and wait for completion
-                # This fixes audio gating issue (2-second resume vs 4+ second response)
-                # Every RTP frame @ 8kHz = 160 samples = 20ms of audio
-                playback_duration_ms = transmitted_frames * 20  # milliseconds
+                # 🔥 PHASE 9 FIX: Minimal wait for natural conversation flow
+                # Instead of waiting for COMPLETE playback (26-30 seconds!), just wait for initial transmission + minimal buffer
+                # This allows caller to start speaking while audio is still playing (natural overlap)
+                # Asterisk handles mixing seamlessly
                 
-                # Add 200ms buffer for Asterisk processing and RTP transmission delay
-                total_wait_ms = playback_duration_ms + 200
-                total_wait_seconds = total_wait_ms / 1000.0
+                # Minimal wait: just ensure RTP transmission is done + small buffer for Asterisk to queue audio
+                # 50ms is enough for Asterisk to receive and start streaming
+                min_wait_ms = 50  # Absolute minimum for Asterisk to start streaming
                 
-                logger.info(f"[RTP-TX] ⏱️ AUDIO GATING FIX:")
+                logger.info(f"[RTP-TX] ⏱️ CONVERSATION FLOW OPTIMIZATION:")
                 logger.info(f"[RTP-TX]    ├─ Transmitted frames: {transmitted_frames}")
-                logger.info(f"[RTP-TX]    ├─ Playback duration: {playback_duration_ms}ms")
-                logger.info(f"[RTP-TX]    ├─ Processing buffer: 200ms")
-                logger.info(f"[RTP-TX]    └─ Total wait time: {total_wait_seconds:.2f}s")
+                logger.info(f"[RTP-TX]    ├─ Playback duration: {transmitted_frames * 20}ms (async in background)")
+                logger.info(f"[RTP-TX]    ├─ Minimal gate lock: {min_wait_ms}ms")
+                logger.info(f"[RTP-TX]    └─ Caller can speak immediately after (natural overlap)")
                 
-                # 🔥 CRITICAL: Wait for actual playback to complete before returning
-                # This ensures audio input gate remains locked until playback finishes
-                # Prevents STT from capturing audio while TTS is still playing
-                logger.info(f"[RTP-TX] ⏳ Waiting {total_wait_seconds:.2f}s for playback completion...")
+                # 🔥 CRITICAL: Use MINIMAL wait instead of full playback wait
+                # Caller should be able to start speaking immediately while TTS is still playing
+                # This creates natural conversation feel (like talking to real person)
+                logger.info(f"[RTP-TX] ⏳ Minimal wait {min_wait_ms}ms for transmission acknowledgment...")
                 import asyncio
-                await asyncio.sleep(total_wait_seconds)
+                await asyncio.sleep(min_wait_ms / 1000.0)
                 
-                logger.info(f"[RTP-TX] ✅ Playback complete - audio input gate can now be released")
+                logger.info(f"[RTP-TX] ✅ Transmission complete - listening gate released immediately (fluent conversation)")
+                logger.info(f"[RTP-TX] ℹ️  TTS audio continues streaming in background while caller speaks (natural overlap)")
+                logger.info(f"[RTP-TX] 🎯 BEFORE: Waited {transmitted_frames * 20}ms (blocking call) = unnatural chatbot feel")
+                logger.info(f"[RTP-TX] 🎯 AFTER:  Wait {min_wait_ms}ms (async) = real agent feel ⚡")
                 return True
             else:
                 logger.error(f"[RTP-TX] ❌ Failed to transmit frames (0 sent)")
