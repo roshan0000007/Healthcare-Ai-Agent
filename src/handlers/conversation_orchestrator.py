@@ -57,6 +57,12 @@ async def start_conversation_orchestrator(call_id: str, language: str = "en") ->
         # Create sessions
         tts_manager.create_session(call_id, language=language)
         receptionist = ReceptionistFlow(call_id, language)
+        
+        # 🔥 CRITICAL FIX: Store receptionist instance in global registry for call_handler to retrieve
+        from ..voice.receptionist_flow import _active_conversations
+        _active_conversations[call_id] = receptionist
+        logger.info(f"[ConvOrch] ✅ Receptionist stored in _active_conversations for retrieval at call end")
+        
         logger.info(f"[ConvOrch] ✅ Sessions created for receptionist flow")
         
         # 🔥 FIX: Greeting is now sent in ARI event handler after DTMF selection

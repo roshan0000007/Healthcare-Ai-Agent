@@ -51,41 +51,20 @@ class ConversationService:
         """
         Save conversation history to database
         
-        Args:
-            dnid: DID/Phone number called
-            userid: User/Agent ID
-            campid: Campaign ID
-            caller_number: Caller's phone number
-            conversation_text: Full conversation transcript
-            call_id: Unique call identifier
-            call_duration: Duration in seconds
-            call_arrived_time: When call arrived
-            call_start_time: When call started
-            call_end_time: When call ended
-            detected_intent: Detected customer intent
-            detected_language: Detected language (en, hi, bn)
-            intent_confidence: Confidence score 0-1
-            sentiment: Sentiment analysis
-            extracted_slots: Extracted entities (dict or JSON string)
-            key_intents: List of intents
-            customer_name: Customer name
-            customer_company: Company name
-            customer_phone: Customer phone
-            customer_email: Customer email
-            product_of_interest: Product/Service mentioned
-            priority: Priority level
-            total_turns: Total conversation turns
-            total_customer_messages: Customer message count
-            total_shubh_messages: Agent message count
-            dominant_sentiment: Overall sentiment
-            action_required: Action needed
-            transfer_timestamp: When call was transferred
-            speaker: TTS voice used
-        
         Returns:
             ConversationHistory: Saved record or None if error
         """
         try:
+            # 🔥 DEBUG LOGGING
+            logger.info(f"[ConvService] 🔥 SAVE_CONVERSATION CALLED")
+            logger.info(f"[ConvService]    call_id: {call_id}")
+            logger.info(f"[ConvService]    conversation_text length: {len(conversation_text) if conversation_text else 0}")
+            logger.info(f"[ConvService]    total_turns: {total_turns}")
+            logger.info(f"[ConvService]    total_customer_messages: {total_customer_messages}")
+            logger.info(f"[ConvService]    total_shubh_messages: {total_shubh_messages}")
+            logger.info(f"[ConvService]    detected_intent: {detected_intent}")
+            logger.info(f"[ConvService]    detected_language: {detected_language}")
+            
             # Convert dicts to JSON strings if needed
             extracted_slots_str = extracted_slots
             if isinstance(extracted_slots, dict):
@@ -94,6 +73,9 @@ class ConversationService:
             key_intents_str = key_intents
             if isinstance(key_intents, list):
                 key_intents_str = json.dumps(key_intents)
+            
+            # 🔥 BEFORE INSERT LOGGING
+            logger.info(f"[ConvService] 🔧 Creating ConversationHistory record...")
             
             # Create record without tenant_id (not in schema)
             record = ConversationHistory(
@@ -129,16 +111,42 @@ class ConversationService:
                 speaker=speaker,
             )
             
+            # 🔥 DEBUG: Log record before commit
+            logger.info(f"[ConvService] 📝 Record created with uuid: {record.uuid}")
+            logger.info(f"[ConvService] 💾 Adding to session...")
+            
             # Save to database
             db.session.add(record)
+            
+            logger.info(f"[ConvService] 📤 Committing to database...")
             db.session.commit()
             
-            logger.info(f"✓ Conversation saved: {record.uuid} (call_id: {call_id})")
+            # 🔥 SUCCESS LOGGING
+            logger.info(f"[ConvService] ✅ CONVERSATION SAVED SUCCESSFULLY")
+            logger.info(f"[ConvService]    UUID: {record.uuid}")
+            logger.info(f"[ConvService]    DB ID: {record.id}")
+            logger.info(f"[ConvService]    Call ID: {call_id}")
+            logger.info(f"[ConvService]    Text: {len(conversation_text)} chars")
+            logger.info(f"[ConvService]    Turns: {total_turns}")
+            
             return record
             
         except Exception as e:
-            db.session.rollback()
-            logger.error(f"✗ Error saving conversation: {e}", exc_info=True)
+            logger.error(f"[ConvService] ❌ ERROR SAVING CONVERSATION")
+            logger.error(f"[ConvService]    Exception: {str(e)}")
+            logger.error(f"[ConvService]    Type: {type(e).__name__}")
+            logger.error(f"[ConvService]    Call ID: {call_id}")
+            logger.error(f"[ConvService]    Text length: {len(conversation_text) if conversation_text else 0}")
+            
+            import traceback
+            logger.error(f"[ConvService]    Traceback:\n{traceback.format_exc()}")
+            
+            try:
+                db.session.rollback()
+                logger.info(f"[ConvService] 🔄 Session rolled back")
+            except:
+                pass
+            
             return None
     
     @staticmethod
