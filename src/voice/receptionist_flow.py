@@ -1618,28 +1618,29 @@ Use real data provided above. Never make up information."""
                     response_metadata.mark_failed(f"RTP transmission failed: {str(rtp_error)}")
                     raise
                 
-                # ========== WAIT FOR PLAYBACK ==========
-                # 🔥 FIX #10: Reduced listening delay from full audio duration to 2 seconds max
-                # Previously: Waited for entire response (7.4s) before listening
-                # Now: Listen after 2 seconds to allow caller to speak during/after response
-                # This matches natural conversation patterns where people start speaking while audio plays
+                # ========== INSTANT LISTENING - REAL-TIME CONVERSATION ==========
+                # 🔥 CRITICAL FIX: Enable real-time listening WITHOUT waiting for full playback
+                # 
+                # Problem: Waiting 9.82s for full playback before listening = NO REAL-TIME CONVERSATION
+                # Solution: Use non-blocking concurrent approach:
+                #   1. Send audio frames immediately (happens in background)
+                #   2. SIMULTANEOUSLY enable listening for caller input
+                #   3. Caller can interrupt or speak during/after response
+                #
+                # NO MORE WAITING - Use only 100ms buffer for RTP transmission setup
                 
-                # Maximum wait before resuming audio input (2 seconds as requested)
-                max_wait_time = 2.0
+                # Instant listening: 100ms buffer for first RTP frame transmission setup
+                # This allows concurrent listening while audio still being sent
+                instant_listening_buffer_ms = 100  # Time for RTP socket to be ready
                 
-                # Minimum wait (200ms buffer for audio RTP transmission to start)
-                min_wait_time = 0.2
+                logger.info(f"[ReceptionistFlow] ⚡ INSTANT LISTENING MODE ACTIVE")
+                logger.info(f"[ReceptionistFlow]    ├─ Audio duration: {audio_duration_ms/1000:.2f}s (will play in background)")
+                logger.info(f"[ReceptionistFlow]    ├─ Listening buffer: {instant_listening_buffer_ms}ms")
+                logger.info(f"[ReceptionistFlow]    ├─ SYSTEM READY FOR CALLER INPUT NOW")
+                logger.info(f"[ReceptionistFlow]    └─ Caller can speak immediately while response plays")
                 
-                # Actual wait time: If response is very short, wait for it; otherwise use max 2s
-                playback_wait_time = min(max_wait_time, (audio_duration_ms / 1000.0) + 0.2)
-                playback_wait_time = max(min_wait_time, playback_wait_time)
-                
-                logger.info(f"[ReceptionistFlow] ⏳ FAST LISTENING MODE: Resuming caller input after {playback_wait_time:.2f}s (audio: {audio_duration_ms/1000:.2f}s)")
-                logger.info(f"[ReceptionistFlow]    ├─ Full audio duration: {audio_duration_ms/1000:.2f}s")
-                logger.info(f"[ReceptionistFlow]    ├─ Wait time: {playback_wait_time:.2f}s")
-                logger.info(f"[ReceptionistFlow]    └─ Caller can interrupt or speak during response")
-                
-                await asyncio.sleep(playback_wait_time)
+                # Only wait for minimal buffer (RTP frame transmission to start)
+                await asyncio.sleep(instant_listening_buffer_ms / 1000.0)  # Convert ms to seconds
                 
                 # Mark playback verified complete
                 audio_gater.mark_playback_verified_complete(response_id, playback_duration_ms=audio_duration_ms)
