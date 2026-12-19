@@ -1,0 +1,388 @@
+================================================================================
+APOLLO HEALTHCARE VOICE BOT - CENTRALIZED CONVERSATION PIPELINE
+After Implementation (December 18, 2026)
+================================================================================
+
+INCOMING CALL FLOW
+==================
+
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                       1. INCOMING CALL (Asterisk ARI)                       │
+│                                                                             │
+│  Event: StasisStart                                                         │
+│  Call ID: 1797595463.1736767                                               │
+│  DNID: 1800234567 → Tenant ID: 1 (Apollo Healthcare)                       │
+└─────────────────────────────────────────────────────────────────────────────┘
+                                    ↓
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                   2. CALL HANDLER - Initialization                          │
+│  File: src/handlers/call_handler.py                                        │
+│                                                                             │
+│  Actions:                                                                   │
+│  ✓ Answer channel                                                           │
+│  ✓ Create Redis session (TTL: 3600s)                                        │
+│  ✓ Create call log record                                                   │
+│  ✓ Setup audio bridge (RTP)                                                │
+│  ✓ Play DTMF menu (English/Hindi/Bengali)                                  │
+└─────────────────────────────────────────────────────────────────────────────┘
+                                    ↓
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                     3. DTMF LANGUAGE SELECTION                              │
+│  File: src/handlers/dtmf_selection_flow.py                                 │
+│                                                                             │
+│  DTMF Menu:                                                                 │
+│  "Press 1 for English, 2 for Hindi, 3 for Bengali"                         │
+│                                                                             │
+│  Caller presses: 1                                                          │
+│  Result: Language locked in session (en)                                    │
+└─────────────────────────────────────────────────────────────────────────────┘
+                                    ↓
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                MAIN CONVERSATION LOOP (Repeats for each turn)              │
+│         File: src/handlers/conversation_orchestrator.py                     │
+└─────────────────────────────────────────────────────────────────────────────┘
+
+                              Turn #1, Turn #2, ...
+                                      │
+                                      ↓
+    ┌───────────────────────────────────────────────────────────────┐
+    │ STEP 1: Wait for Complete Utterance                           │
+    │ ─────────────────────────────────────────────────────────────│
+    │ File: conversation_orchestrator.py::_wait_for_complete_utterance
+    │                                                              │
+    │ Actions:                                                     │
+    │ 1. Accumulate audio frames from RTP stream                   │
+    │ 2. Detect speech activity (VAD)                              │
+    │ 3. Wait for 800ms of silence                                 │
+    │ 4. Return complete audio buffer                              │
+    │                                                              │
+    │ Min Speech: 300ms (config: SilenceDetectionConfig)           │
+    │ Silence Timeout: 800ms (reduced from 1200ms)                 │
+    │ Max Utterance: 15s (safety fallback)                         │
+    └───────────────────────────────────────────────────────────────┘
+                                    ↓
+    ┌───────────────────────────────────────────────────────────────┐
+    │ STEP 2: Transcribe Audio                                      │
+    │ ─────────────────────────────────────────────────────────────│
+    │ File: conversation_orchestrator.py::_transcribe_utterance    │
+    │                                                              │
+    │ Actions:                                                     │
+    │ 1. Call Sarvam STT API                                        │
+    │ 2. Validate confidence > 0.75                                │
+    │ 3. Apply transcript validation (3-tier)                      │
+    │                                                              │
+    │ Result: "I want to book a blood test"                        │
+    │ Confidence: 0.87                                             │
+    │ Valid: ✓ Yes                                                 │
+    └───────────────────────────────────────────────────────────────┘
+                                    ↓
+    ┌───────────────────────────────────────────────────────────────┐
+    │ STEP 2.5: CHECK BOOKING LOCK ★ NEW FIX ★                    │
+    │ ─────────────────────────────────────────────────────────────│
+    │ File: conversation_orchestrator.py (Lines 310-355)          │
+    │                                                              │
+    │ ✅ Check if session.booking_lock == TRUE                     │
+    │                                                              │
+    │ IF booking_lock is TRUE:                                     │
+    │   ├─ Check if caller input is booking-related                │
+    │   ├─ If NOT booking-related:                                 │
+    │   │  ├─ Play: "Please complete your booking first"           │
+    │   │  ├─ Repeat: Pending booking question                     │
+    │   │  └─ CONTINUE (don't process enquiry)                     │
+    │   └─ If booking-related: proceed to STEP 3                   │
+    │                                                              │
+    │ Example:                                                     │
+    │   Bot: "Which date would you prefer?"                        │
+    │   Caller: "How much is CBC?"  ← External enquiry!            │
+    │   Bot: "Please complete your booking first. When would..."   │
+    │                                                              │
+    │ RESULT: Booking lock prevents interruption ✓                 │
+    └───────────────────────────────────────────────────────────────┘
+                                    ↓
+    ┌───────────────────────────────────────────────────────────────┐
+    │ STEP 3: UNIFIED INTENT ROUTING ★ FIX 1 ★                    │
+    │ ─────────────────────────────────────────────────────────────│
+    │ File: src/routing/unified_intent_router.py                   │
+    │ Class: UnifiedIntentRouter                                   │
+    │                                                              │
+    │ ✅ Pure routing (no response generation)                     │
+    │ ✅ NOT calling ConversationManager.process_message()         │
+    │ ✅ Calling Groq LLM directly for classification              │
+    │                                                              │
+    │ Actions:                                                     │
+    │ 1. Check early patterns (keywords: "book", "appointment")    │
+    │ 2. Retrieve ChromaDB context                                 │
+    │ 3. Call Groq LLM:                                            │
+    │    "Classify this into one of: greeting, package_information
+    │     test_information, book_test, etc."                       │
+    │ 4. Parse JSON response                                       │
+    │ 5. Return routing decision ONLY                              │
+    │                                                              │
+    │ Input: "I want to book a blood test"                         │
+    │ Output: {                                                    │
+    │   "intent": "book_test",                                     │
+    │   "confidence": 0.95,                                        │
+    │   "workflow_type": "booking_workflow",                       │
+    │   "response_strategy": "start_booking",                      │
+    │   "entities": {"service": "blood_test"},                     │
+    │   "missing_information": []                                  │
+    │ }                                                            │
+    │                                                              │
+    │ RESULT: Clear routing decision, no response yet ✓            │
+    └───────────────────────────────────────────────────────────────┘
+                                    ↓
+    ┌───────────────────────────────────────────────────────────────┐
+    │ STEP 4: ROUTE BY WORKFLOW TYPE                                │
+    │ ─────────────────────────────────────────────────────────────│
+    │ File: src/voice/receptionist_flow.py                         │
+    │                                                              │
+    │ IF workflow_type == "booking_workflow":                      │
+    │   └─ Call BookingWorkflowOrchestrator                        │
+    │                                                              │
+    │ ELSE:                                                        │
+    │   └─ Call ConversationManager (response generation)          │
+    └───────────────────────────────────────────────────────────────┘
+                            ↙                   ↘
+              BOOKING WORKFLOW              GENERAL CONVERSATION
+              (if Intent = book_test)        (if Intent = inquiry)
+
+
+BOOKING WORKFLOW BRANCH
+=======================
+
+    ┌───────────────────────────────────────────────────────────────┐
+    │ BOOKING: Initialize Session                                   │
+    │ ─────────────────────────────────────────────────────────────│
+    │ File: src/services/booking_workflow_orchestrator.py          │
+    │ Function: initialize_booking_session()                       │
+    │                                                              │
+    │ Actions:                                                     │
+    │ 1. ✅ SET booking_lock = TRUE in session                     │
+    │ 2. Lookup patient by phone                                   │
+    │ 3. Determine: existing or new patient                        │
+    │ 4. Set initial phase: SERVICE_SELECTION                      │
+    │                                                              │
+    │ RESULT: Booking is now protected from interruption ✓         │
+    └───────────────────────────────────────────────────────────────┘
+                                    ↓
+    ┌───────────────────────────────────────────────────────────────┐
+    │ BOOKING: Multi-turn Field Collection                          │
+    │ ─────────────────────────────────────────────────────────────│
+    │ File: src/services/booking_workflow_orchestrator.py          │
+    │ Function: process_caller_response()                          │
+    │                                                              │
+    │ Phases:                                                      │
+    │ Phase 1: SERVICE_SELECTION (which test/package?)             │
+    │ Phase 2: PATIENT_INFO (name, age, gender if new)             │
+    │ Phase 3: DATE_SELECTION (which date?)                        │
+    │ Phase 4: TIME_SELECTION (which time slot?)                   │
+    │ Phase 5: COLLECTION_MODE (home or center?)                   │
+    │ Phase 6: ADDRESS (if home collection)                        │
+    │ Phase 7: CONFIRMATION (review and confirm)                   │
+    │ Phase 8: BOOKING_COMPLETE (success!)                         │
+    │                                                              │
+    │ Each phase: Ask one question, extract one field              │
+    │ Until all required fields collected                          │
+    └───────────────────────────────────────────────────────────────┘
+                                    ↓
+    ┌───────────────────────────────────────────────────────────────┐
+    │ BOOKING: Persist to Database (Atomic) ★ FIX 3,4,5 ★          │
+    │ ─────────────────────────────────────────────────────────────│
+    │ File: src/services/booking_persistence_service.py            │
+    │ Function: persist_complete_booking()                         │
+    │                                                              │
+    │ ★ FIX 3: Updated database schema with tenant_id              │
+    │ ★ FIX 4: DB verification after commit                        │
+    │ ★ FIX 5: Use actual saved data in confirmation               │
+    │                                                              │
+    │ Atomic Transaction:                                          │
+    │ 1. Lookup/create patient (if new)                            │
+    │ 2. Verify slot availability (FOR UPDATE lock)                │
+    │ 3. Create booking record                                     │
+    │ 4. Create booking items                                      │
+    │ 5. Reserve slot (increment booked count)                     │
+    │ 6. Update call log                                           │
+    │ 7. COMMIT (all or nothing)                                   │
+    │                                                              │
+    │ ✅ FIX 5: After COMMIT, query actual saved booking from DB   │
+    │    └─ Verify booking exists                                  │
+    │    └─ Verify slot was updated                                │
+    │    └─ Verify amounts match                                   │
+    │                                                              │
+    │ RESULT: Booking safely persisted ✓                           │
+    └───────────────────────────────────────────────────────────────┘
+                                    ↓
+    ┌───────────────────────────────────────────────────────────────┐
+    │ BOOKING: Generate Confirmation (from DB, not memory)          │
+    │ ─────────────────────────────────────────────────────────────│
+    │ File: src/services/booking_workflow_orchestrator.py          │
+    │ Function: generate_confirmation_message()                    │
+    │                                                              │
+    │ ✅ Uses actual saved data from database query (FIX 5)        │
+    │ ✅ Includes: booking_ref, patient_name, service, amount,     │
+    │             date, time, collection_mode, address             │
+    │ ✅ Multilingual (English/Hindi/Bengali)                      │
+    │                                                              │
+    │ Example:                                                     │
+    │ "Your booking has been confirmed successfully!               │
+    │  Reference: APL-1-ABC123DE                                   │
+    │  Patient: Rajesh Kumar                                       │
+    │  Service: CBC Test                                           │
+    │  Amount: ₹299                                                │
+    │  Date: 18-Dec-2026                                           │
+    │  Time: 09:00 AM                                              │
+    │  Collection: Home                                            │
+    │  Address: 42 Main Street, Bangalore"                         │
+    │                                                              │
+    │ RESULT: Accurate confirmation ready ✓                        │
+    └───────────────────────────────────────────────────────────────┘
+                                    ↓
+    ┌───────────────────────────────────────────────────────────────┐
+    │ BOOKING: Export to Google Sheets (8 columns only) ★ FIX 2 ★  │
+    │ ─────────────────────────────────────────────────────────────│
+    │ File: src/services/google_sheets_booking_exporter.py         │
+    │ Function: export_booking()                                   │
+    │                                                              │
+    │ ★ FIX 2: Verified 8-column export (no changes needed)        │
+    │                                                              │
+    │ Columns exported:                                            │
+    │ 1. Booking Reference (APL-1-ABC123DE)                        │
+    │ 2. Patient Name (Rajesh Kumar)                               │
+    │ 3. Service Name (CBC Test)                                   │
+    │ 4. Total Amount (₹299)                                       │
+    │ 5. Date (18-Dec-2026)                                        │
+    │ 6. Time (09:00)                                              │
+    │ 7. Collection Mode (Home)                                    │
+    │ 8. Collection Address (42 Main Street)                       │
+    │                                                              │
+    │ RESULT: Clean 8-column export ✓                              │
+    └───────────────────────────────────────────────────────────────┘
+                                    ↓
+    ┌───────────────────────────────────────────────────────────────┐
+    │ BOOKING: TTS Synthesis & Playback                             │
+    │ ─────────────────────────────────────────────────────────────│
+    │ File: src/voice/receptionist_flow.py                         │
+    │ Function: _synthesize_and_send()                             │
+    │                                                              │
+    │ Actions:                                                     │
+    │ 1. Call Sarvam TTS (convert confirmation to speech)          │
+    │ 2. Gate audio input (prevent echo)                           │
+    │ 3. Send audio via RTP to Asterisk                            │
+    │ 4. Wait for playback complete                                │
+    │ 5. Ungate audio input                                        │
+    │                                                              │
+    │ RESULT: Confirmation played to caller ✓                      │
+    └───────────────────────────────────────────────────────────────┘
+                                    ↓
+    ┌───────────────────────────────────────────────────────────────┐
+    │ BOOKING: Release Lock & Resume Normal Conversation            │
+    │ ─────────────────────────────────────────────────────────────│
+    │ File: src/handlers/conversation_orchestrator.py              │
+    │                                                              │
+    │ Actions:                                                     │
+    │ ✅ SET booking_lock = FALSE in session                       │
+    │ Ask: "Is there anything else I can help you with?"          │
+    │                                                              │
+    │ If caller asks about tests now:                              │
+    │   → Will be processed as general enquiry                     │
+    │   → Will NOT be blocked by booking lock                      │
+    │                                                              │
+    │ RESULT: Booking is now unlocked ✓                            │
+    └───────────────────────────────────────────────────────────────┘
+
+
+GENERAL CONVERSATION BRANCH
+============================
+
+    ┌───────────────────────────────────────────────────────────────┐
+    │ CONVERSATION: Call ConversationManager (Response Generation)  │
+    │ ─────────────────────────────────────────────────────────────│
+    │ File: src/llm/orchestrator.py                                │
+    │ Class: ConversationManager                                   │
+    │ Function: process_message()                                  │
+    │                                                              │
+    │ Actions:                                                     │
+    │ 1. Retrieve ChromaDB context (packages, tests, FAQ)          │
+    │ 2. Build system prompt with knowledge base                   │
+    │ 3. Call Groq LLM with tools:                                 │
+    │    - search_similar_tests                                    │
+    │    - search_similar_packages                                 │
+    │    - get_test_price                                          │
+    │    - get_package_info                                        │
+    │ 4. LLM can call tools to get actual data                      │
+    │ 5. Generate natural response                                 │
+    │ 6. Return response text                                      │
+    │                                                              │
+    │ Example:                                                     │
+    │   Input: "What packages do you have?"                        │
+    │   ChromaDB Context: [package data...]                        │
+    │   LLM Output: "We have Executive, Premium, and Platinum      │
+    │                packages starting from ₹5000..."              │
+    │ RESULT: Natural response ready ✓                             │
+    └───────────────────────────────────────────────────────────────┘
+                                    ↓
+    ┌───────────────────────────────────────────────────────────────┐
+    │ CONVERSATION: TTS Synthesis & Playback                        │
+    │ ─────────────────────────────────────────────────────────────│
+    │ (Same as booking workflow)                                   │
+    │ Play response to caller                                      │
+    └───────────────────────────────────────────────────────────────┘
+
+
+END OF TURN
+===========
+
+    ┌───────────────────────────────────────────────────────────────┐
+    │ Save conversation turn to database                            │
+    │ Save updated session to Redis                                │
+    │ Increment turn counter                                       │
+    │ ↓ LOOP BACK to STEP 1 for next turn                          │
+    └───────────────────────────────────────────────────────────────┘
+
+
+KEY IMPROVEMENTS IN THIS ARCHITECTURE
+======================================
+
+1. ★ Circular Dependency FIXED (FIX 1)
+   Before: UnifiedIntentRouter → ConversationManager → UnifiedIntentRouter
+   After:  UnifiedIntentRouter (pure routing) → Groq
+           ConversationManager (response generation) → Groq + ChromaDB
+
+2. ★ Booking Lock IMPLEMENTED (FIX 2)
+   New Step 2.5 blocks external enquiries during booking workflow
+   Prevents: Caller asking about tests → Bot answering → Lost booking
+
+3. ★ Database Schema Updated (FIX 3)
+   Added: tenant_id, uhid, mobile_e164, active fields
+   Result: Multi-tenant isolation, proper patient tracking
+
+4. ★ Booking Verification Added (FIX 4)
+   After DB commit: Query actual booking record
+   Result: No false success announcements
+
+5. ★ Google Sheets Verified (FIX 5)
+   Confirmed: Exactly 8 columns exported (no changes needed)
+   Result: Clean, organized export
+
+================================================================================
+OVERALL FLOW SUMMARY
+====================
+
+Call comes in
+  ↓
+Initialize session & language selection
+  ↓
+Main loop (each turn):
+  1. Wait for utterance
+  2. Transcribe
+  3. CHECK BOOKING LOCK ← New fix prevents interruption
+  4. Route intent (UnifiedIntentRouter) ← Pure routing
+  5. Process by workflow:
+     - Booking: Collect fields → Persist to DB → Verify saved data → Confirm
+     - General: Call LLM → Get response → Play
+  6. Play response
+  7. Resume listening
+
+Result: Single, clean, centralized conversation pipeline ✅
+
+================================================================================

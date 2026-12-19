@@ -127,7 +127,10 @@ PATIENT_SCHEMA = {
     'table': 'patients',
     'columns': [
         {'name': 'id', 'type': 'INTEGER', 'primary_key': True},
-        {'name': 'phone', 'type': 'VARCHAR(20)', 'unique': True, 'nullable': False},
+        {'name': 'tenant_id', 'type': 'INTEGER', 'foreign_key': 'tenants.id', 'nullable': False},  # 🔥 ADDED for multi-tenant isolation
+        {'name': 'uhid', 'type': 'VARCHAR(50)', 'unique': True},  # 🔥 ADDED patient unique ID
+        {'name': 'phone', 'type': 'VARCHAR(20)', 'nullable': False},  # Legacy field (kept for backward compat)
+        {'name': 'mobile_e164', 'type': 'VARCHAR(20)'},  # 🔥 ADDED E164 format phone for standardization
         {'name': 'name', 'type': 'VARCHAR(255)', 'nullable': False},
         {'name': 'age', 'type': 'INTEGER'},
         {'name': 'gender', 'type': 'CHAR(1)'},
@@ -135,10 +138,11 @@ PATIENT_SCHEMA = {
         {'name': 'address', 'type': 'TEXT'},
         {'name': 'pin_code', 'type': 'VARCHAR(10)'},
         {'name': 'city', 'type': 'VARCHAR(100)'},
+        {'name': 'active', 'type': 'BOOLEAN', 'default': True},  # 🔥 ADDED for soft delete
         {'name': 'created_at', 'type': 'TIMESTAMP', 'default': 'CURRENT_TIMESTAMP'},
         {'name': 'updated_at', 'type': 'TIMESTAMP', 'default': 'CURRENT_TIMESTAMP'},
     ],
-    'description': 'Patient records'
+    'description': 'Patient records with multi-tenant isolation'
 }
 
 CALL_LOG_SCHEMA = {

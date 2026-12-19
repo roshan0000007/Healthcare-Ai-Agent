@@ -574,6 +574,31 @@ class BookingWorkflowOrchestrator:
                 logger.info(f"[BookingOrch]    Slot: {manager.state.slot_id}")
                 logger.info(f"[BookingOrch]    Total: ₹{manager.state.selected_service_price}")
                 
+                # 🔥 VERIFICATION: Query actual saved booking from DB to ensure commit succeeded
+                try:
+                    from ..models import Booking, Patient, Slot, Test, Package
+                    
+                    # Query actual booking from DB
+                    booking = Booking.query.filter_by(id=result.booking_id, tenant_id=manager.state.tenant_id).first()
+                    if booking:
+                        logger.info(f"[BookingOrch] ✅ Booking verified in DB: {booking.booking_ref}")
+                        logger.info(f"[BookingOrch]    DB Patient ID: {booking.patient_id}")
+                        logger.info(f"[BookingOrch]    DB Slot ID: {booking.slot_id}")
+                        logger.info(f"[BookingOrch]    DB Amount: ₹{booking.total_amount}")
+                        logger.info(f"[BookingOrch]    DB Status: {booking.status}")
+                        
+                        # Verify slot was updated
+                        slot = Slot.query.get(booking.slot_id)
+                        if slot:
+                            logger.info(f"[BookingOrch] ✅ Slot verified in DB:")
+                            logger.info(f"[BookingOrch]    Booked count: {slot.booked_count}/{slot.available_count}")
+                    else:
+                        logger.error(f"[BookingOrch] ❌ WARNING: Booking not found in DB after commit!")
+                        logger.error(f"[BookingOrch]    Booking ID: {result.booking_id}")
+                        logger.error(f"[BookingOrch]    This should NOT happen if DB commit succeeded!")
+                except Exception as verify_error:
+                    logger.error(f"[BookingOrch] ⚠️  Could not verify booking in DB: {verify_error}")
+                
                 manager.advance_phase(BookingPhase.BOOKING_COMPLETE)
                 
                 # ===== STEP 4: Log booking completion =====

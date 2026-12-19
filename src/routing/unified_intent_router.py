@@ -183,30 +183,72 @@ class UnifiedIntentRouter:
                 caller_input, language, conversation_history or []
             )
             
-            # Step 5: Call LLM for structured decision
+            # Step 5: Call LLM for structured decision (ROUTING ONLY - NOT RESPONSE GENERATION)
             logger.info(f"[UnifiedRouter] 🤖 Calling LLM for unified decision...")
             try:
-                from ..llm.orchestrator import ConversationManager
+                # 🔥 PHASE 10 FIX: Call Groq LLM directly for routing decision
+                # Do NOT call ConversationManager here - that causes circular dependency
+                # ConversationManager is for RESPONSE GENERATION, not routing
+                from groq import Groq
+                from ..config import GROQ_API_KEY, GROQ_MODEL
                 
-                llm_response_dict = ConversationManager.process_message(
-                    call_id=call_id or "unified_routing",
-                    tenant_id=tenant_id,
-                    language=language,
-                    caller_text=caller_input,
-                    conversation_history=conversation_history or [],
-                    system_prompt=system_prompt,
-                    routing_context={
-                        "user_prompt_override": user_prompt,  # 🔥 Pass user prompt via routing_context for compatibility
-                        "workflow_type": "routing_decision",
-                        "skip_acknowledgment": True,
-                    }
-                )
+                # Build history context from conversation
+                history_context = ""
+                if conversation_history:
+                    history_lines = []
+                    for turn in conversation_history[-5:]:  # Last 5 turns for context
+                        speaker = turn.get('speaker', 'assistant')
+                        text = turn.get('text', '').strip()
+                        if text:
+                            history_lines.append(f"{speaker}: {text}")
+                    if history_lines:
+                        history_context = "\n\nConversation history:\n" + "\n".join(history_lines)
                 
-                # Extract TTS text from response dict
-                llm_response = llm_response_dict.get('tts_text') if isinstance(llm_response_dict, dict) else llm_response_dict
-                logger.info(f"[UnifiedRouter] ✅ LLM response received: {len(llm_response or '')} chars")
+                # Complete prompt for LLM
+                complete_prompt = f"""{system_prompt}
+
+User request: {user_prompt}{history_context}
+
+Respond with ONLY a JSON object (no markdown, no quotes around JSON, no explanation):
+{{
+  "intent": "<one of: greeting, test_information, test_price, test_preparation, package_information, book_test, book_package, book_appointment, cancel_booking, reschedule_booking, home_collection, centre_information, radiology_information, general_healthcare_query, escalate, unknown>",
+  "confidence": <0.0 to 1.0>,
+  "service_category": "<pathology or radiology or opd or null>",
+  "workflow_type": "<booking_workflow or information_workflow or general_conversation or null>",
+  "response_strategy": "<retrieve_and_answer or start_booking or continue_booking or ask_clarification or escalate_to_human or direct_response>",
+  "entities": {{"key": "value"}},
+  "missing_information": []
+}}
+"""
+                
+                # Call Groq API directly
+                groq_client = Groq(api_key=GROQ_API_KEY)
+                llm_response = ""
+                
+                try:
+                    completion = groq_client.chat.completions.create(
+                        model=GROQ_MODEL or "openai/gpt-oss-20b",
+                        messages=[
+                            {"role": "user", "content": complete_prompt}
+                        ],
+                        temperature=0.3,
+                        max_tokens=200,
+                        timeout=5,
+                    )
+                    llm_response = completion.choices[0].message.content.strip()
+                    logger.info(f"[UnifiedRouter] ✅ LLM response received: {len(llm_response)} chars")
+                except Exception as groq_error:
+                    logger.error(f"[UnifiedRouter] ❌ Groq API call failed: {groq_error}")
+                    # Fallback to safe default
+                    llm_response = json.dumps({
+                        "intent": "unknown",
+                        "confidence": 0.0,
+                        "workflow_type": "general_conversation",
+                        "response_strategy": "ask_clarification",
+                    })
+                    
             except Exception as llm_error:
-                logger.error(f"[UnifiedRouter] ❌ LLM call failed: {llm_error}")
+                logger.error(f"[UnifiedRouter] ❌ LLM initialization failed: {llm_error}")
                 llm_response = None
             
             # Step 6: Parse LLM response into UnifiedIntentDecision

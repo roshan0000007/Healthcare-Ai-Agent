@@ -194,6 +194,54 @@ async def start_conversation_orchestrator(call_id: str, language: str = "en") ->
                 
                 logger.info(f"[ConvOrch] ✅ Query is clear enough to process (ambiguity: {query_analysis.ambiguity_score:.2f})")
                 
+                # ========== STEP 2.5: CHECK BOOKING LOCK ← NEW FIX ==========
+                # 🔥 BOOKING LOCK: Prevent external enquiries from interrupting active booking
+                try:
+                    from ..session_manager import get_call_session
+                    session = get_call_session(call_id)
+                    booking_lock = False
+                    
+                    if session and hasattr(session, 'call_session') and session.call_session:
+                        booking_state = getattr(session.call_session, 'booking_state', None)
+                        booking_lock = getattr(session.call_session, 'booking_lock', False)
+                        
+                        logger.info(f"[ConvOrch] 🔒 Booking lock check:")
+                        logger.info(f"[ConvOrch]    ├─ booking_lock: {booking_lock}")
+                        logger.info(f"[ConvOrch]    ├─ booking_state: {booking_state is not None}")
+                        logger.info(f"[ConvOrch]    └─ caller input: '{stt_result[:40]}...'")
+                        
+                        if booking_lock and booking_state:
+                            # 🔥 BOOKING IS ACTIVE - Check if response is booking-related
+                            # Extract intent from early patterns to determine if booking-related
+                            booking_keywords = ['date', 'time', 'slot', 'mode', 'address', 'home', 'center', 'centre', 'confirm', 'yes', 'no']
+                            is_booking_response = any(kw in stt_result.lower() for kw in booking_keywords)
+                            
+                            if not is_booking_response:
+                                # 🔥 NON-BOOKING QUERY DURING BOOKING - BLOCK IT
+                                logger.warning(f"[ConvOrch] 🔒 BOOKING LOCK ACTIVE: Blocking external enquiry")
+                                logger.warning(f"[ConvOrch]    ├─ Query: '{stt_result}'")
+                                logger.warning(f"[ConvOrch]    └─ Reason: Booking in progress, cannot interrupt")
+                                
+                                # Play booking reminder
+                                await receptionist._synthesize_and_send(
+                                    "Please complete your current booking first. I will help you with your other questions after the booking is confirmed.",
+                                    purpose="booking_reminder"
+                                )
+                                
+                                # Repeat the pending booking question
+                                # Get current pending question from booking state
+                                pending_question = getattr(booking_state, 'pending_question', 'What information do you need help with?')
+                                await receptionist._synthesize_and_send(
+                                    pending_question,
+                                    purpose="booking_question"
+                                )
+                                
+                                logger.info(f"[ConvOrch] 🔒 Booking lock enforced, looping back to listen")
+                                continue  # Resume listening without processing enquiry
+                except Exception as lock_check_error:
+                    logger.error(f"[ConvOrch] ⚠️  Booking lock check failed: {lock_check_error}")
+                    # Continue normally if lock check fails
+                
                 try:
                     # 🔥 PHASE 4: Try to use UNIFIED INTENT ROUTER (if available)
                     # Fallback to existing routing if module not deployed yet
