@@ -466,6 +466,7 @@ async def _wait_for_complete_utterance(call_id: str, stt_manager, min_speech_ms:
         logger.info(f"[ConvOrch]    ├─ Min speech: {min_speech_ms}ms")
         logger.info(f"[ConvOrch]    ├─ Silence timeout: {silence_timeout_ms}ms (between words/sentences)")
         logger.info(f"[ConvOrch]    ├─ Max duration: {max_utterance_ms}ms (safety fallback)")
+        logger.info(f"[ConvOrch]    ├─ Pre-roll buffer: 200ms (to preserve speech start)")
         logger.info(f"[ConvOrch]    └─ Strategy: Accumulate audio until {silence_timeout_ms}ms of silence detected")
         
         while True:

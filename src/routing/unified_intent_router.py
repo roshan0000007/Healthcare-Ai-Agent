@@ -188,7 +188,7 @@ class UnifiedIntentRouter:
             try:
                 from ..llm.orchestrator import ConversationManager
                 
-                llm_response = await ConversationManager.process_message(
+                llm_response_dict = ConversationManager.process_message(
                     call_id=call_id or "unified_routing",
                     tenant_id=tenant_id,
                     language=language,
@@ -202,6 +202,8 @@ class UnifiedIntentRouter:
                     }
                 )
                 
+                # Extract TTS text from response dict
+                llm_response = llm_response_dict.get('tts_text') if isinstance(llm_response_dict, dict) else llm_response_dict
                 logger.info(f"[UnifiedRouter] ✅ LLM response received: {len(llm_response or '')} chars")
             except Exception as llm_error:
                 logger.error(f"[UnifiedRouter] ❌ LLM call failed: {llm_error}")

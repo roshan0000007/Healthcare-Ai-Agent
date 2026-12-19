@@ -1138,10 +1138,16 @@ You can provide general healthcare information and guidance:
 """
         
         # Prepare messages for LLM
+        # 🔥 FIX: Use user_prompt_override from routing_context if provided (for unified router)
+        user_message_text = caller_text
+        if routing_context and routing_context.get('user_prompt_override'):
+            user_message_text = routing_context['user_prompt_override']
+            logger.info(f"[ConversationManager] 🔀 Using user_prompt_override from routing_context")
+        
         # 🔥 FIX: Put system prompt in first message, don't use 'system' parameter
         messages = [
             {"role": "system", "content": system_prompt},
-            {"role": "user", "content": caller_text}
+            {"role": "user", "content": user_message_text}
         ]
         
         # Add conversation history (skip first if it's system message)
