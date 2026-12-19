@@ -110,10 +110,40 @@ class GoogleSheetsBookingExporter:
             # Check if headers already exist
             first_row = worksheet.row_values(1)
             
-            if first_row and len(first_row) > 0 and first_row[0]:
-                logger.info(f"[GSheetsInit] ℹ️  Headers already exist in row 1")
-                logger.info(f"[GSheetsInit]    First row has {len([x for x in first_row if x])} columns")
-                return True
+            # Get the required headers (8 columns)
+            required_headers = list(cls.FIELD_MAPPING.values())
+            
+            # Check if headers are correct (8 columns with correct names)
+            if first_row and len(first_row) > 0:
+                existing_headers = [h for h in first_row if h]  # Get non-empty headers
+                
+                # If headers exist but there are extra columns (35 columns), clean up
+                if len(existing_headers) > len(required_headers):
+                    logger.info(f"[GSheetsInit] 🧹 CLEANUP: Found {len(existing_headers)} columns, cleaning to 8 required columns only")
+                    
+                    # Clear all existing data
+                    worksheet.clear()
+                    logger.info(f"[GSheetsInit]    ✅ Cleared all existing data")
+                    
+                    # Add only the 8 required headers
+                    headers = required_headers
+                    worksheet.insert_rows([headers], 1)
+                    
+                    logger.info(f"[GSheetsInit] ✅ Cleaned up: 35 → 8 columns")
+                    for idx, header in enumerate(headers, 1):
+                        logger.info(f"[GSheetsInit]    {idx}. {header}")
+                    
+                    return True
+                
+                # If headers match the required 8 columns, all good
+                elif existing_headers == required_headers:
+                    logger.info(f"[GSheetsInit] ✅ Headers already correct (8 columns)")
+                    return True
+                else:
+                    logger.info(f"[GSheetsInit] ℹ️  Headers exist in row 1")
+                    logger.info(f"[GSheetsInit]    Existing: {len(existing_headers)} columns")
+                    logger.info(f"[GSheetsInit]    Required: {len(required_headers)} columns")
+                    return True
             
             # Prepare headers from FIELD_MAPPING (8 columns only)
             headers = list(cls.FIELD_MAPPING.values())

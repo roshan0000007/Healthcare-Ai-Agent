@@ -372,6 +372,13 @@ class BookingWorkflowOrchestrator:
                     manager.state.collection_pin = field_value
                     manager.advance_phase(BookingPhase.CONFIRMATION)
                 
+                # 🔥 AUTO-TRANSITION: Check if all fields are collected after this processing
+                # If get_next_field_to_collect returns None, all required fields are done
+                next_field_to_collect = manager.get_next_field_to_collect()
+                if next_field_to_collect is None and manager.state.phase == BookingPhase.CONFIRMATION:
+                    logger.info(f"[BookingOrch] ✅ ALL FIELDS COLLECTED - AUTO-TRANSITIONING CONFIRMATION → BOOKING_COMPLETE")
+                    manager.advance_phase(BookingPhase.BOOKING_COMPLETE)
+                
                 return True, next_field, {'field': next_field, 'value': field_value}
             
             except Exception as e:
