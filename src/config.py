@@ -706,30 +706,30 @@ class SilenceDetectionConfig:
     """
     
     # Silence timeout in milliseconds (when new audio arrives, timer resets)
-    # OPTIMIZED FOR INSTANT LISTENING (reduced delays):
-    # - After greeting completes, system listens instantly with minimal delay
-    # - After response completes, system ready for next query within 100-200ms
+    # OPTIMIZED FOR BACKGROUND NOISE FILTERING (FIX 3: Increased for better speaker isolation):
+    # - After greeting completes, system listens with longer pauses for natural speech
+    # - Increased from 350ms to 700-900ms to avoid cutting off natural pauses
     LANGUAGE_SILENCE_TIMEOUTS = {
-        'en': 350,      # English: 350ms (reduced from 450ms for instant response)
-        'hi': 500,      # Hindi: 500ms (reduced from 700ms for instant response)
-        'bn': 550,      # Bengali: 550ms (reduced from 750ms for instant response)
-        'ta': 500,      # Tamil: 500ms
-        'te': 500,      # Telugu: 500ms
-        'kn': 550,      # Kannada: 550ms
-        'mr': 500,      # Marathi: 500ms
-        'gu': 500,      # Gujarati: 500ms
-        'pa': 500,      # Punjabi: 500ms
+        'en': 700,      # English: 700ms (increased from 350ms for natural pauses)
+        'hi': 900,      # Hindi: 900ms (increased from 500ms for natural speech)
+        'bn': 900,      # Bengali: 900ms (increased from 550ms for natural speech)
+        'ta': 850,      # Tamil: 850ms
+        'te': 850,      # Telugu: 850ms
+        'kn': 900,      # Kannada: 900ms
+        'mr': 850,      # Marathi: 850ms
+        'gu': 850,      # Gujarati: 850ms
+        'pa': 850,      # Punjabi: 850ms
     }
     
     # Minimum speech duration before considering end-of-utterance
-    # OPTIMIZED FOR NOISE FILTERING (ignore background noise/voice):
-    # - Increased thresholds to filter out short bursts/background audio
-    # - Only valid speech (200+ ms) is processed
+    # OPTIMIZED FOR NOISE FILTERING (FIX 3: Increased to filter out background noise):
+    # - Increased to 300ms to filter out short bursts and background audio
+    # - Only valid speech (300+ ms) is processed, not noise spikes
     MIN_SPEECH_DURATION_MS = {
-        'en': 150,      # English: 150ms minimum (reduced from 200ms for instant start)
-        'hi': 200,      # Hindi: 200ms minimum (reduced from 250ms, still filters noise)
-        'bn': 200,      # Bengali: 200ms minimum
-        'default': 150
+        'en': 300,      # English: 300ms (increased from 150ms to filter noise)
+        'hi': 300,      # Hindi: 300ms (increased from 200ms)
+        'bn': 300,      # Bengali: 300ms (increased from 200ms)
+        'default': 300
     }
     
     # Maximum utterance duration (safety timeout)
