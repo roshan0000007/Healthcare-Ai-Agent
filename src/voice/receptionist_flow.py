@@ -1677,13 +1677,13 @@ Use real data provided above. Never make up information."""
                 # - Real-time responsiveness (responses should enable listening immediately)
                 
                 # Determine if this is initial greeting or regular response based on purpose parameter
-                is_initial_greeting = purpose in ("greeting", "opening_prompt")
+                is_initial_greeting = purpose in ("greeting", "opening_prompt", "booking_confirmation", "booking_error")
                 
                 if is_initial_greeting:
-                    # GREETING: Wait for full playback (don't interrupt greeting)
-                    # Caller needs to hear the complete greeting before providing input
+                    # GREETING/BOOKING_CONFIRMATION: Wait for full playback (don't interrupt)
+                    # Caller needs to hear the complete message before providing input
                     listening_buffer_ms = audio_duration_ms + 200  # Full audio + 200ms buffer
-                    logger.info(f"[ReceptionistFlow] 🎤 GREETING MODE: Waiting for full playback ({audio_duration_ms/1000:.2f}s)")
+                    logger.info(f"[ReceptionistFlow] 🎤 FULL MESSAGE MODE ({purpose}): Waiting for full playback ({audio_duration_ms/1000:.2f}s)")
                     logger.info(f"[ReceptionistFlow]    ├─ Full audio duration must complete")
                     logger.info(f"[ReceptionistFlow]    ├─ Then system will be ready for caller input")
                     logger.info(f"[ReceptionistFlow]    └─ Total wait: {listening_buffer_ms/1000:.2f}s")
