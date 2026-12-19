@@ -389,47 +389,31 @@ class ReceptionistFlow:
                             logger.info(f"[ReceptionistFlow]    ├─ Slot ID: {details.get('slot_id')}")
                             logger.info(f"[ReceptionistFlow]    └─ 📊 Database saved: patient, booking, booking_items, slot, call_log")
                             
-                            # 🔥 NEW: Export booking to Google Sheets
-                            logger.info(f"[ReceptionistFlow] 📊 Exporting booking to Google Sheets...")
+                            # 🔥 Export booking to Google Sheets (8 required columns only)
+                            logger.info(f"[ReceptionistFlow] 📊 Exporting booking to Google Sheets (8 columns)...")
                             try:
                                 from ..services.google_sheets_booking_exporter import GoogleSheetsBookingExporter
                                 
-                                # Prepare booking data for Google Sheets
+                                # Prepare booking data for Google Sheets - 8 REQUIRED COLUMNS ONLY
                                 sheets_data = {
-                                    'booking_id': details.get('booking_id'),
                                     'booking_ref': booking_ref,
-                                    'call_id': self.booking_manager.state.call_id,
-                                    'tenant_id': self.booking_manager.state.tenant_id,
-                                    'patient_id': details.get('patient_id'),
                                     'patient_name': self.booking_manager.state.patient_name,
-                                    'patient_phone': self.booking_manager.state.patient_phone or 'N/A',
-                                    'patient_age': self.booking_manager.state.patient_age,
-                                    'patient_gender': self.booking_manager.state.patient_gender,
-                                    'service_type': self.booking_manager.state.service_type,
-                                    'service_id': self.booking_manager.state.selected_service_id,
                                     'service_name': self.booking_manager.state.selected_service_name,
-                                    'service_price': self.booking_manager.state.selected_service_price,
+                                    'total_amount': details.get('total_amount', 0),
                                     'appointment_date': self.booking_manager.state.preferred_date,
                                     'appointment_time': self.booking_manager.state.preferred_time,
                                     'collection_mode': self.booking_manager.state.collection_mode,
-                                    'collection_center': self.booking_manager.state.collection_center or 'N/A',
                                     'collection_address': self.booking_manager.state.collection_address or 'N/A',
-                                    'collection_pin': self.booking_manager.state.collection_pin or 'N/A',
-                                    'total_amount': details.get('total_amount', 0),
-                                    'payment_status': 'Pending',
-                                    'booking_status': 'Confirmed',
-                                    'confirmation_sent': 'Yes',
-                                    'call_language': self.language,
-                                    'booking_created_at': datetime.utcnow().isoformat(),
-                                    'exported_at': datetime.utcnow().isoformat(),
                                 }
+                                
+                                logger.info(f"[ReceptionistFlow]    ├─ 📋 Columns to export: 8 (Ref, Patient, Service, Amount, Date, Time, Mode, Address)")
                                 
                                 # Export to Google Sheets
                                 exporter = GoogleSheetsBookingExporter()
                                 sheets_success = await exporter.export_booking(sheets_data)
                                 
                                 if sheets_success:
-                                    logger.info(f"[ReceptionistFlow] ✅ Google Sheets export successful")
+                                    logger.info(f"[ReceptionistFlow] ✅ Google Sheets export successful (8 columns)")
                                 else:
                                     logger.warning(f"[ReceptionistFlow] ⚠️  Google Sheets export failed (booking still saved in DB)")
                             except Exception as sheets_error:
