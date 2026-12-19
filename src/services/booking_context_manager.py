@@ -189,6 +189,196 @@ TONE: Professional, warm. E.g., "Let me confirm your booking details..."
         return enhanced_prompt
     
     @staticmethod
+    @staticmethod
+    def normalize_localized_text(text: str, language: str) -> Dict[str, Any]:
+        """
+        Convert localized numerals and time/date expressions to canonical values.
+        
+        🔥 Language-aware normalization supporting Hindi, Bengali, English, and Hinglish.
+        
+        Args:
+            text: Localized text (e.g., "सुबह दस बजे" or "शाम 6:30")
+            language: Language code ('en', 'hi', 'bn')
+            
+        Returns:
+            Dict with:
+            - 'canonical_number': Normalized number (int or None)
+            - 'canonical_time': Normalized time HH:MM (str or None)
+            - 'canonical_date': Normalized date YYYY-MM-DD (str or None)
+            - 'raw_localized_text': Original text for audit
+            - 'period': Time period (AM/PM for time)
+            - 'time_24h': 24-hour format time
+        """
+        import re
+        from datetime import datetime, timedelta
+        
+        result = {
+            'canonical_number': None,
+            'canonical_time': None,
+            'canonical_date': None,
+            'raw_localized_text': text,
+            'period': None,
+            'time_24h': None,
+            'extraction_method': None,
+        }
+        
+        logger.info(f"[Normalize] Processing '{text}' in language: {language}")
+        
+        try:
+            text_lower = text.lower().strip()
+            
+            # ========== HINDI DEVANAGARI NUMERALS & TEXT ==========
+            if language == 'hi':
+                # Hindi digit mapping (Devanagari)
+                hindi_digits = {
+                    '०': '0', '१': '1', '२': '2', '३': '3', '४': '4',
+                    '५': '5', '६': '6', '७': '7', '८': '8', '९': '9'
+                }
+                
+                # Hindi number words
+                hindi_numbers = {
+                    'शून्य': 0, 'एक': 1, 'दो': 2, 'तीन': 3, 'चार': 4,
+                    'पाँच': 5, 'पांच': 5, 'छः': 6, 'छ': 6, 'सात': 7,
+                    'आठ': 8, 'नौ': 9, 'दस': 10, 'ग्यारह': 11, 'बारह': 12,
+                    'तेरह': 13, 'चौदह': 14, 'पन्द्रह': 15, 'सोलह': 16,
+                    'सत्रह': 17, 'अठारह': 18, 'उन्नीस': 19, 'बीस': 20,
+                    'बाइस': 22, 'तीस': 30, 'चालीस': 40, 'पचास': 50,
+                    'साठ': 60, 'सत्तर': 70, 'अस्सी': 80, 'नब्बे': 90,
+                    'सौ': 100, 'हज़ार': 1000,
+                }
+                
+                # Convert Devanagari digits to ASCII
+                normalized = text
+                for hindi_digit, ascii_digit in hindi_digits.items():
+                    normalized = normalized.replace(hindi_digit, ascii_digit)
+                
+                # Try to extract numbers
+                number_match = re.search(r'\d+', normalized)
+                if number_match:
+                    result['canonical_number'] = int(number_match.group())
+                    result['extraction_method'] = 'hindi_digit_conversion'
+                    logger.info(f"[Normalize] ✅ Extracted Hindi digit: {result['canonical_number']}")
+                
+                # Try to extract number words
+                for word, num in hindi_numbers.items():
+                    if word.lower() in text_lower:
+                        result['canonical_number'] = num
+                        result['extraction_method'] = 'hindi_word'
+                        logger.info(f"[Normalize] ✅ Extracted Hindi number word '{word}': {num}")
+                        break
+                
+                # Time extraction for Hindi
+                # Patterns: "सुबह दस बजे", "दोपहर 3 बजे", "शाम 6:30 बजे", "रात 11 बजे"
+                time_period_map = {
+                    'रात': (None, 'night'),
+                    'आधी रात': (None, 'midnight'),
+                    'सुबह': (0, 'AM'),
+                    'दोपहर': (12, 'PM'),
+                    'शाम': (17, 'PM'),
+                    'संध्या': (18, 'evening'),
+                    'मध्यरात्रि': (None, 'midnight'),
+                }
+                
+                for period_word, (hour_offset, period_name) in time_period_map.items():
+                    if period_word in text_lower:
+                        result['period'] = period_name
+                        
+                        # Try to extract time with this period
+                        time_match = re.search(r'(\d{1,2}):?(\d{2})?', normalized)
+                        if time_match:
+                            hour = int(time_match.group(1))
+                            minute = int(time_match.group(2) or 0)
+                            
+                            # Adjust for AM/PM
+                            if hour_offset is not None:
+                                if hour < 12 and hour_offset == 12:
+                                    hour += 12
+                            
+                            result['canonical_time'] = f"{hour:02d}:{minute:02d}"
+                            result['time_24h'] = f"{hour:02d}:{minute:02d}"
+                            result['extraction_method'] = 'hindi_time_period'
+                            logger.info(f"[Normalize] ✅ Extracted Hindi time: {result['canonical_time']} ({result['period']})")
+                            break
+            
+            # ========== BENGALI NUMERALS & TEXT ==========
+            elif language == 'bn':
+                # Bengali digit mapping
+                bengali_digits = {
+                    '০': '0', '১': '1', '२': '2', '३': '3', '४': '4',
+                    '५': '5', '६': '6', '७': '7', '८': '8', '९': '9'
+                }
+                
+                # Convert Bengali digits to ASCII
+                normalized = text
+                for bengali_digit, ascii_digit in bengali_digits.items():
+                    normalized = normalized.replace(bengali_digit, ascii_digit)
+                
+                # Extract numbers
+                number_match = re.search(r'\d+', normalized)
+                if number_match:
+                    result['canonical_number'] = int(number_match.group())
+                    result['extraction_method'] = 'bengali_digit'
+                    logger.info(f"[Normalize] ✅ Extracted Bengali digit: {result['canonical_number']}")
+            
+            # ========== ENGLISH & HINGLISH ==========
+            # Extract numbers
+            if not result['canonical_number']:
+                number_match = re.search(r'\d+', text)
+                if number_match:
+                    result['canonical_number'] = int(number_match.group())
+                    result['extraction_method'] = 'ascii_digit'
+                    logger.info(f"[Normalize] ✅ Extracted ASCII digit: {result['canonical_number']}")
+            
+            # Extract times (HH:MM or H:MM or HHmm)
+            if not result['canonical_time']:
+                time_match = re.search(r'(\d{1,2}):?(\d{2})?', text)
+                if time_match:
+                    hour = int(time_match.group(1))
+                    minute = int(time_match.group(2) or 0)
+                    
+                    # Check for AM/PM/morning/evening/noon indicators
+                    has_pm = any(phrase in text_lower for phrase in ['pm', 'p.m.', 'afternoon', 'evening', 'night'])
+                    has_am = any(phrase in text_lower for phrase in ['am', 'a.m.', 'morning', 'सुबह', 'সকাল'])
+                    
+                    # Adjust if PM indicated and hour < 12
+                    if has_pm and hour < 12:
+                        hour += 12
+                    
+                    result['canonical_time'] = f"{hour:02d}:{minute:02d}"
+                    result['time_24h'] = f"{hour:02d}:{minute:02d}"
+                    result['period'] = 'PM' if has_pm else ('AM' if has_am else None)
+                    result['extraction_method'] = 'ascii_time'
+                    logger.info(f"[Normalize] ✅ Extracted time: {result['canonical_time']} ({result['period']})")
+            
+            # Extract dates (YYYY-MM-DD format or relative like "today", "tomorrow", "कल")
+            date_patterns = {
+                'today': 0,
+                'कल': 0,
+                'আজ': 0,
+                'tomorrow': 1,
+                'कल': 1,
+                'আগামীকাল': 1,
+                'day after tomorrow': 2,
+                'परसों': 2,
+                'পরের দিন': 2,
+            }
+            
+            for date_phrase, day_offset in date_patterns.items():
+                if date_phrase.lower() in text_lower:
+                    target_date = datetime.now() + timedelta(days=day_offset)
+                    result['canonical_date'] = target_date.strftime('%Y-%m-%d')
+                    result['extraction_method'] = 'relative_date'
+                    logger.info(f"[Normalize] ✅ Extracted relative date: {result['canonical_date']} ({date_phrase})")
+                    break
+            
+            logger.info(f"[Normalize] ✅ Normalization complete: {result}")
+            return result
+            
+        except Exception as e:
+            logger.error(f"[Normalize] ❌ Error normalizing text: {e}")
+            return result
+    
+    @staticmethod
     def extract_field_from_response(
         booking_manager: BookingStateManager,
         caller_response: str,
@@ -305,13 +495,24 @@ TONE: Professional, warm. E.g., "Let me confirm your booking details..."
                     return name
             
                 elif next_field == 'patient_age':
-                    # Extract number
+                    # 🔥 NEW: Use language-aware normalization first
+                    normalized = BookingContextManager.normalize_localized_text(
+                        caller_response, language
+                    )
+                    
+                    if normalized['canonical_number']:
+                        age = normalized['canonical_number']
+                        if 1 <= age <= 120:
+                            logger.info(f"[BookingExtract] Extracted age (via normalization): {age}")
+                            return age
+                    
+                    # Fallback: Extract using regex
                     import re
                     age_match = re.search(r'\d+', caller_response)
                     if age_match:
                         age = int(age_match.group())
                         if 1 <= age <= 120:
-                            logger.info(f"[BookingExtract] Extracted age: {age}")
+                            logger.info(f"[BookingExtract] Extracted age (fallback regex): {age}")
                             return age
             
                 elif next_field == 'patient_gender':
@@ -512,7 +713,16 @@ TONE: Professional, warm. E.g., "Let me confirm your booking details..."
                         return parsed_date
             
                 elif next_field == 'preferred_time':
-                    # Extract time HH:MM
+                    # 🔥 NEW: Use language-aware normalization first
+                    normalized = BookingContextManager.normalize_localized_text(
+                        caller_response, language
+                    )
+                    
+                    if normalized['canonical_time']:
+                        logger.info(f"[BookingExtract] Extracted time (via normalization): {normalized['canonical_time']}")
+                        return normalized['canonical_time']
+                    
+                    # Fallback: Extract time HH:MM using regex
                     import re
                     time_match = re.search(r'(\d{1,2}):?(\d{2})?', caller_response)
                     if time_match:
@@ -520,13 +730,13 @@ TONE: Professional, warm. E.g., "Let me confirm your booking details..."
                         minute = int(time_match.group(2) or 0)
                         
                         # Handle AM/PM
-                        if any(word in caller_lower for word in ['pm', 'evening', 'afternoon']):
+                        if any(word in caller_lower for word in ['pm', 'evening', 'afternoon', 'शाम', 'সন্ধ্যা']):
                             if hour < 12:
                                 hour += 12
                         
                         if 0 <= hour <= 23 and 0 <= minute <= 59:
                             time_str = f"{hour:02d}:{minute:02d}"
-                            logger.info(f"[BookingExtract] Extracted time: {time_str}")
+                            logger.info(f"[BookingExtract] Extracted time (fallback regex): {time_str}")
                             return time_str
             
                 elif next_field == 'collection_mode':

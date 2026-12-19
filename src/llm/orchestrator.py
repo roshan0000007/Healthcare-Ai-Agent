@@ -929,7 +929,25 @@ Remember: You are the voice of Apollo Healthcare. Every response should feel lik
         routing_context: Optional[Dict] = None,  # 🔥 NEW: Allow routing context override
         system_prompt: Optional[str] = None,  # 🔥 NEW: Allow external system prompt override
     ) -> Tuple[str, List[Dict]]:
-        """Process caller message and generate response with multi-turn context awareness"""
+        """Process caller message and generate response with multi-turn context awareness
+        
+        Args:
+            call_id: Unique call identifier
+            tenant_id: Tenant/organization ID
+            language: Call language (en/hi/bn)
+            caller_text: Transcribed caller speech
+            conversation_history: Previous turns
+            routing_context: Optional dict with:
+                - system_prompt_override: Override system prompt
+                - user_prompt_override: (Deprecated) Use as caller_text instead - kept for compatibility
+                - workflow_type: Type of workflow (booking_workflow, greeting_response, etc.)
+                - skip_acknowledgment: Whether to skip acknowledgment prefix
+                - Other routing parameters...
+            system_prompt: Optional external system prompt (takes precedence over routing_context)
+        
+        Returns:
+            Dict with 'tts_text', 'display_text', 'tts_params', 'conversation_history'
+        """
         
         logger.info(f"[ConversationManager] 🔄 Processing message:")
         logger.info(f"[ConversationManager]    ├─ Call ID: {call_id}")

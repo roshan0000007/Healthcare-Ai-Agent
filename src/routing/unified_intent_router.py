@@ -195,7 +195,11 @@ class UnifiedIntentRouter:
                     caller_text=caller_input,
                     conversation_history=conversation_history or [],
                     system_prompt=system_prompt,
-                    user_prompt_override=user_prompt,
+                    routing_context={
+                        "user_prompt_override": user_prompt,  # 🔥 Pass user prompt via routing_context for compatibility
+                        "workflow_type": "routing_decision",
+                        "skip_acknowledgment": True,
+                    }
                 )
                 
                 logger.info(f"[UnifiedRouter] ✅ LLM response received: {len(llm_response or '')} chars")
