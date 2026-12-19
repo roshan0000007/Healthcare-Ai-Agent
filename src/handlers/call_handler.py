@@ -829,9 +829,9 @@ class CallHandler:
                                 "patient_name": booking_state.patient_name,
                                 "patient_age": booking_state.patient_age,
                                 "patient_gender": booking_state.patient_gender,
-                                "service_type": booking_state.service_type,
-                                "service_id": booking_state.selected_package_id,
-                                "service_name": booking_state.selected_package_name,
+                                "service_type": booking_state.selected_service_type,
+                                "service_id": booking_state.selected_service_id,
+                                "service_name": booking_state.selected_service_name,
                                 "slot_id": booking_state.slot_id,
                                 "collection_mode": booking_state.collection_mode,
                                 "booking_phase": booking_state.phase.value if booking_state.phase else None,
@@ -950,13 +950,13 @@ class CallHandler:
                                 booking_state = receptionist.booking_manager.state
                                 
                                 # Check if booking has minimum viable info
-                                if booking_state.selected_package_id and booking_state.slot_id:
+                                if booking_state.selected_service_id and booking_state.slot_id:
                                     log.info(f"[CallHandler] 🔍 Partial booking found:")
                                     log.info(f"[CallHandler]    ├─ Patient: {booking_state.patient_name}")
                                     log.info(f"[CallHandler]    ├─ Phone: {booking_state.patient_phone}")
                                     log.info(f"[CallHandler]    ├─ Age: {booking_state.patient_age}")
                                     log.info(f"[CallHandler]    ├─ Gender: {booking_state.patient_gender}")
-                                    log.info(f"[CallHandler]    ├─ Service: {booking_state.selected_package_name}")
+                                    log.info(f"[CallHandler]    ├─ Service: {booking_state.selected_service_name}")
                                     log.info(f"[CallHandler]    ├─ Slot: {booking_state.slot_id}")
                                     log.info(f"[CallHandler]    └─ Collection: {booking_state.collection_mode}")
                                     
@@ -971,10 +971,10 @@ class CallHandler:
                                         patient_phone=booking_state.patient_phone,
                                         patient_age=booking_state.patient_age,
                                         patient_gender=booking_state.patient_gender,
-                                        service_type=booking_state.service_type or 'test',
-                                        service_id=booking_state.selected_package_id,
-                                        service_name=booking_state.selected_package_name,
-                                        service_price=booking_state.service_price or 0.0,
+                                        service_type=booking_state.selected_service_type or 'test',
+                                        service_id=booking_state.selected_service_id,
+                                        service_name=booking_state.selected_service_name,
+                                        service_price=booking_state.selected_service_price or 0.0,
                                         slot_id=booking_state.slot_id,
                                         collection_mode=booking_state.collection_mode,
                                         collection_address=booking_state.collection_address,
@@ -1004,7 +1004,7 @@ class CallHandler:
                                         log.warning(f"[CallHandler]    Details: {result.details}")
                                 else:
                                     log.info(f"[CallHandler] ℹ️ Booking flow started but incomplete (missing required fields)")
-                                    log.info(f"[CallHandler]    ├─ Package: {booking_state.selected_package_id}")
+                                    log.info(f"[CallHandler]    ├─ Package: {booking_state.selected_service_id}")
                                     log.info(f"[CallHandler]    ├─ Slot: {booking_state.slot_id}")
                                     log.info(f"[CallHandler]    └─ Cannot persist without at least package + slot")
                             else:
