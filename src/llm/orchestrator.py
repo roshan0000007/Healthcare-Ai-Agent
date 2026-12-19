@@ -761,6 +761,197 @@ class LLMTools:
 class ConversationManager:
     """Manages multi-turn conversations"""
     
+    # 🔥 COMPREHENSIVE KEYWORD DICTIONARIES FOR INTENT DETECTION
+    # English + Hindi + Bengali variations + STT misrecognitions
+    
+    THYROID_KEYWORDS = {
+        # English & Common STT Mistakes
+        "thyroid", "throid", "thyriod", "thiroid", "thyro", "thyrod", "fyroid", "fairoid", 
+        "thyroxine", "tsh", "t3", "t4", "free t3", "free t4", "ft3", "ft4", 
+        "thyroid profile", "thyroid test", "thyroid checkup", "thyroid panel", "thyroid function",
+        "hypothyroid", "hyperthyroid", "goiter", "gala test", "gala ka test",
+        
+        # Hindi (Devanagari) & Exact STT Misrecognitions
+        "थायराइड", "थायरॉइड", "थाइराइड", "थाइरॉइड", "थायरोइड", "फाइराइड", "फायराइड", "फायरॉइड",
+        "थायरॉयड", "थाइरोइड", "सायराइड", "ठायराइड", "थाइरो", "थायरॉक्सिन", "टीएसएच", "टी 3", "टी 4",
+        "थायराइड परीक्षण", "फाइराइड परीक्षण", "थायराइड जांच", "थायराइड टेस्ट", "थायराइड प्रोफाइल",
+        "गले का टेस्ट", "गले की जांच", "गले का परीक्षण", "थायराइड चेकअप",
+        
+        # Bengali variations
+        "থাইরয়েড", "থাইরয়েড টেস্ট", "থাইরয়েড চেকআপ", "গ্রন্থি"
+    }
+    
+    BLOOD_TEST_KEYWORDS = {
+        # English & Hinglish
+        "blood", "blod", "blud", "blood test", "blood check", "blood checkup", "blood work",
+        "blood sample", "blood profile", "blood report", "cbc", "complete blood count", 
+        "hemogram", "hemoglobin", "hb", "hba1c", "blood sugar", "glucose", "lipid profile",
+        "cholesterol", "full body", "health checkup", "health package", "diagnostic test",
+        "lab test", "pathology", "serum", "plasma", "platelet", "wbc", "rbc", "khoon", "khun",
+        "khoon test", "khoon ki janch", "khoon ka test", "blood investigation",
+        
+        # Hindi (Devanagari) & STT Variations
+        "ब्लड", "ब्लड टेस्ट", "ब्लड जांच", "ब्लड परीक्षण", "ब्लड चेकअप", "ब्लड सैंपल", "ब्लड रिपोर्ट",
+        "खून", "खून की जांच", "खून का टेस्ट", "खून टेस्ट", "खून परीक्षण", "रक्त", "रक्त जांच", 
+        "रक्त परीक्षण", "सीबीसी", "हीमोग्लोबिन", "एचबी", "शुगर", "ब्लड शुगर", "कोलेस्ट्रॉल",
+        "लिपिड प्रोफाइल", "लैब टेस्ट", "पैथोलॉजी", "हेल्थ चेकअप", "फुल बॉडी चेकअप", "फुल बॉडी टेस्ट",
+        "खुन", "खुन की जांच", "बलड", "बलड टेस्ट",
+        
+        # Bengali
+        "রক্ত", "রক্ত পরীক্ষা", "রক্ত পরীক্ষা", "সিবিসি"
+    }
+    
+    KIDNEY_KEYWORDS = {
+        # English & Hinglish
+        "kidney", "kidny", "kidni", "kft", "rft", "renal", "renal function", "kidney function",
+        "kidney profile", "kidney test", "creatinine", "urea", "uric acid", "bun", "egfr",
+        "electrolytes", "sodium", "potassium", "urine", "urine test", "gurda", "gurde",
+        "gurde ka test", "gurda test", "gurde ki janch",
+        
+        # Hindi (Devanagari) & STT Variations
+        "किडनी", "किडनी टेस्ट", "किडनी जांच", "किडनी परीक्षण", "किडनी प्रोफाइल", "किडनी फंक्शन",
+        "किडनी का टेस्ट", "किडनी चेकअप", "गुर्दा", "गुर्दे", "गुर्दे की जांच", "गुर्दे का टेस्ट",
+        "गुर्दा परीक्षण", "केएफटी", "आरएफटी", "क्रिएटिनिन", "यूरिया", "यूरिक एसिड", "यूरिन",
+        "यूरिन टेस्ट", "पेशाब की जांच", "पेशाब टेस्ट", "रीनल", "रीनल फंक्शन", "किडनि", "किडनीक",
+        
+        # Bengali
+        "কিডনি", "কিডনি পরীক্ষা", "কিডনি জরিপ"
+    }
+    
+    LIVER_KEYWORDS = {
+        # English & Hinglish
+        "liver", "livr", "leever", "libar", "lft", "liver function", "liver profile", "liver test",
+        "bilirubin", "sgot", "sgpt", "ast", "alt", "alkaline phosphatase", "alp", "albumin",
+        "jaundice", "piliya", "peeliya", "hepatitis", "fatty liver", "jigar", "jigar test",
+        
+        # Hindi (Devanagari) & STT Variations
+        "लिवर", "लीवर", "लीबर", "लिवर टेस्ट", "लीवर टेस्ट", "लिवर जांच", "लीवर जांच", "लिवर परीक्षण",
+        "लिवर प्रोफाइल", "लिवर फंक्शन", "एलएफटी", "बिलीरुबिन", "पीलिया", "पिलिया", "एसजीओटी",
+        "एसजीपीटी", "फैटी लिवर", "जिगर", "जिगर की जांच", "हेपेटाइटिस", "लिवर चेकअप", "लिवार",
+        
+        # Bengali
+        "লিভার", "লিভার পরীক্ষা", "কলিজা"
+    }
+    
+    BOOKING_KEYWORDS = {
+        # English & Hinglish
+        "book", "booking", "buk", "buking", "book test", "book appointment", "appointment",
+        "apointment", "apoitment", "schedule", "reschedule", "fix", "slot", "time slot",
+        "confirm", "reserve", "register", "registration", "karwana hai", "book karna hai",
+        "book kar do", "date fix", "time fix", "slot book", "order test", "karvan", "karain",
+        
+        # Hindi (Devanagari) & STT Variations
+        "बुक", "बुकिंग", "बुक करना", "बुक कर दो", "बुक करवाना", "बुक कराना", "बुक कीजिए",
+        "अपॉइंटमेंट", "अप्वाइंटमेंट", "अपॉइन्टमेंट", "अपाइंटमेंट", "अपॉइंटमेंट बुक", "शेड्यूल",
+        "रीशेड्यूल", "स्लॉट", "टाइम स्लॉट", "समय", "तारीख", "कन्फर्म", "रजिस्ट्रेशन", "रजिस्टर",
+        "जांच करवानी है", "टेस्ट करवाना है", "टेस्ट कराना है", "परीक्षण कराना है", "नंबर लगाना",
+        
+        # Bengali
+        "বুক", "বুকিং", "অ্যাপয়েন্টমেন্ট", "স্লট", "সময়"
+    }
+    
+    COLLECTION_KEYWORDS = {
+        # English & Hinglish
+        "collection", "colection", "home collection", "home pickup", "home visit", "sample",
+        "sample collection", "sample pickup", "collect", "pickup", "pick up", "ghar se",
+        "ghar pe", "ghar par", "ghar aakar", "ghar aake", "phlebotomist", "technician",
+        "lab boy", "collector", "address", "location", "doorstep", "home sample",
+        
+        # Hindi (Devanagari) & STT Variations
+        "कलेक्शन", "होम कलेक्शन", "सैंपल", "सैंपल कलेक्शन", "सैंपल पिकअप", "पिकअप", "पिक अप",
+        "होम विजिट", "घर से", "घर पर", "घर पे", "घर आकर", "घर आके", "घर से सैंपल", "घर पर टेस्ट",
+        "घर से जांच", "लैब बॉय", "टेक्नीशियन", "एड्रेस", "पता", "लोकेशन", "कलेक्ट", "कलेक्टर",
+        
+        # Bengali
+        "নমুনা", "সংগ্রহ", "বাড়িতে", "দোরগোড়ায়"
+    }
+    
+    # Time/Number word mappings
+    WORD_TO_NUM = {
+        # 0 to 12 (Common for Time & Pincode digits)
+        "zero": "0", "oh": "0", "o": "0", "shunya": "0", "sifr": "0", "जीरो": "0", "शून्य": "0", "सिफर": "0",
+        "one": "1", "ek": "1", "aek": "1", "एक": "1", "वन": "1",
+        "two": "2", "to": "2", "do": "2", "दो": "2", "टू": "2",
+        "three": "3", "teen": "3", "tin": "3", "तीन": "3", "थ्री": "3",
+        "four": "4", "char": "4", "chaar": "4", "चार": "4", "फोर": "4",
+        "five": "5", "paanch": "5", "panch": "5", "पांच": "5", "पाँच": "5", "फाइव": "5",
+        "six": "6", "chhe": "6", "che": "6", "chah": "6", "छह": "6", "छः": "6", "चे": "6", "सिक्स": "6",
+        "seven": "7", "saat": "7", "sat": "7", "सात": "7", "सेवन": "7",
+        "eight": "8", "aath": "8", "ath": "8", "आठ": "8", "एट": "8",
+        "nine": "9", "nau": "9", "no": "9", "नौ": "9", "नाइन": "9",
+        "ten": "10", "das": "10", "dus": "10", "दस": "10", "टेन": "10",
+        "eleven": "11", "gyarah": "11", "egyarah": "11", "gyara": "11", "ग्यारह": "11", "इग्यारह": "11", "इलेवन": "11",
+        "twelve": "12", "barah": "12", "bara": "12", "बारह": "12", "ट्वेल्व": "12",
+        "twenty": "20", "bees": "20", "बीस": "20",
+        "thirty": "30", "tees": "30", "तीस": "30", "थर्टी": "30",
+        "forty": "40", "chalis": "40", "चालीस": "40",
+        "fifty": "50", "pachas": "50", "पचास": "50",
+    }
+    
+    PINCODE_KEYWORDS = {"pincode", "pin code", "pin", "postal code", "zip", "पिनकोड", "पिन कोड", "पिन"}
+    
+    @staticmethod
+    def detect_query_keywords(caller_text: str) -> Dict[str, Any]:
+        """
+        Detect keywords in caller text to identify intent
+        Returns dict with detected keywords and categories
+        """
+        text_lower = caller_text.lower()
+        
+        detected = {
+            'thyroid': False,
+            'blood_test': False,
+            'kidney': False,
+            'liver': False,
+            'booking': False,
+            'home_collection': False,
+            'pincode': False,
+            'timing': False,
+            'matched_keywords': [],
+            'intent_type': 'general'
+        }
+        
+        # Check each keyword category
+        if any(kw in text_lower for kw in ConversationManager.THYROID_KEYWORDS):
+            detected['thyroid'] = True
+            detected['matched_keywords'].append('thyroid')
+            detected['intent_type'] = 'test_inquiry'
+        
+        if any(kw in text_lower for kw in ConversationManager.BLOOD_TEST_KEYWORDS):
+            detected['blood_test'] = True
+            detected['matched_keywords'].append('blood_test')
+            detected['intent_type'] = 'test_inquiry'
+        
+        if any(kw in text_lower for kw in ConversationManager.KIDNEY_KEYWORDS):
+            detected['kidney'] = True
+            detected['matched_keywords'].append('kidney')
+            detected['intent_type'] = 'test_inquiry'
+        
+        if any(kw in text_lower for kw in ConversationManager.LIVER_KEYWORDS):
+            detected['liver'] = True
+            detected['matched_keywords'].append('liver')
+            detected['intent_type'] = 'test_inquiry'
+        
+        if any(kw in text_lower for kw in ConversationManager.BOOKING_KEYWORDS):
+            detected['booking'] = True
+            detected['matched_keywords'].append('booking')
+            detected['intent_type'] = 'booking_inquiry'
+        
+        if any(kw in text_lower for kw in ConversationManager.COLLECTION_KEYWORDS):
+            detected['home_collection'] = True
+            detected['matched_keywords'].append('collection')
+        
+        if any(kw in text_lower for kw in ConversationManager.PINCODE_KEYWORDS):
+            detected['pincode'] = True
+            detected['matched_keywords'].append('pincode')
+        
+        # Check for time-related keywords
+        if any(word in text_lower for word in ['time', 'timing', 'samay', 'समय', 'baje', 'बजे', 'am', 'pm', 'morning', 'afternoon', 'evening']):
+            detected['timing'] = True
+            detected['matched_keywords'].append('timing')
+        
+        return detected
+    
     @staticmethod
     def build_system_prompt(tenant_id: int, language: str) -> str:
         """Build system prompt for the LLM with semantic search guidance and healthcare receptionist style"""
@@ -956,6 +1147,62 @@ Remember: You are the voice of Apollo Healthcare. Every response should feel lik
         logger.info(f"[ConversationManager]    ├─ Caller text: '{caller_text}'")
         logger.info(f"[ConversationManager]    └─ Conversation history: {len(conversation_history)} previous messages")
         
+        # 🔥 KEYWORD DETECTION - Improved intent routing
+        logger.info(f"[ConversationManager] 🔍 Performing keyword detection...")
+        keyword_analysis = ConversationManager.detect_query_keywords(caller_text)
+        
+        logger.info(f"[ConversationManager] 🎯 Keyword Analysis:")
+        logger.info(f"[ConversationManager]    ├─ Thyroid: {keyword_analysis['thyroid']}")
+        logger.info(f"[ConversationManager]    ├─ Blood Test: {keyword_analysis['blood_test']}")
+        logger.info(f"[ConversationManager]    ├─ Kidney: {keyword_analysis['kidney']}")
+        logger.info(f"[ConversationManager]    ├─ Liver: {keyword_analysis['liver']}")
+        logger.info(f"[ConversationManager]    ├─ Booking Intent: {keyword_analysis['booking']}")
+        logger.info(f"[ConversationManager]    ├─ Home Collection: {keyword_analysis['home_collection']}")
+        logger.info(f"[ConversationManager]    ├─ Pincode: {keyword_analysis['pincode']}")
+        logger.info(f"[ConversationManager]    ├─ Timing: {keyword_analysis['timing']}")
+        logger.info(f"[ConversationManager]    ├─ Matched Keywords: {keyword_analysis['matched_keywords']}")
+        logger.info(f"[ConversationManager]    └─ Detected Intent Type: {keyword_analysis['intent_type']}")
+        
+        # 🔥 ENHANCE ROUTING CONTEXT WITH KEYWORD ANALYSIS
+        if not routing_context:
+            routing_context = {}
+        
+        # Store keyword analysis in routing context for downstream handlers
+        routing_context['keyword_analysis'] = keyword_analysis
+        routing_context['detected_test_type'] = None
+        
+        # Set specific test type based on keywords
+        if keyword_analysis['thyroid']:
+            routing_context['detected_test_type'] = 'thyroid_profile'
+            if 'booking' not in routing_context.get('workflow_type', ''):
+                routing_context['workflow_type'] = 'test_inquiry_thyroid'
+        elif keyword_analysis['blood_test']:
+            routing_context['detected_test_type'] = 'blood_test'
+            if 'booking' not in routing_context.get('workflow_type', ''):
+                routing_context['workflow_type'] = 'test_inquiry_blood'
+        elif keyword_analysis['kidney']:
+            routing_context['detected_test_type'] = 'kidney_function'
+            if 'booking' not in routing_context.get('workflow_type', ''):
+                routing_context['workflow_type'] = 'test_inquiry_kidney'
+        elif keyword_analysis['liver']:
+            routing_context['detected_test_type'] = 'liver_function'
+            if 'booking' not in routing_context.get('workflow_type', ''):
+                routing_context['workflow_type'] = 'test_inquiry_liver'
+        
+        # If booking detected, update workflow
+        if keyword_analysis['booking']:
+            routing_context['workflow_type'] = 'booking_workflow'
+            routing_context['detected_test_type'] = keyword_analysis.get('detected_test_type')
+        
+        # If home collection detected, mark it
+        if keyword_analysis['home_collection']:
+            routing_context['prefer_collection'] = 'home'
+        
+        logger.info(f"[ConversationManager] 📊 Updated routing context:")
+        logger.info(f"[ConversationManager]    ├─ Workflow type: {routing_context.get('workflow_type', 'general')}")
+        logger.info(f"[ConversationManager]    ├─ Detected test: {routing_context.get('detected_test_type')}")
+        logger.info(f"[ConversationManager]    └─ Collection preference: {routing_context.get('prefer_collection', 'center')}")
+        
         # Check safety first
         if SafetyManager.check_emergency(caller_text, language):
             logger.warning(f"[ConversationManager] 🚨 Emergency detected")
@@ -1072,6 +1319,39 @@ Remember: You are the voice of Apollo Healthcare. Every response should feel lik
             logger.info(f"[ConversationManager] 🔀 Using routing-based system prompt for workflow: {routing_context.get('workflow_type')}")
         else:
             system_prompt = ConversationManager.build_system_prompt(tenant_id, language)
+        
+        # 🔥 ENHANCE SYSTEM PROMPT WITH DETECTED TEST/INTENT INFORMATION
+        if routing_context and keyword_analysis['matched_keywords']:
+            detected_tests = []
+            if keyword_analysis['thyroid']:
+                detected_tests.append('Thyroid Profile (TSH, T3, T4)')
+            if keyword_analysis['blood_test']:
+                detected_tests.append('Blood Tests (CBC, Blood Sugar, Lipid Profile, etc.)')
+            if keyword_analysis['kidney']:
+                detected_tests.append('Kidney Function Test (KFT/RFT)')
+            if keyword_analysis['liver']:
+                detected_tests.append('Liver Function Test (LFT)')
+            
+            if detected_tests:
+                test_context = f"""
+🔥 DETECTED CUSTOMER INTENT (from keyword analysis):
+Customer is asking about: {', '.join(detected_tests)}
+Keywords found: {', '.join(keyword_analysis['matched_keywords'])}
+Booking interest detected: {keyword_analysis['booking']}
+Collection preference: {routing_context.get('prefer_collection', 'center')}
+
+🎯 RESPONSE GUIDELINES FOR THIS QUERY:
+1. Acknowledge the specific test(s) they're interested in
+2. If booking detected: Offer to book this specific test immediately
+3. If collection detected: Mention our home collection service
+4. Provide relevant preparation information if applicable
+5. Offer pricing information when asked
+6. Use natural, conversational tone - not robotic
+7. Keep response concise but informative
+
+"""
+                system_prompt += test_context
+                logger.info(f"[ConversationManager] 🔥 Injected test-specific context into system prompt")
         
         # 🔥 FIX #6: INJECT CHROMADB DATA INTO SYSTEM PROMPT
         # Append the real ChromaDB results to the system prompt so LLM has actual data
