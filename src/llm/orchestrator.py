@@ -1582,7 +1582,7 @@ Please provide a natural, helpful response based on these results. Do NOT call a
                         if caller_phone:
                             new_patient, status = PatientLookupService.create_new_patient(
                                 tenant_id=tenant_id,
-                                phone_number=caller_phone,
+                                caller_number=caller_phone,
                                 name=caller_name,
                                 age=None,
                                 gender=None

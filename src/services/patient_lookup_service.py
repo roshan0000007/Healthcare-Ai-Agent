@@ -259,7 +259,7 @@ class PatientLookupService:
         
         Args:
             patient_id: Patient ID
-            **kwargs: Fields to update (age, gender, email, address, pin_code, city, etc.)
+            **kwargs: Fields to update (name, age, gender only - only valid Patient ORM columns)
         
         Returns:
             Tuple: (success, error_message)
@@ -269,16 +269,24 @@ class PatientLookupService:
             if not patient:
                 return False, "Patient not found"
             
-            # Update allowed fields
-            allowed_fields = ['name', 'age', 'gender', 'email', 'address', 'pin_code', 'city']
+            # 🔥 FIX: Only update fields that exist in Patient ORM model
+            # Patient model columns: id, tenant_id, uhid, name, mobile_e164, age, gender, created_at
+            allowed_fields = ['name', 'age', 'gender']
             
+            updated_fields = []
             for field, value in kwargs.items():
                 if field in allowed_fields and value is not None:
                     setattr(patient, field, value)
+                    updated_fields.append(field)
+                elif field not in allowed_fields and value is not None:
+                    logger.warning(f"[PatientUpdate] Skipping invalid field '{field}' - not in Patient model")
             
-            db.session.commit()
+            if updated_fields:
+                db.session.commit()
+                logger.info(f"[PatientUpdate] Updated patient {patient_id}: {updated_fields}")
+            else:
+                logger.info(f"[PatientUpdate] No valid fields to update for patient {patient_id}")
             
-            logger.info(f"[PatientUpdate] Updated patient {patient_id}: {list(kwargs.keys())}")
             return True, None
         
         except Exception as e:

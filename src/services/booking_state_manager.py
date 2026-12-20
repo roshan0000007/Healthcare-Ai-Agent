@@ -580,13 +580,15 @@ Generate the question NOW. Only the question, nothing else."""
     
     def persist_to_redis(self, ttl_seconds: int = 3600) -> bool:
         """
-        🔥 FIX: Persist booking state to Redis for multi-turn conversation recovery
+        🔥 FIX: Persist booking state to Redis/memory for multi-turn conversation recovery
+        
+        Uses sync wrapper that falls back to in-memory store if Redis is unavailable.
         
         Args:
             ttl_seconds: Time to live in Redis (default 1 hour)
         
         Returns:
-            True if persisted successfully
+            True if persisted successfully to Redis or memory fallback
         """
         try:
             from ..redis import session_manager
@@ -594,14 +596,59 @@ Generate the question NOW. Only the question, nothing else."""
             # Convert state to dictionary
             state_dict = self.state.to_dict()
             
-            # Store in Redis with key pattern: booking:{call_id}
+            # Store in Redis/memory with key pattern: booking:{call_id}
             redis_key = f"booking:{self.state.call_id}"
-            session_manager.set(redis_key, state_dict, ttl_seconds)
             
-            logger.info(f"[BookingStateManager] ✅ Persisted booking state to Redis: {redis_key}")
-            return True
+            success = session_manager.set(redis_key, state_dict, ttl_seconds)
+            
+            if success:
+                logger.info(f"[BookingStateManager] ✅ Persisted booking state: {redis_key}")
+                logger.info(f"[BookingStateManager]    └─ Fallback: memory store (Redis unavailable or not in async context)")
+                return True
+            else:
+                logger.warning(f"[BookingStateManager] ⚠️  Failed to persist booking state: {redis_key}")
+                return False
         
         except Exception as e:
             logger.warning(f"[BookingStateManager] ⚠️  Could not persist to Redis: {e}")
+            logger.warning(f"[BookingStateManager]    └─ Fallback: state remains in memory for this call")
             # Don't fail - just log warning, state is still in memory
             return False
+    
+    @staticmethod
+    def retrieve_from_redis(call_id: str) -> Optional['BookingState']:
+        """
+        🔥 FIX: Retrieve booking state from Redis/memory for conversation recovery
+        
+        Args:
+            call_id: Call ID to retrieve state for
+        
+        Returns:
+            BookingState object if found, None if not found or expired
+        """
+        try:
+            from ..redis import session_manager
+            
+            redis_key = f"booking:{call_id}"
+            state_dict = session_manager.get(redis_key)
+            
+            if state_dict:
+                logger.info(f"[BookingStateManager] ✅ Retrieved booking state from storage: {redis_key}")
+                # Reconstruct BookingState from dictionary
+                from .booking_state import BookingState
+                state = BookingState(
+                    call_id=state_dict.get('call_id'),
+                    tenant_id=state_dict.get('tenant_id'),
+                )
+                # Restore all state attributes from dict
+                for key, value in state_dict.items():
+                    if hasattr(state, key):
+                        setattr(state, key, value)
+                return state
+            else:
+                logger.debug(f"[BookingStateManager] ⚠️  No booking state found in storage: {redis_key}")
+                return None
+        
+        except Exception as e:
+            logger.warning(f"[BookingStateManager] ⚠️  Could not retrieve from storage: {e}")
+            return None

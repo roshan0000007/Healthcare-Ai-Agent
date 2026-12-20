@@ -116,10 +116,10 @@ class BookingWorkflowOrchestrator:
         """
         Process caller's response in current booking phase
         
-        🔥 PHASE 16 FIX: Extract implied data from booking context
-        - If caller says "book tomorrow appointment", extract both intent AND date
-        - Don't require exact test name - offer suggestions instead
-        - Properly advance state machine
+        🔥 PHASE 18 FIX: Detect side-questions BEFORE field extraction
+        - If caller asks informational question (timings, fasting, etc.), answer it and preserve state
+        - Then re-prompt for the exact missing booking field
+        - Implements strict sequential slot collection
         
         Args:
             manager: BookingStateManager instance
@@ -134,7 +134,354 @@ class BookingWorkflowOrchestrator:
         # 🔥 CRITICAL: Wrap with Flask app context for all database operations
         with app.app_context():
             try:
+                language = manager.state.language or 'en'
+                response_lower = caller_response.lower().strip()
+                
+                # ========== STEP 1: Detect Side-Questions (FAQ/Informational) ==========
+                # 🔥 FIX: Check for side-questions BEFORE attempting field extraction
+                # This prevents "What is clinic timing?" from being misclassified as a collection_mode answer
+                
+                logger.info(f"[BookingOrch] 🔍 STEP 1: Checking for side-questions (FAQ/informational)")
+                
+                # Side-question keywords mapped by intent
+                side_question_patterns = {
+                    'en': {
+                        'timing': ['timing', 'time', 'open', 'close', 'hours', 'available', 'when', 'schedule'],
+                        'fasting': ['fasting', 'fast', 'empty', 'stomach', 'eat', 'breakfast', 'prepare', 'requirement'],
+                        'address': ['address', 'location', 'where', 'center', 'branch', 'facility', 'place'],
+                        'pricing': ['price', 'cost', 'charge', 'fee', 'rate', 'expensive', 'discount'],
+                        'report': ['report', 'result', 'when', 'delivery', 'ready', 'days', 'get'],
+                        'procedure': ['procedure', 'how', 'process', 'steps', 'what', 'during', 'blood'],
+                    },
+                    'hi': {
+                        'timing': ['समय', 'कब', 'खुला', 'बंद', 'घंटे', 'उपलब्ध', 'शेड्यूल'],
+                        'fasting': ['उपवास', 'खाली', 'पेट', 'खाना', 'नाश्ता', 'तैयारी', 'आवश्यकता'],
+                        'address': ['पता', 'स्थान', 'कहां', 'केंद्र', 'शाखा', 'सुविधा'],
+                        'pricing': ['कीमत', 'लागत', 'शुल्क', 'दर', 'महंगा', 'छूट'],
+                        'report': ['रिपोर्ट', 'परिणाम', 'कब', 'डिलीवरी', 'तैयार', 'दिन'],
+                        'procedure': ['प्रक्रिया', 'कैसे', 'चरण', 'क्या', 'रक्त'],
+                    },
+                    'bn': {
+                        'timing': ['সময়', 'কখন', 'খোলা', 'বন্ধ', 'ঘন্টা', 'উপলব্ধ', 'সময়সূচী'],
+                        'fasting': ['উপবাস', 'খালি', 'পেট', 'খাওয়া', 'নাস্তা', 'প্রস্তুতি', 'প্রয়োজন'],
+                        'address': ['ঠিকানা', 'অবস্থান', 'কোথায়', 'কেন্দ্র', 'শাখা', 'সুবিধা'],
+                        'pricing': ['মূল্য', 'খরচ', 'চার্জ', 'ফি', 'হার', 'দামী', 'ছাড়'],
+                        'report': ['রিপোর্ট', 'ফলাফল', 'কখন', 'ডেলিভারি', 'প্রস্তুত', 'দিন'],
+                        'procedure': ['পদ্ধতি', 'কীভাবে', 'পদক্ষেপ', 'কী', 'রক্ত'],
+                    }
+                }
+                
+                patterns = side_question_patterns.get(language, side_question_patterns['en'])
+                detected_intent = None
+                
+                for intent, keywords in patterns.items():
+                    for keyword in keywords:
+                        if keyword.lower() in response_lower:
+                            detected_intent = intent
+                            logger.info(f"[BookingOrch] 💡 Side-question DETECTED: '{intent}' (keyword: '{keyword}')")
+                            break
+                    if detected_intent:
+                        break
+                
+                # If side-question detected, handle it
+                if detected_intent:
+                    logger.info(f"[BookingOrch] 🎯 SIDE-QUESTION HANDLING:")
+                    logger.info(f"[BookingOrch]    ├─ Intent: {detected_intent}")
+                    logger.info(f"[BookingOrch]    ├─ Question: {caller_response}")
+                    logger.info(f"[BookingOrch]    └─ Current booking phase: {manager.state.phase}")
+                    
+                    # Return special flag to trigger FAQ answer in receptionist_flow
+                    # WITHOUT modifying booking state
+                    return False, 'SIDE_QUESTION', {
+                        'is_side_question': True,
+                        'intent': detected_intent,
+                        'original_question': caller_response,
+                        'current_phase': str(manager.state.phase),
+                        'pending_field': manager.get_next_field_to_collect(),
+                    }
+                
+                logger.info(f"[BookingOrch] ✅ No side-question detected - proceeding with field extraction")
+                
+                # ========== STEP 2: Farewell Detection ==========
                 # 🔥 FIX: Check for farewell intent FIRST
+                farewell_keywords = {
+                    'en': ['bye', 'goodbye', 'exit', 'quit', 'cancel', 'nevermind', 'forget it', 'later'],
+                    'hi': ['bye', 'अलविदा', 'बाय', 'निकलो', 'खत्म करो', 'भूल जाओ'],
+                    'bn': ['bye', 'বাই', 'বিদায়', 'বাদ দিন', 'থেকে আসব']
+                }
+                
+                farewell_words = farewell_keywords.get(language, farewell_keywords['en'])
+                
+                for farewell_word in farewell_words:
+                    if farewell_word.lower() in response_lower:
+                        logger.warning(f"[BookingOrch] 👋 FAREWELL DETECTED: '{caller_response}'")
+                        logger.warning(f"[BookingOrch]    Caller wants to exit booking flow")
+                        return False, "FAREWELL", {"reason": "caller_exit", "original_response": caller_response}
+                
+                next_field = manager.get_next_field_to_collect()
+                
+                if not next_field:
+                    logger.info(f"[BookingOrch] ✅ All fields collected")
+                    return True, None, None
+                
+                logger.info(f"[BookingOrch] 📝 Processing response for field: {next_field}")
+                logger.info(f"[BookingOrch]    Caller said: '{caller_response}'")
+                
+                # ========== STEP 3: Extract Field Value ==========
+                # Extract field value
+                if llm_understanding and next_field in llm_understanding:
+                    # Use LLM extraction if provided
+                    field_value = llm_understanding.get(next_field)
+                    logger.info(f"[BookingOrch]    Using LLM extraction: {field_value}")
+                else:
+                    # 🔥 PHASE 16 FIX: Use context manager extraction
+                    field_value = BookingContextManager.extract_field_from_response(
+                        manager, caller_response, manager.state.language
+                    )
+                
+                # 🔥 FIX: Handle SUGGESTIONS_NEEDED marker from service extraction
+                # This occurs when caller says "blood test" but exact match fails
+                # Instead of looping, we provide service suggestions
+                if (isinstance(field_value, dict) and 
+                    field_value.get('type') == 'SUGGESTIONS_NEEDED' and
+                    next_field == 'selected_service'):
+                    
+                    logger.info(f"[BookingOrch] 💡 SUGGESTIONS_NEEDED marker detected")
+                    logger.info(f"[BookingOrch]    Original input: {field_value.get('original_input')}")
+                    
+                    # Return special flag that triggers service suggestions in receptionist flow
+                    return False, next_field, {
+                        'needs_suggestions': True,
+                        'reason': 'service_not_recognized',
+                        'intent_confirmed': True,
+                        'original_input': field_value.get('original_input'),
+                    }
+                
+                # 🔥 PHASE 16 FIX: If service extraction failed, don't just return failure
+                # Instead, ask for confirmation or move to next field
+                if field_value is None and next_field == 'selected_service':
+                    logger.warning(f"[BookingOrch] ⚠️  Service not extracted - checking for implied intent")
+                    
+                    # Check if caller is expressing BOOKING intent (even without specific service)
+                    booking_keywords = {
+                        'en': ['book', 'appointment', 'schedule', 'test', 'check', 'want', 'need'],
+                        'hi': ['बुक', 'अपॉइंटमेंट', 'टेस्ट', 'चाहते', 'चाहती', 'करना', 'है'],
+                        'bn': ['বুক', 'অ্যাপয়েন্টমেন্ট', 'পরীক्षা', 'চান', 'প्রয়োজন']
+                    }
+                    
+                    keywords = booking_keywords.get(language, booking_keywords['en'])
+                    caller_lower = caller_response.lower()
+                    
+                    # If booking intent detected, return a flag to ask for service suggestions again
+                    if any(kw.lower() in caller_lower for kw in keywords):
+                        logger.info(f"[BookingOrch] 🎯 Booking intent detected, need service specification")
+                        # Return special flag to ask for service with options
+                        return False, next_field, {'needs_suggestions': True, 'reason': 'incomplete_service'}
+                    
+                    logger.warning(f"[BookingOrch] ❌ Could not extract {next_field}")
+                    return False, next_field, None
+                
+                if field_value is None:
+                    logger.warning(f"[BookingOrch] ❌ Could not extract {next_field}")
+                    return False, next_field, {
+                        'error': f'{next_field}_not_extracted',
+                        'tried_text': caller_response
+                    }
+                
+                # 🔥 PHASE 17: For service selection with dict field_value, don't validate strict requirements
+                # (selected_service_id being None is acceptable for keyword-captured services)
+                if next_field == 'selected_service' and isinstance(field_value, dict):
+                    # Skip strict validation - keyword-captured services may not have ID yet
+                    logger.info(f"[BookingOrch] ⏭️  Skipping strict validation for service field (keyword capture OK)")
+                    is_valid = True
+                else:
+                    # Validate field for other fields
+                    is_valid, error = BookingContextManager.validate_field_value(next_field, field_value)
+                    
+                    if not is_valid:
+                        logger.warning(f"[BookingOrch] ❌ Validation failed: {error}")
+                        return False, next_field, {'error': error}
+                
+                # 🔥 PHASE 17: Handle KEYWORD_CAPTURED and SUGGESTIONS_NEEDED markers
+                # These don't block state persistence - they just provide context
+                if isinstance(field_value, dict):
+                    if field_value.get('type') == 'KEYWORD_CAPTURED':
+                        logger.info(f"[BookingOrch] 🔑 KEYWORD_CAPTURED detected - no service_id yet, but keyword captured")
+                        logger.info(f"[BookingOrch]    ├─ Keyword type: {field_value.get('keyword_type')}")
+                        logger.info(f"[BookingOrch]    ├─ Service name: {field_value.get('service_name')}")
+                        logger.info(f"[BookingOrch]    └─ Requires Vector DB response: {field_value.get('requires_vector_db_response')}")
+                        
+                        # Return marker to trigger Vector DB/LLM response in receptionist_flow
+                        # DON'T block state persistence
+                        return False, next_field, field_value
+                    
+                    if field_value.get('type') == 'SUGGESTIONS_NEEDED':
+                        logger.info(f"[BookingOrch] 💡 SUGGESTIONS_NEEDED marker - service not specific enough")
+                        logger.info(f"[BookingOrch]    ├─ Reason: {field_value.get('reason')}")
+                        logger.info(f"[BookingOrch]    └─ Original input: {field_value.get('original_input')}")
+                        
+                        # Return marker for suggestions (don't block on service_id being None)
+                        return False, next_field, {
+                            'needs_suggestions': True,
+                            'reason': field_value.get('reason', 'service_not_specific'),
+                            'original_input': field_value.get('original_input')
+                        }
+                
+                # Store collected value
+                turn_number = manager.state.turn_number + 1
+                manager.collect_response(next_field, field_value, turn_number, confidence=0.95)
+                
+                logger.info(f"[BookingOrch] ✅ Collected {next_field} = {str(field_value)[:50]}")
+                
+                # 🔥 FIX: Persist booking state to Redis after each response
+                # Safe to persist even if selected_service_id is None (PHASE 17 FIX)
+                manager.persist_to_redis()
+                logger.info(f"[BookingOrch]    Booking state persisted to Redis")
+                
+                # 🔥 PHASE 16 FIX: Properly advance phases based on field collected
+                if next_field == 'patient_name' and manager.state.is_new_patient:
+                    manager.state.patient_name = field_value
+                
+                elif next_field == 'selected_service' and isinstance(field_value, dict):
+                    # 🔥 PHASE 17: Service selected - handle both full match and keyword-only capture
+                    # Even if service_id is None, we can still persist the captured service_name and proceed
+                    logger.info(f"[BookingOrch] 📦 Service field handling:")
+                    logger.info(f"[BookingOrch]    ├─ Type: {field_value.get('type')}")
+                    logger.info(f"[BookingOrch]    ├─ ID: {field_value.get('id')}")
+                    logger.info(f"[BookingOrch]    ├─ Name: {field_value.get('name')}")
+                    
+                    manager.state.selected_service_type = field_value.get('type')
+                    manager.state.selected_service_id = field_value.get('id')  # May be None if only keyword captured
+                    manager.state.selected_service_name = field_value.get('name')
+                    manager.state.selected_service_price = field_value.get('price')
+                    
+                    # Advance phase regardless of whether service_id was resolved
+                    # (selected_service_id being None doesn't block progression)
+                    if manager.state.is_new_patient:
+                        manager.advance_phase(BookingPhase.PATIENT_DETAILS)
+                        logger.info(f"[BookingOrch] ✅ Service captured (ID={field_value.get('id')}) for NEW patient → advancing to PATIENT_DETAILS phase")
+                    else:
+                        manager.advance_phase(BookingPhase.DATE_SELECTION)
+                        logger.info(f"[BookingOrch] ✅ Service captured (ID={field_value.get('id')}) for EXISTING patient → advancing to DATE_SELECTION phase")
+                
+                elif next_field == 'patient_age':
+                    manager.state.patient_age = field_value
+                
+                elif next_field == 'patient_gender':
+                    manager.state.patient_gender = field_value
+                    # After all patient details collected, move to date selection
+                    manager.advance_phase(BookingPhase.DATE_SELECTION)
+                
+                elif next_field == 'preferred_date':
+                    # Date selected - validate slots are available
+                    manager.state.preferred_date = field_value
+                    
+                    # 🔥 PHASE 4 FIX: Validate available slots for this date
+                    slots_result = BookingWorkflowOrchestrator.get_available_slots_for_date(
+                        manager, field_value
+                    )
+                    
+                    if not slots_result.get('available'):
+                        logger.warning(f"[BookingOrch] ⚠️  No slots available on {field_value}")
+                        # Return flag to ask for different date
+                        return False, next_field, {
+                            'needs_retry': True,
+                            'reason': 'no_slots_available',
+                            'message': slots_result.get('message', 'No slots available for that date')
+                        }
+                    
+                    # Slots are available - store them and prepare for time selection
+                    manager.state.available_slots = slots_result.get('slots', [])
+                    logger.info(f"[BookingOrch] ✅ Slots available: {len(manager.state.available_slots)}")
+                    manager.advance_phase(BookingPhase.TIME_SELECTION)
+                
+                elif next_field == 'preferred_time':
+                    # Time selected - validate it's one of the available slots
+                    manager.state.preferred_time = field_value
+                    
+                    # 🔥 PHASE 4 FIX: Validate time matches available slots
+                    # Try to find a slot with this time
+                    matching_slot = None
+                    for slot in manager.state.available_slots:
+                        if slot.get('time') == field_value or field_value in str(slot.get('text', '')):
+                            matching_slot = slot
+                            break
+                    
+                    if not matching_slot and manager.state.available_slots:
+                        logger.warning(f"[BookingOrch] ⚠️  Time {field_value} not in available slots")
+                        # Return flag to ask for different time
+                        return False, next_field, {
+                            'needs_retry': True,
+                            'reason': 'invalid_time',
+                            'message': f'That time is not available. Please choose from the available options.'
+                        }
+                    
+                    # Store slot ID if matched
+                    if matching_slot:
+                        manager.state.slot_id = matching_slot.get('slot_id')
+                    
+                    logger.info(f"[BookingOrch] ✅ Time selected: {field_value}")
+                    manager.advance_phase(BookingPhase.COLLECTION_MODE)
+                
+                elif next_field == 'collection_mode':
+                    # 🔥 FIX #3: STRICT COLLECTION_MODE VALIDATION
+                    # Only accept explicit "home" keyword - everything else stays null until confirmed
+                    # This prevents "What is timing?" from being misclassified as "center"
+                    
+                    if field_value == 'home':
+                        manager.state.collection_mode = 'home'
+                        manager.advance_phase(BookingPhase.ADDRESS_COLLECTION)
+                        logger.info(f"[BookingOrch] ✅ Collection mode: HOME → advancing to ADDRESS_COLLECTION")
+                    elif field_value == 'center':
+                        manager.state.collection_mode = 'center'
+                        manager.advance_phase(BookingPhase.CONFIRMATION)
+                        logger.info(f"[BookingOrch] ✅ Collection mode: CENTER → advancing to CONFIRMATION")
+                    else:
+                        logger.warning(f"[BookingOrch] ⚠️  Invalid collection_mode value: {field_value}")
+                        return False, next_field, {'error': 'invalid_collection_mode', 'value': field_value}
+                
+                elif next_field == 'collection_address':
+                    manager.state.collection_address = field_value
+                
+                elif next_field == 'collection_pin':
+                    # All address details collected
+                    manager.state.collection_pin = field_value
+                    manager.advance_phase(BookingPhase.CONFIRMATION)
+                
+                # ========== STEP 4: Check if Ready for Confirmation ==========
+                # 🔥 FIX #2: EXPLICIT CONFIRMATION REQUIRED
+                # Don't auto-transition CONFIRMATION → BOOKING_COMPLETE
+                # Always ask "Should I confirm this booking?" to the caller
+                
+                next_field_to_collect = manager.get_next_field_to_collect()
+                if next_field_to_collect is None and manager.state.phase == BookingPhase.CONFIRMATION:
+                    logger.info(f"[BookingOrch] ✅ ALL FIELDS COLLECTED - Ready for explicit customer confirmation")
+                    logger.info(f"[BookingOrch]    ├─ Patient: {manager.state.patient_name}")
+                    logger.info(f"[BookingOrch]    ├─ Service: {manager.state.selected_service_name}")
+                    logger.info(f"[BookingOrch]    ├─ Date/Time: {manager.state.preferred_date} {manager.state.preferred_time}")
+                    logger.info(f"[BookingOrch]    ├─ Collection: {manager.state.collection_mode}")
+                    logger.info(f"[BookingOrch]    └─ ⚠️  AWAITING explicit confirmation from caller (DO NOT auto-complete)")
+                    
+                    # Return special marker that tells receptionist_flow to ask for explicit confirmation
+                    return True, 'READY_FOR_CONFIRMATION', {
+                        'booking_summary': {
+                            'patient_name': manager.state.patient_name,
+                            'service': manager.state.selected_service_name,
+                            'date': manager.state.preferred_date,
+                            'time': manager.state.preferred_time,
+                            'collection_mode': manager.state.collection_mode,
+                            'address': manager.state.collection_address if manager.state.collection_mode == 'home' else None,
+                            'pin': manager.state.collection_pin if manager.state.collection_mode == 'home' else None,
+                        }
+                    }
+                
+                return True, next_field, {'field': next_field, 'value': field_value}
+            
+            except Exception as e:
+                logger.error(f"[BookingOrch] Error processing response: {e}")
+                import traceback
+                logger.error(f"[BookingOrch] Traceback: {traceback.format_exc()}")
+                return False, None, {'error': str(e)}
                 farewell_keywords = {
                     'en': ['bye', 'goodbye', 'exit', 'quit', 'cancel', 'nevermind', 'forget it', 'later'],
                     'hi': ['bye', 'अलविदा', 'बाय', 'निकलो', 'खत्म करो', 'भूल जाओ'],
