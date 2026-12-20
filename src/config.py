@@ -782,3 +782,37 @@ class SilenceDetectionConfig:
             language,
             SilenceDetectionConfig.STT_MIN_CONFIDENCE.get('default')
         )
+
+
+# ============================================================
+# GOOGLE SHEETS INTEGRATION FOR BOOKING EXPORTS
+# ============================================================
+# 🔥 Webhook URL for Make.com automation to append rows to Google Sheets
+# When configured, completed bookings (and partial call data on hangup)
+# are automatically exported to Google Sheets with 8 required columns:
+# 1. Booking Reference
+# 2. Patient Name
+# 3. Service Name
+# 4. Total Amount (₹)
+# 5. Date (DD-Mon-YYYY)
+# 6. Time (HH:MM)
+# 7. Collection Mode (Center/Home)
+# 8. Collection Address
+#
+# Configuration:
+# - GOOGLE_SHEETS_WEBHOOK_URL: Make.com webhook URL for appending rows
+# - If not configured, exports are skipped (non-blocking, fail silently)
+# - Exports happen asynchronously on background threads (non-blocking)
+# - Partial data (incomplete bookings) are saved on call end with 'N/A' for missing fields
+GOOGLE_SHEETS_WEBHOOK_URL = os.getenv('GOOGLE_SHEETS_WEBHOOK_URL', None)
+
+# Google Sheets tab/collection ID for Make.com schema
+GOOGLE_SHEETS_TAB = os.getenv('GOOGLE_SHEETS_TAB', 'Apollo_healthcare')
+
+# Max retries for webhook export (exponential backoff: 1s, 2s, 4s)
+GOOGLE_SHEETS_MAX_RETRIES = int(os.getenv('GOOGLE_SHEETS_MAX_RETRIES', 3))
+
+# Export mode: 'complete_only' (default) or 'all_on_hangup'
+# - 'complete_only': Only export completed bookings
+# - 'all_on_hangup': Export all booking data on call hangup, even if incomplete
+GOOGLE_SHEETS_EXPORT_MODE = os.getenv('GOOGLE_SHEETS_EXPORT_MODE', 'all_on_hangup')

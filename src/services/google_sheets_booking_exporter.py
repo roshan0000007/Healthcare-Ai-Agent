@@ -171,12 +171,13 @@ class GoogleSheetsBookingExporter:
             logger.error(f"[GSheetsInit]    {traceback.format_exc()}")
             return False
     
-    async def export_booking(self, booking_data: Dict[str, Any]) -> bool:
+    async def export_booking(self, booking_data: Dict[str, Any], allow_partial: bool = False) -> bool:
         """
         Export booking to Google Sheets (8 columns only).
         
         Args:
             booking_data: Complete booking data dictionary
+            allow_partial: If True, export even with missing fields (for call-end saves)
         
         Returns:
             True if export successful, False otherwise
@@ -185,31 +186,38 @@ class GoogleSheetsBookingExporter:
             logger.warning(f"[GSheetsExport] ⚠️  No webhook URL configured - skipping export")
             return False
         
-        # Validate required fields (8 columns)
-        missing = self._validate_required_fields(booking_data)
-        if missing:
-            logger.error(f"[GSheetsExport] ❌ Missing required fields: {missing}")
-            return False
+        # Validate required fields (8 columns) - skip if allow_partial is True
+        if not allow_partial:
+            missing = self._validate_required_fields(booking_data)
+            if missing:
+                logger.error(f"[GSheetsExport] ❌ Missing required fields: {missing}")
+                return False
+        else:
+            # In partial mode, just log what we have
+            missing = self._validate_required_fields(booking_data)
+            if missing:
+                logger.info(f"[GSheetsExport] ℹ️  Partial export (missing {len(missing)} fields): {missing}")
         
         try:
             # Prepare payload
-            payload = self._prepare_payload(booking_data)
+            payload = self._prepare_payload(booking_data, allow_partial=allow_partial)
             
-            logger.info(f"[GSheetsExport] 📤 Exporting booking to Google Sheets (8 columns)")
+            export_mode = "partial" if allow_partial else "complete"
+            logger.info(f"[GSheetsExport] 📤 Exporting booking to Google Sheets ({export_mode} mode, 8 columns)")
             logger.info(f"[GSheetsExport]    ├─ Booking Ref: {booking_data.get('booking_ref')}")
-            logger.info(f"[GSheetsExport]    ├─ Patient: {booking_data.get('patient_name')}")
-            logger.info(f"[GSheetsExport]    ├─ Service: {booking_data.get('service_name')}")
+            logger.info(f"[GSheetsExport]    ├─ Patient: {booking_data.get('patient_name', 'N/A')}")
+            logger.info(f"[GSheetsExport]    ├─ Service: {booking_data.get('service_name', 'N/A')}")
             logger.info(f"[GSheetsExport]    └─ Webhook: {self.webhook_url[:50]}...")
             
             # Send with retry logic
             success = await self._send_with_retry(payload)
             
             if success:
-                logger.info(f"[GSheetsExport] ✅ Successfully exported to Google Sheets")
+                logger.info(f"[GSheetsExport] ✅ Successfully exported to Google Sheets ({export_mode})")
                 logger.info(f"[GSheetsExport]    ├─ Booking Ref: {booking_data.get('booking_ref')}")
                 logger.info(f"[GSheetsExport]    └─ Timestamp: {datetime.utcnow().isoformat()}")
             else:
-                logger.error(f"[GSheetsExport] ❌ Failed to export after retries")
+                logger.error(f"[GSheetsExport] ❌ Failed to export after retries ({export_mode})")
                 logger.error(f"[GSheetsExport]    └─ Booking Ref: {booking_data.get('booking_ref')}")
             
             return success
@@ -229,12 +237,13 @@ class GoogleSheetsBookingExporter:
                 missing.append(field)
         return missing
     
-    def _prepare_payload(self, booking_data: Dict[str, Any]) -> Dict[str, Any]:
+    def _prepare_payload(self, booking_data: Dict[str, Any], allow_partial: bool = False) -> Dict[str, Any]:
         """
         Prepare payload for Google Sheets webhook (8 columns only).
         
         Converts internal field names to Google Sheets column names.
         Only includes the 8 required columns.
+        In partial mode, includes empty strings for missing fields.
         """
         # Map only the 8 required fields to column names
         mapped_data = {}
@@ -242,7 +251,8 @@ class GoogleSheetsBookingExporter:
         for internal_name in self.REQUIRED_FIELDS:
             value = booking_data.get(internal_name)
             display_name = self.FIELD_MAPPING.get(internal_name)
-            mapped_data[display_name] = value
+            # In partial mode, use empty string for missing values
+            mapped_data[display_name] = value if value is not None else ('N/A' if allow_partial else value)
         
         payload = {
             'type': 'booking_export',
@@ -253,7 +263,8 @@ class GoogleSheetsBookingExporter:
         
         logger.info(f"[GSheetsExport] 📋 Prepared payload with 8 required columns")
         for col_name, value in mapped_data.items():
-            logger.info(f"[GSheetsExport]    ├─ {col_name}: {str(value)[:50]}")
+            value_str = str(value)[:50] if value else 'N/A'
+            logger.info(f"[GSheetsExport]    ├─ {col_name}: {value_str}")
         
         return payload
     
@@ -345,5 +356,49 @@ class GoogleSheetsBookingExporter:
             'collection_mode': manager.state.collection_mode,
             'collection_address': manager.state.collection_address,
         }
+        
+        return export_data
+    
+    @staticmethod
+    def prepare_partial_export_data(
+        call_id: str,
+        manager,  # BookingStateManager
+    ) -> Dict[str, Any]:
+        """
+        Prepare partial booking export data from current session state.
+        Called when call ends, regardless of booking completion status.
+        
+        Args:
+            call_id: Call ID for booking reference
+            manager: BookingStateManager instance with collected data
+        
+        Returns:
+            Dictionary with partial data (empty strings for missing fields)
+        """
+        import hashlib
+        from datetime import datetime
+        
+        # Generate booking ref from call ID if not available
+        booking_ref = manager.state.booking_ref or f"PARTIAL-{hashlib.md5(call_id.encode()).hexdigest()[:8].upper()}"
+        
+        # Collect whatever data is available
+        export_data = {
+            # 8 COLUMNS - use empty string for missing
+            'booking_ref': booking_ref,
+            'patient_name': manager.state.patient_name or '',
+            'service_name': manager.state.selected_service_name or '',
+            'total_amount': manager.state.selected_service_price or '',
+            'appointment_date': manager.state.preferred_date or '',
+            'appointment_time': manager.state.preferred_time or '',
+            'collection_mode': manager.state.collection_mode or '',
+            'collection_address': manager.state.collection_address or '',
+        }
+        
+        logger.info(f"[GSheetsPartial] 📋 Prepared partial export for call: {call_id}")
+        logger.info(f"[GSheetsPartial]    ├─ Booking Ref: {booking_ref}")
+        logger.info(f"[GSheetsPartial]    ├─ Patient: {export_data.get('patient_name', 'N/A')}")
+        logger.info(f"[GSheetsPartial]    ├─ Service: {export_data.get('service_name', 'N/A')}")
+        logger.info(f"[GSheetsPartial]    ├─ Date: {export_data.get('appointment_date', 'N/A')}")
+        logger.info(f"[GSheetsPartial]    └─ Time: {export_data.get('appointment_time', 'N/A')}")
         
         return export_data

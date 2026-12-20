@@ -1007,6 +1007,20 @@ class CallHandler:
                                     log.info(f"[CallHandler]    ├─ Package: {booking_state.selected_service_id}")
                                     log.info(f"[CallHandler]    ├─ Slot: {booking_state.slot_id}")
                                     log.info(f"[CallHandler]    └─ Cannot persist without at least package + slot")
+                                    
+                                    # 🔥 NEW: Still export whatever data was collected to Google Sheets
+                                    # Even if booking was incomplete, save what we have
+                                    try:
+                                        log.info(f"[CallHandler] 📊 Exporting partial call data to Google Sheets (even though booking incomplete)...")
+                                        from ..services.booking_workflow_orchestrator import BookingWorkflowOrchestrator
+                                        
+                                        BookingWorkflowOrchestrator._export_partial_to_google_sheets_async(
+                                            call_id=call_id,
+                                            manager=receptionist.booking_manager
+                                        )
+                                        log.info(f"[CallHandler] ✅ Partial call data export triggered")
+                                    except Exception as partial_export_error:
+                                        log.warning(f"[CallHandler] ⚠️ Error triggering partial export: {partial_export_error}")
                             else:
                                 log.debug(f"[CallHandler] ℹ️ No active booking flow for this call")
                         

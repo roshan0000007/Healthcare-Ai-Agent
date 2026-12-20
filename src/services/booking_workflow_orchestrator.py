@@ -1132,3 +1132,81 @@ def get_booking_workflow_orchestrator() -> BookingWorkflowOrchestrator:
         
         logger.info(f"[BookingOrch] 🚀 Background Google Sheets export thread started")
         logger.info(f"[BookingOrch]    Booking Ref: {booking_details.get('booking_ref')}")
+    
+    @staticmethod
+    def _export_partial_to_google_sheets_async(call_id: str, manager: BookingStateManager):
+        """
+        Export PARTIAL booking data to Google Sheets when call ends.
+        
+        🔥 ASYNC OPERATION: Called on call hangup, doesn't block termination.
+        Saves whatever data was collected, even if booking incomplete.
+        Uses threading to send data in background.
+        
+        Args:
+            call_id: Call ID
+            manager: BookingStateManager with partially collected data
+        """
+        import asyncio
+        import threading
+        from ..config import Config
+        from .google_sheets_booking_exporter import GoogleSheetsBookingExporter
+        
+        def export_partial_in_background():
+            """Background export function for partial data"""
+            try:
+                # Get webhook URL from config
+                webhook_url = getattr(Config, 'GOOGLE_SHEETS_WEBHOOK_URL', None)
+                
+                if not webhook_url:
+                    logger.warning(f"[BookingOrch] ⚠️  No Google Sheets webhook configured - skipping partial export")
+                    return
+                
+                logger.info(f"[BookingOrch] 🔄 Starting background partial Google Sheets export (call end)...")
+                logger.info(f"[BookingOrch]    Call ID: {call_id}")
+                
+                # Prepare PARTIAL export data (use whatever is available)
+                export_data = GoogleSheetsBookingExporter.prepare_partial_export_data(
+                    call_id=call_id,
+                    manager=manager,
+                )
+                
+                # Create exporter and export with allow_partial flag
+                exporter = GoogleSheetsBookingExporter(webhook_url=webhook_url)
+                
+                # Run async operation in new event loop (since we're in a thread)
+                loop = asyncio.new_event_loop()
+                asyncio.set_event_loop(loop)
+                
+                try:
+                    # Export with allow_partial=True to accept missing fields
+                    success = loop.run_until_complete(
+                        exporter.export_booking(export_data, allow_partial=True)
+                    )
+                    
+                    if success:
+                        logger.info(f"[BookingOrch] ✅ Partial Google Sheets export completed (call end)")
+                        logger.info(f"[BookingOrch]    Call ID: {call_id}")
+                        logger.info(f"[BookingOrch]    Booking Ref: {export_data.get('booking_ref')}")
+                        logger.info(f"[BookingOrch]    Patient: {export_data.get('patient_name', 'N/A')}")
+                        logger.info(f"[BookingOrch]    Service: {export_data.get('service_name', 'N/A')}")
+                    else:
+                        logger.warning(f"[BookingOrch] ⚠️  Partial Google Sheets export failed (call end)")
+                        logger.warning(f"[BookingOrch]    Call ID: {call_id}")
+                        logger.warning(f"[BookingOrch]    Booking Ref: {export_data.get('booking_ref')}")
+                
+                finally:
+                    loop.run_until_complete(exporter.close())
+                    loop.close()
+            
+            except Exception as e:
+                logger.error(f"[BookingOrch] ❌ Background partial export error: {str(e)}")
+                logger.error(f"[BookingOrch]    Call ID: {call_id}")
+                import traceback
+                logger.error(f"[BookingOrch]    Traceback: {traceback.format_exc()}")
+        
+        # Launch in background thread (don't wait for it - non-blocking call end)
+        thread = threading.Thread(target=export_partial_in_background, daemon=True)
+        thread.start()
+        
+        logger.info(f"[BookingOrch] 🚀 Background partial Google Sheets export thread started (call end)")
+        logger.info(f"[BookingOrch]    Call ID: {call_id}")

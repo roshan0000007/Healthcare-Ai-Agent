@@ -177,15 +177,12 @@ class PatientLookupService:
         name: str,
         age: Optional[int] = None,
         gender: Optional[str] = None,
-        email: Optional[str] = None,
-        address: Optional[str] = None,
-        pin_code: Optional[str] = None,
-        city: Optional[str] = None,
     ) -> Tuple[bool, Optional[int], Optional[str]]:
         """
         Create new patient record in database
         
         🔥 PHASE 5 FIX: Wrapped with Flask app context
+        🔥 FIXED: Removed invalid fields (email, address, pin_code, city) not in Patient model
         
         Args:
             tenant_id: Tenant ID
@@ -193,10 +190,6 @@ class PatientLookupService:
             name: Patient name
             age: Patient age (optional)
             gender: Patient gender M/F/O (optional)
-            email: Patient email (optional)
-            address: Patient address (optional)
-            pin_code: PIN code (optional)
-            city: City (optional)
         
         Returns:
             Tuple: (success, patient_id, error_message)
@@ -237,10 +230,6 @@ class PatientLookupService:
                     mobile_e164=normalized_phone,
                     age=age or 0,
                     gender=gender or 'O',  # Default to 'Other'
-                    email=email or '',
-                    address=address or '',
-                    pin_code=pin_code or '',
-                    city=city or '',
                     created_at=datetime.utcnow(),
                 )
                 
