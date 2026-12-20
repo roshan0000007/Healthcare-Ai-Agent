@@ -1053,12 +1053,7 @@ Thank you for choosing Apollo Healthcare!
         except Exception as e:
             logger.error(f"[BookingOrch] Error loading session: {e}")
             return None
-
-
-def get_booking_workflow_orchestrator() -> BookingWorkflowOrchestrator:
-    """Get singleton instance"""
-    return BookingWorkflowOrchestrator()
-
+    
     @staticmethod
     def _export_to_google_sheets_async(booking_details: Dict[str, Any], manager: BookingStateManager):
         """
@@ -1080,7 +1075,7 @@ def get_booking_workflow_orchestrator() -> BookingWorkflowOrchestrator:
             """Background export function"""
             try:
                 # Get webhook URL from config
-                webhook_url = getattr(Config, 'GOOGLE_SHEETS_WEBHOOK_URL', None)
+                webhook_url = Config.GOOGLE_SHEETS_WEBHOOK_URL if hasattr(Config, 'GOOGLE_SHEETS_WEBHOOK_URL') else None
                 
                 if not webhook_url:
                     logger.warning(f"[BookingOrch] ⚠️  No Google Sheets webhook configured - skipping export")
@@ -1155,7 +1150,7 @@ def get_booking_workflow_orchestrator() -> BookingWorkflowOrchestrator:
             """Background export function for partial data"""
             try:
                 # Get webhook URL from config
-                webhook_url = getattr(Config, 'GOOGLE_SHEETS_WEBHOOK_URL', None)
+                webhook_url = Config.GOOGLE_SHEETS_WEBHOOK_URL if hasattr(Config, 'GOOGLE_SHEETS_WEBHOOK_URL') else None
                 
                 if not webhook_url:
                     logger.warning(f"[BookingOrch] ⚠️  No Google Sheets webhook configured - skipping partial export")
@@ -1210,3 +1205,8 @@ def get_booking_workflow_orchestrator() -> BookingWorkflowOrchestrator:
         
         logger.info(f"[BookingOrch] 🚀 Background partial Google Sheets export thread started (call end)")
         logger.info(f"[BookingOrch]    Call ID: {call_id}")
+
+
+def get_booking_workflow_orchestrator() -> BookingWorkflowOrchestrator:
+    """Get singleton instance"""
+    return BookingWorkflowOrchestrator()
