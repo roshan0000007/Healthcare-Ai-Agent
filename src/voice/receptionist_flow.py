@@ -1504,6 +1504,9 @@ Use real data provided above. Never make up information."""
                 # Build conversation history from context
                 conversation_history = []
                 
+                # 🔥 FIX #5: Stage timing - initialize stage_timers dictionary
+                stage_timers = {}
+                
                 # 🔥 FIX #5: Stage timing - RAG/LLM start
                 stage_timers['rag_start_ms'] = int(time.time() * 1000)
                 
