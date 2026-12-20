@@ -590,16 +590,118 @@ TONE: Professional, warm. E.g., "Let me confirm your booking details..."
                             return age
             
                 elif next_field == 'patient_gender':
-                    # Match M/F/O
-                    if any(word in caller_lower for word in ['male', 'man', 'boy', 'मर्द', 'পুরুষ']):
-                        logger.info(f"[BookingExtract] Extracted gender: M")
+                    # 🔥 FIX: Intelligent gender detection with fuzzy matching for typos/variations
+                    # Support multiple keyword variations including common speech recognition errors
+                    
+                    import re
+                    from difflib import SequenceMatcher
+                    
+                    caller_lower = caller_response.lower().strip()
+                    
+                    # Male keywords (English, Hindi, Bengali)
+                    male_keywords = {
+                        # English
+                        'male', 'man', 'boy', 'masculine',
+                        # Common typos/variations
+                        'mail', 'mal', 'males', 'm',
+                        # Hindi
+                        'पुरुष', 'मर्द', 'लड़का', 'आदमी', 'आदमी', 'पुरुष',
+                        # Bengali
+                        'পুরুষ', 'ছেলে', 'মানুষ',
+                        # Hinglish/romanized
+                        'purush', 'mard', 'ladka', 'aadmi',
+                    }
+                    
+                    # Female keywords (English, Hindi, Bengali)
+                    female_keywords = {
+                        # English
+                        'female', 'woman', 'girl', 'feminine', 'lady',
+                        # Common typos/variations
+                        'femail', 'femaile', 'womam', 'woman', 'girle', 'f',
+                        # Hindi
+                        'महिला', 'औरत', 'लड़की', 'स्त्री', 'बहू',
+                        # Bengali
+                        'মহিলা', 'মেয়ে', 'নারী', 'বউ',
+                        # Hinglish/romanized
+                        'mahila', 'aurat', 'ladki', 'stri',
+                    }
+                    
+                    # Other keywords (Other gender)
+                    other_keywords = {
+                        # English
+                        'other', 'transgender', 'trans', 'nb', 'non-binary',
+                        # Variations
+                        'othr', 'othre', 'o',
+                        # Hindi
+                        'अन्य', 'ट्रांसजेंडर',
+                        # Bengali
+                        'অন্য', 'ট্রান্সজেন্ডার',
+                    }
+                    
+                    # Strategy 1: Exact match (fastest)
+                    if caller_lower in male_keywords:
+                        logger.info(f"[BookingExtract] Extracted gender: M (exact match for 'male')")
                         return 'M'
-                    elif any(word in caller_lower for word in ['female', 'woman', 'girl', 'महिला', 'মহিলা']):
-                        logger.info(f"[BookingExtract] Extracted gender: F")
+                    elif caller_lower in female_keywords:
+                        logger.info(f"[BookingExtract] Extracted gender: F (exact match for 'female')")
                         return 'F'
-                    else:
-                        logger.info(f"[BookingExtract] Extracted gender: O (other)")
+                    elif caller_lower in other_keywords:
+                        logger.info(f"[BookingExtract] Extracted gender: O (exact match for 'other')")
                         return 'O'
+                    
+                    # Strategy 2: Substring/contains match
+                    # Sort by length (descending) to prioritize longer matches
+                    sorted_male = sorted(male_keywords, key=len, reverse=True)
+                    for keyword in sorted_male:
+                        if keyword in caller_lower and len(keyword) > 1:  # Avoid matching single 'm'
+                            logger.info(f"[BookingExtract] Extracted gender: M (substring match for '{keyword}')")
+                            return 'M'
+                    
+                    sorted_female = sorted(female_keywords, key=len, reverse=True)
+                    for keyword in sorted_female:
+                        if keyword in caller_lower and len(keyword) > 1:  # Avoid matching single 'f'
+                            logger.info(f"[BookingExtract] Extracted gender: F (substring match for '{keyword}')")
+                            return 'F'
+                    
+                    sorted_other = sorted(other_keywords, key=len, reverse=True)
+                    for keyword in sorted_other:
+                        if keyword in caller_lower and len(keyword) > 1:
+                            logger.info(f"[BookingExtract] Extracted gender: O (substring match for '{keyword}')")
+                            return 'O'
+                    
+                    # Strategy 3: Fuzzy match for typos (e.g., "mail" -> "male")
+                    # 🔥 IMPROVED: Only check first 2 words to avoid false positives like "female person" matching "person" to "male"
+                    # 🔥 IMPROVED: Limit fuzzy match to words with length 2-10 chars
+                    words = caller_lower.split()[:2]  # Only check first 2 words
+                    
+                    for word in words:
+                        # Only match words with 2-10 chars (excludes single letters and very long words)
+                        if 2 <= len(word) <= 10:
+                            # Check similarity to male keywords (prioritize core keywords)
+                            for male_kw in ['male', 'man', 'mail', 'mal', 'boy']:
+                                similarity = SequenceMatcher(None, word, male_kw).ratio()
+                                if similarity >= 0.75:  # 75% similarity threshold
+                                    logger.info(f"[BookingExtract] Extracted gender: M (fuzzy match: '{word}' ~= '{male_kw}', {similarity*100:.0f}% similar)")
+                                    return 'M'
+                            
+                            # Check similarity to female keywords (prioritize core keywords)
+                            for female_kw in ['female', 'woman', 'girl', 'lady', 'femail', 'femaile']:
+                                similarity = SequenceMatcher(None, word, female_kw).ratio()
+                                if similarity >= 0.75:  # 75% similarity threshold
+                                    logger.info(f"[BookingExtract] Extracted gender: F (fuzzy match: '{word}' ~= '{female_kw}', {similarity*100:.0f}% similar)")
+                                    return 'F'
+                    
+                    # Strategy 4: Single letter abbreviations
+                    if 'm' in caller_lower and len(caller_response) <= 2:
+                        logger.info(f"[BookingExtract] Extracted gender: M (single letter 'm')")
+                        return 'M'
+                    elif 'f' in caller_lower and len(caller_response) <= 2:
+                        logger.info(f"[BookingExtract] Extracted gender: F (single letter 'f')")
+                        return 'F'
+                    
+                    # Fallback: Default to Other if nothing matches
+                    logger.info(f"[BookingExtract] ❌ Could not determine gender from: '{caller_response}' - defaulting to O (other)")
+                    return 'O'
             
                 elif next_field == 'selected_service':
                     # 🔥 PHASE 17: Enhanced service extraction with keyword capture and Vector DB/LLM responses
