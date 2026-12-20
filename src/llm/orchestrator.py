@@ -1549,6 +1549,9 @@ Please provide a natural, helpful response based on these results. Do NOT call a
                 response_text = "Let me help you with that. I found relevant information about our services. Please let me know what specific package or test you're interested in."
                 logger.warning(f"[ConversationManager] ⚠️ No response from LLM, using improved fallback")
             
+            # 🔥 FIX: Save original response before modifications
+            original_response_text = response_text
+            
             # 🔥 NEW: Patient handling for booking flow
             # If booking workflow detected and no patient yet, create new patient record
             if routing_context and routing_context.get("workflow_type") == "booking_workflow":
