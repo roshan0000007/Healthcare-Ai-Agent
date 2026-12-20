@@ -1151,6 +1151,9 @@ Remember: You are the voice of Apollo Healthcare. Every response should feel lik
         logger.info(f"[ConversationManager]    ├─ Caller text: '{caller_text}'")
         logger.info(f"[ConversationManager]    └─ Conversation history: {len(conversation_history)} previous messages")
         
+        # 🔥 INITIALIZE TTS PARAMETERS
+        tts_params = {}
+        
         # 🔥 KEYWORD DETECTION - Improved intent routing
         logger.info(f"[ConversationManager] 🔍 Performing keyword detection...")
         keyword_analysis = ConversationManager.detect_query_keywords(caller_text)
