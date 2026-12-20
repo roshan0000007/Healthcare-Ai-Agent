@@ -321,7 +321,81 @@ TONE: Professional, warm. E.g., "Let me confirm your booking details..."
                     logger.info(f"[Normalize] ✅ Extracted Bengali digit: {result['canonical_number']}")
             
             # ========== ENGLISH & HINGLISH ==========
-            # Extract numbers
+            # 🔥 NEW: English number word mapping (for age, dates, times)
+            english_numbers = {
+                'zero': 0, 'oh': 0, 'o': 0,
+                'one': 1, 'first': 1,
+                'two': 2, 'second': 2,
+                'three': 3, 'third': 3,
+                'four': 4, 'fourth': 4,
+                'five': 5, 'fifth': 5,
+                'six': 6, 'sixth': 6,
+                'seven': 7, 'seventh': 7,
+                'eight': 8, 'eighth': 8,
+                'nine': 9, 'ninth': 9,
+                'ten': 10, 'tenth': 10,
+                'eleven': 11,
+                'twelve': 12,
+                'thirteen': 13,
+                'fourteen': 14,
+                'fifteen': 15,
+                'sixteen': 16,
+                'seventeen': 17,
+                'eighteen': 18,
+                'nineteen': 19,
+                'twenty': 20,
+                'thirty': 30,
+                'forty': 40,
+                'fifty': 50,
+                'sixty': 60,
+                'seventy': 70,
+                'eighty': 80,
+                'ninety': 90,
+                'hundred': 100,
+            }
+            
+            # Try to match English number words (like "Twenty Two", "Thirty Five")
+            if not result['canonical_number']:
+                # Split text into words and try to match patterns like "Twenty Two"
+                words = text_lower.split()
+                total_number = None
+                
+                # Try two-word combinations like "twenty two" or "thirty five"
+                if len(words) >= 2:
+                    for i in range(len(words) - 1):
+                        first_word = words[i].strip('.,!?')
+                        second_word = words[i + 1].strip('.,!?')
+                        
+                        if first_word in english_numbers and second_word in english_numbers:
+                            first_val = english_numbers[first_word]
+                            second_val = english_numbers[second_word]
+                            
+                            # Pattern: "twenty two" = 20 + 2 = 22
+                            if first_val >= 20 and second_val < 10:
+                                total_number = first_val + second_val
+                                logger.info(f"[Normalize] ✅ Extracted English compound number: '{first_word} {second_word}' = {total_number}")
+                                result['canonical_number'] = total_number
+                                result['extraction_method'] = 'english_compound_word'
+                                break
+                            # Pattern: "one hundred" = 100
+                            elif first_val < 20 and second_val == 100:
+                                total_number = first_val * second_val
+                                logger.info(f"[Normalize] ✅ Extracted English compound number: '{first_word} {second_word}' = {total_number}")
+                                result['canonical_number'] = total_number
+                                result['extraction_method'] = 'english_compound_word'
+                                break
+                
+                # Try single word numbers like "twenty", "five", etc.
+                if not result['canonical_number']:
+                    for word in words:
+                        clean_word = word.strip('.,!?()').lower()
+                        if clean_word in english_numbers:
+                            result['canonical_number'] = english_numbers[clean_word]
+                            result['extraction_method'] = 'english_single_word'
+                            logger.info(f"[Normalize] ✅ Extracted English number word: '{clean_word}' = {result['canonical_number']}")
+                            break
+            
+            # Extract ASCII digits if no English words matched
             if not result['canonical_number']:
                 number_match = re.search(r'\d+', text)
                 if number_match:
