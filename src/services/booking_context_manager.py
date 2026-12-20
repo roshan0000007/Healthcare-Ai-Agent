@@ -541,6 +541,19 @@ TONE: Professional, warm. E.g., "Let me confirm your booking details..."
                         logger.info(f"[BookingExtract] ✅ Service matched: {service_match.service_type}/{service_match.service_id} = {service_match.name}")
                         # Capture service details in state for reference
                         booking_manager.state.selected_service_name = service_match.name
+                        
+                        # 🔥 FIX #7: Append to requested_items instead of overwriting
+                        booking_item = {
+                            'type': service_match.service_type,
+                            'id': service_match.service_id,
+                            'name': service_match.name,
+                            'price': service_match.price,
+                            'confidence': service_match.confidence,
+                            'matched': True,  # Explicitly matched
+                        }
+                        booking_manager.state.requested_items.append(booking_item)
+                        logger.info(f"[BookingExtract] ✅ Added to requested_items: {service_match.name} (total: {len(booking_manager.state.requested_items)})")
+                        
                         return {
                             'type': service_match.service_type,
                             'id': service_match.service_id,
@@ -665,6 +678,18 @@ TONE: Professional, warm. E.g., "Let me confirm your booking details..."
                         # Persist captured service details in booking state (even if service_id is None)
                         booking_manager.state.selected_service_name = captured_service_name
                         booking_manager.state.selected_service_type = captured_keyword_type
+                        
+                        # 🔥 FIX #7: Add to requested_items even if unmatched (preserve for final booking)
+                        booking_item = {
+                            'type': captured_keyword_type,
+                            'id': None,  # Unmatched item
+                            'name': captured_service_name,
+                            'price': None,
+                            'confidence': 0.5,  # Lower confidence for unmatched
+                            'matched': False,  # Not explicitly matched
+                        }
+                        booking_manager.state.requested_items.append(booking_item)
+                        logger.info(f"[BookingExtract] ⚠️  Added UNMATCHED item to requested_items: {captured_service_name} (total: {len(booking_manager.state.requested_items)})")
                         
                         # Return marker to trigger Vector DB/LLM response
                         return {

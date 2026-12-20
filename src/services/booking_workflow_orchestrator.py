@@ -548,6 +548,27 @@ class BookingWorkflowOrchestrator:
                 # ===== STEP 3: Persist booking (atomic transaction) =====
                 logger.info(f"[BookingOrch] ✅ Step 3: Persisting booking to database (ATOMIC)")
                 
+                # 🔥 FIX #8: Use requested_items instead of single service
+                # This preserves all tests/packages requested across the conversation
+                logger.info(f"[BookingOrch] 📋 Requested items to persist:")
+                for idx, item in enumerate(manager.state.requested_items, 1):
+                    logger.info(f"[BookingOrch]    {idx}. {item['name']} (type: {item['type']}, matched: {item['matched']}, price: ₹{item['price'] or 'TBD'})")
+                
+                # For backward compatibility, use first matched item as primary service
+                primary_item = None
+                for item in manager.state.requested_items:
+                    if item['matched'] and item['id']:
+                        primary_item = item
+                        break
+                
+                # If no matched items, use first item (even if unmatched)
+                if not primary_item and manager.state.requested_items:
+                    primary_item = manager.state.requested_items[0]
+                
+                if not primary_item:
+                    logger.error(f"[BookingOrch] ❌ No items in requested_items")
+                    return False, None, {'error': "No services requested"}
+                
                 result = BookingPersistenceService.persist_complete_booking(
                     tenant_id=manager.state.tenant_id,
                     call_id=manager.state.call_id,
@@ -556,14 +577,16 @@ class BookingWorkflowOrchestrator:
                     patient_phone=manager.state.patient_phone,
                     patient_age=manager.state.patient_age,
                     patient_gender=manager.state.patient_gender,
-                    service_type=manager.state.selected_service_type or 'test',
-                    service_id=manager.state.selected_service_id,
-                    service_name=manager.state.selected_service_name,
-                    service_price=manager.state.selected_service_price,
+                    service_type=primary_item.get('type', 'test'),
+                    service_id=primary_item.get('id'),
+                    service_name=primary_item.get('name'),
+                    service_price=primary_item.get('price'),
                     slot_id=manager.state.slot_id,
                     collection_mode=manager.state.collection_mode,
                     collection_address=manager.state.collection_address,
                     collection_pin=manager.state.collection_pin,
+                    # 🔥 FIX #8: Pass all requested items (new parameter)
+                    requested_items=manager.state.requested_items,
                 )
                 
                 if not result.success:
@@ -724,11 +747,29 @@ class BookingWorkflowOrchestrator:
         try:
             from datetime import datetime
             
+            # 🔥 FIX #8: Use requested_items instead of single service
+            # Build service list from all requested items
+            if manager.state.requested_items:
+                services_list = []
+                total_price = 0
+                
+                for item in manager.state.requested_items:
+                    services_list.append(f"  • {item['name']}" + (f" (₹{item['price']})" if item['price'] else ""))
+                    if item['price']:
+                        total_price += item['price']
+                
+                services_text = "\n".join(services_list)
+                service_summary = f"{len(manager.state.requested_items)} service(s)"
+                display_price = total_price if total_price > 0 else manager.state.selected_service_price or 0
+            else:
+                # Fallback to single service if no requested_items
+                services_text = f"  • {manager.state.selected_service_name}"
+                service_summary = "Service"
+                display_price = manager.state.selected_service_price or 0
+            
             # Extract all details from manager state
             booking_ref = manager.state.booking_ref or booking_details.get('booking_ref', 'N/A')
             patient_name = manager.state.patient_name or 'Patient'
-            service_name = manager.state.selected_service_name or 'Service'
-            service_price = manager.state.selected_service_price or 0
             appointment_date = manager.state.preferred_date or 'N/A'
             appointment_time = manager.state.preferred_time or 'N/A'
             collection_mode = manager.state.collection_mode or 'center'
@@ -751,8 +792,9 @@ class BookingWorkflowOrchestrator:
 बुकिंग विवरण:
 📋 संदर्भ नंबर: {booking_ref}
 👤 रोगी का नाम: {patient_name}
-🏥 सेवा: {service_name}
-💰 कुल राशि: ₹{service_price}
+🏥 सेवाएं ({service_summary}):
+{services_text}
+💰 कुल राशि: ₹{display_price}
 📅 तारीख: {date_display}
 ⏰ समय: {appointment_time}
 📍 संग्रह विधि: {'घर पर संग्रह' if collection_mode == 'home' else 'केंद्र पर'}
@@ -773,8 +815,9 @@ class BookingWorkflowOrchestrator:
 বুকিং বিবরণ:
 📋 রেফারেন্স নম্বর: {booking_ref}
 👤 রোগীর নাম: {patient_name}
-🏥 সেবা: {service_name}
-💰 মোট পরিমাণ: ₹{service_price}
+🏥 সেবা ({service_summary}):
+{services_text}
+💰 মোট পরিমাণ: ₹{display_price}
 📅 তারিখ: {date_display}
 ⏰ সময়: {appointment_time}
 📍 সংগ্রহ পদ্ধতি: {'বাড়িতে সংগ্রহ' if collection_mode == 'home' else 'কেন্দ্রে'}
@@ -795,8 +838,9 @@ Your booking has been confirmed successfully!
 Booking Details:
 📋 Reference Number: {booking_ref}
 👤 Patient Name: {patient_name}
-🏥 Service: {service_name}
-💰 Total Amount: ₹{service_price}
+🏥 Services ({service_summary}):
+{services_text}
+💰 Total Amount: ₹{display_price}
 📅 Date: {date_display}
 ⏰ Time: {appointment_time}
 📍 Collection Mode: {'Home Collection' if collection_mode == 'home' else 'Center'}

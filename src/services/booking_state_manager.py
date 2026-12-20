@@ -69,6 +69,10 @@ class BookingState:
     selected_service_name: Optional[str] = None
     selected_service_price: Optional[float] = None
     
+    # 🔥 FIX #7: Multi-test/package booking support
+    # Accumulates all requested tests/packages across conversation turns
+    # Never overwrite, only append (preserves unmatched items too)
+    requested_items: List[Dict[str, Any]] = field(default_factory=list)  # List of {type, id, name, price, matched}
     # Booking details
     preferred_date: Optional[str] = None  # YYYY-MM-DD format
     preferred_time: Optional[str] = None  # HH:MM format

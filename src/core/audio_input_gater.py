@@ -171,6 +171,8 @@ class AudioInputGater:
             True if marked successfully
         """
         try:
+            # 🔥 FIX #4: Accept both RTP_PLAYING and PLAYBACK_VERIFIED_COMPLETE states
+            # This prevents warnings if playback complete is called multiple times
             if self.current_phase == AudioGatingPhase.RTP_PLAYING:
                 self.current_phase = AudioGatingPhase.PLAYBACK_VERIFIED_COMPLETE
                 
@@ -186,8 +188,13 @@ class AudioInputGater:
                 self._record_phase_transition(self.current_phase, "Playback verified complete")
                 return True
             
+            elif self.current_phase == AudioGatingPhase.PLAYBACK_VERIFIED_COMPLETE:
+                # 🔥 FIX #4: Already marked complete, return True (idempotent)
+                logger.debug(f"[AudioGater] ℹ️ Playback already verified complete (response {response_id[:12]}...)")
+                return True
+            
             else:
-                logger.warning(f"[AudioGater] ⚠️  Cannot mark playback complete from phase {self.current_phase.value}")
+                logger.warning(f"[AudioGater] ⚠️  Cannot mark playback complete from phase {self.current_phase.value} (expected RTP_PLAYING)")
                 return False
         
         except Exception as e:

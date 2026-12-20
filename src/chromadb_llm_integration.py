@@ -7,9 +7,12 @@ Handles both ephemeral (in-memory) and persistent (disk) ChromaDB clients
 import logging
 import os
 import json
+import asyncio
+import time
 from typing import Dict, List, Optional, Tuple
 from pathlib import Path
 import chromadb
+from concurrent.futures import ThreadPoolExecutor
 
 # Import config for consistent CHROMA_DB_PATH handling
 try:
@@ -146,23 +149,66 @@ class ChromaDBManager:
 class ChromaDBLLMRetriever:
     """Retrieves data from ChromaDB for LLM context injection"""
     
+    # Thread pool for parallel queries (bounded to 4 concurrent queries)
+    _thread_pool = ThreadPoolExecutor(max_workers=4)
+    
+    @staticmethod
+    def _query_single_collection(
+        client,
+        collection_name: str,
+        query: str,
+        language: str,
+        n_results: int,
+    ) -> Tuple[str, Dict]:
+        """
+        Query a single collection (for use in thread pool)
+        Returns (collection_name, results)
+        """
+        try:
+            collection = client.get_collection(name=collection_name)
+            
+            # Query the collection
+            query_results = collection.query(
+                query_texts=[query],
+                n_results=n_results,
+                where={'language': language} if language else None
+            )
+            
+            docs = []
+            if query_results and query_results.get('ids') and len(query_results['ids'][0]) > 0:
+                for i, doc_id in enumerate(query_results['ids'][0]):
+                    doc_data = {
+                        'id': doc_id,
+                        'document': query_results['documents'][0][i] if i < len(query_results['documents'][0]) else '',
+                        'distance': query_results['distances'][0][i] if 'distances' in query_results and i < len(query_results['distances'][0]) else 0,
+                        'metadata': query_results['metadatas'][0][i] if 'metadatas' in query_results and i < len(query_results['metadatas'][0]) else {},
+                    }
+                    docs.append(doc_data)
+            
+            return collection_name, docs
+        except Exception as e:
+            logger.warning(f"[ChromaDB-LLM] ⚠️ Error querying {collection_name}: {e}")
+            return collection_name, []
+    
     @staticmethod
     def retrieve_by_query(
         query: str,
         language: str = 'en',
         collection_names: Optional[List[str]] = None,
         n_results: int = 5,
+        use_parallel: bool = True,
     ) -> Dict:
         """
-        🔥 MAIN RETRIEVAL FUNCTION
-        Retrieves relevant documents from ChromaDB based on query
-        Perfect for LLM context injection
+        🔥 PARALLELIZED RETRIEVAL FUNCTION
+        Retrieves relevant documents from ChromaDB based on query using parallel queries
+        Perfect for LLM context injection with minimal latency
         
         Args:
             query: Customer query or question
             language: Language code (en, hi, bn)
             collection_names: Collections to search (default: all relevant ones)
             n_results: Number of results per collection
+            use_parallel: Use thread pool for parallel queries (True) or sequential (False)
         
         Returns:
             Dict with retrieved documents organized by collection
@@ -174,53 +220,70 @@ class ChromaDBLLMRetriever:
             if collection_names is None:
                 collection_names = ["tests", "packages", "faq", "services"]
             
+            retrieval_start = time.time()
             logger.info(f"\n[ChromaDB-LLM] 🔍 Retrieving for query: '{query}'")
             logger.info(f"[ChromaDB-LLM]    Language: {language}")
             logger.info(f"[ChromaDB-LLM]    Collections: {collection_names}")
+            logger.info(f"[ChromaDB-LLM]    Parallel mode: {use_parallel}")
             
             results = {
                 'query': query,
                 'language': language,
                 'retrieved_data': {},
                 'total_documents': 0,
+                'retrieval_time_ms': 0,
             }
             
-            for collection_name in collection_names:
-                try:
-                    collection = client.get_collection(name=collection_name)
-                    
-                    # Query the collection
-                    query_results = collection.query(
-                        query_texts=[query],
-                        n_results=n_results,
-                        where={'language': language} if language else None
+            if use_parallel:
+                # 🔥 PARALLEL RETRIEVAL: Submit all queries to thread pool
+                futures = []
+                for collection_name in collection_names:
+                    future = ChromaDBLLMRetriever._thread_pool.submit(
+                        ChromaDBLLMRetriever._query_single_collection,
+                        client,
+                        collection_name,
+                        query,
+                        language,
+                        n_results,
                     )
-                    
-                    if query_results and query_results.get('ids') and len(query_results['ids'][0]) > 0:
-                        # Format results
-                        docs = []
-                        for i, doc_id in enumerate(query_results['ids'][0]):
-                            doc_data = {
-                                'id': doc_id,
-                                'document': query_results['documents'][0][i] if i < len(query_results['documents'][0]) else '',
-                                'distance': query_results['distances'][0][i] if 'distances' in query_results and i < len(query_results['distances'][0]) else 0,
-                                'metadata': query_results['metadatas'][0][i] if 'metadatas' in query_results and i < len(query_results['metadatas'][0]) else {},
-                            }
-                            docs.append(doc_data)
-                        
+                    futures.append(future)
+                
+                # Collect results as they complete
+                for future in futures:
+                    try:
+                        collection_name, docs = future.result(timeout=5)  # 5s timeout per query
                         results['retrieved_data'][collection_name] = docs
                         results['total_documents'] += len(docs)
                         
+                        if docs:
+                            logger.info(f"[ChromaDB-LLM]    ✅ {collection_name}: {len(docs)} documents found")
+                        else:
+                            logger.info(f"[ChromaDB-LLM]    ⚠️ {collection_name}: No documents found")
+                    except Exception as e:
+                        logger.warning(f"[ChromaDB-LLM]    ⚠️ Error waiting for result: {e}")
+            else:
+                # Sequential fallback
+                for collection_name in collection_names:
+                    collection_name, docs = ChromaDBLLMRetriever._query_single_collection(
+                        client,
+                        collection_name,
+                        query,
+                        language,
+                        n_results,
+                    )
+                    results['retrieved_data'][collection_name] = docs
+                    results['total_documents'] += len(docs)
+                    
+                    if docs:
                         logger.info(f"[ChromaDB-LLM]    ✅ {collection_name}: {len(docs)} documents found")
                     else:
-                        results['retrieved_data'][collection_name] = []
                         logger.info(f"[ChromaDB-LLM]    ⚠️ {collection_name}: No documents found")
-                
-                except Exception as e:
-                    logger.warning(f"[ChromaDB-LLM]    ⚠️ Error querying {collection_name}: {e}")
-                    results['retrieved_data'][collection_name] = []
+            
+            retrieval_time_ms = (time.time() - retrieval_start) * 1000
+            results['retrieval_time_ms'] = retrieval_time_ms
             
             logger.info(f"[ChromaDB-LLM] ✅ Total documents retrieved: {results['total_documents']}")
+            logger.info(f"[ChromaDB-LLM] ⏱️ Retrieval latency: {retrieval_time_ms:.0f}ms")
             
             return results
         
@@ -231,6 +294,7 @@ class ChromaDBLLMRetriever:
                 'language': language,
                 'retrieved_data': {},
                 'total_documents': 0,
+                'retrieval_time_ms': 0,
                 'error': str(e),
             }
     

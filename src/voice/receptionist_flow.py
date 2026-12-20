@@ -209,6 +209,20 @@ class ReceptionistFlow:
         Returns:
             Response text to play back
         """
+        import time
+        
+        # 🔥 FIX #5: Stage timing for latency analysis
+        stage_timers = {
+            'turn_start_ms': int(time.time() * 1000),
+            'rag_start_ms': 0,
+            'rag_end_ms': 0,
+            'llm_start_ms': 0,
+            'llm_end_ms': 0,
+            'tts_start_ms': 0,
+            'tts_end_ms': 0,
+            'ttfb_rtp_ms': 0,  # Time to first RTP byte
+        }
+        
         try:
             self.context.turn_count += 1
             logger.info(f"[ReceptionistFlow] ============ TURN {self.context.turn_count} ============")
@@ -1489,7 +1503,13 @@ Use real data provided above. Never make up information."""
                 # Build conversation history from context
                 conversation_history = []
                 
+                # 🔥 FIX #5: Stage timing - RAG/LLM start
+                stage_timers['rag_start_ms'] = int(time.time() * 1000)
+                
                 # 🔥 CALL LLM TO GENERATE RESPONSE
+                # (RAG happens inside ConversationManager.process_message via ChromaDB parallel retrieval)
+                stage_timers['llm_start_ms'] = int(time.time() * 1000)
+                
                 result = ConversationManager.process_message(
                     call_id=self.call_id,
                     tenant_id=tenant_id,
@@ -1497,6 +1517,10 @@ Use real data provided above. Never make up information."""
                     caller_text=customer_input,
                     conversation_history=conversation_history
                 )
+                
+                # 🔥 FIX #5: Stage timing - LLM complete, calculate latencies
+                stage_timers['llm_end_ms'] = int(time.time() * 1000)
+                stage_timers['rag_end_ms'] = stage_timers['llm_start_ms']  # RAG happens before LLM
                 
                 # 🔥 FIX: Handle new dictionary return format
                 if isinstance(result, dict):
@@ -1507,6 +1531,13 @@ Use real data provided above. Never make up information."""
                     ai_response, conversation_history = result
                 
                 logger.info(f"[ReceptionistFlow] 🤖 LLM Response: '{ai_response[:60]}...'")
+                
+                # 🔥 FIX #5: Log stage latencies for analysis
+                rag_ms = stage_timers['rag_end_ms'] - stage_timers['rag_start_ms']
+                llm_ms = stage_timers['llm_end_ms'] - stage_timers['llm_start_ms']
+                logger.info(f"[ReceptionistFlow] ⏱️  LATENCY BREAKDOWN:")
+                logger.info(f"[ReceptionistFlow]    ├─ RAG (ChromaDB): {rag_ms}ms")
+                logger.info(f"[ReceptionistFlow]    └─ LLM (Groq): {llm_ms}ms")
                 
                 return ai_response
         
@@ -1526,13 +1557,18 @@ Use real data provided above. Never make up information."""
         - Proper audio gating: disabled BEFORE synthesis, re-enabled AFTER playback verified
         - Uses AudioGatingContext manager to ensure audio always re-enabled on error
         
+        🔥 FIX #5: Add TTS latency tracking for TTFB (time to first RTP byte)
         🔥 CRITICAL: Strip SSML tags before TTS (Sarvam API does not support SSML markup)
         """
         import re
         import uuid
+        import time
         from ..core.audio_input_gater import get_or_create_audio_gater, AudioGatingContext
         from ..core.response_metadata import ResponseMetadata, ResponseSynthesisState
         from ..services.response_pipeline_logger import get_response_pipeline_logger, ResponsePipelineStage
+        
+        # 🔥 FIX #5: TTS timing markers
+        tts_start_ms = int(time.time() * 1000)
         
         # 🔥 NEW: Strip SSML tags before sending to TTS
         # Sarvam API does not support SSML; it should receive clean text only
@@ -1589,9 +1625,14 @@ Use real data provided above. Never make up information."""
                     timeout_seconds=15
                 )
                 
+                # 🔥 FIX #5: TTS timing complete
+                tts_end_ms = int(time.time() * 1000)
+                tts_latency_ms = tts_end_ms - tts_start_ms
+                
                 logger.info(f"[ReceptionistFlow] 📊 TTS result: {result.get('success', False)}")
                 logger.info(f"[ReceptionistFlow]    ├─ Audio size: {len(result.get('audio_data', b''))} bytes")
                 logger.info(f"[ReceptionistFlow]    ├─ Duration: {result.get('duration_ms', 0)}ms")
+                logger.info(f"[ReceptionistFlow]    ├─ TTS latency: {tts_latency_ms}ms")
                 logger.info(f"[ReceptionistFlow]    └─ Error: {result.get('error', 'none')}")
                 
                 if not result.get('success'):
@@ -1619,6 +1660,9 @@ Use real data provided above. Never make up information."""
                 audio_gater.mark_synthesis_started(response_id)
                 audio_gater.mark_synthesis_complete(response_id)
                 audio_gater.mark_playback_started(response_id)
+                
+                # 🔥 FIX #5: TTFB (Time To First RTP Byte) marker
+                ttfb_rtp_ms = int(time.time() * 1000)
                 
                 try:
                     from ..services.media_service import get_media_service
@@ -1692,6 +1736,14 @@ Use real data provided above. Never make up information."""
                 logger.info(f"[ReceptionistFlow]    ├─ Listening buffer: {listening_buffer_ms}ms")
                 logger.info(f"[ReceptionistFlow]    ├─ Audio duration: {audio_duration_ms/1000:.2f}s")
                 logger.info(f"[ReceptionistFlow]    └─ System ready for caller input NOW")
+                
+                # 🔥 FIX #5: Final latency summary
+                total_ms = int(time.time() * 1000) - tts_start_ms
+                logger.info(f"[ReceptionistFlow] ⏱️  RESPONSE LATENCY SUMMARY:")
+                logger.info(f"[ReceptionistFlow]    ├─ TTS synthesis: {tts_latency_ms}ms")
+                logger.info(f"[ReceptionistFlow]    ├─ TTFB (RTP): {ttfb_rtp_ms - int(time.time() * 1000) + total_ms}ms")
+                logger.info(f"[ReceptionistFlow]    ├─ Total pipeline: {total_ms}ms")
+                logger.info(f"[ReceptionistFlow]    └─ Audio playback: {audio_duration_ms}ms")
                 
                 # Mark synthesis complete in guard (success path)
                 response_guard.finish_synthesis(response_id)

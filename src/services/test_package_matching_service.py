@@ -7,6 +7,8 @@ Supports multilingual matching (en/hi/bn)
 
 import logging
 from typing import Optional, List, Dict, Any, Tuple
+from difflib import SequenceMatcher
+import re
 
 from ..models import db, Test, Package, TestAlias
 from ..vector_db import VectorDatabase
@@ -86,6 +88,14 @@ class TestPackageMatchingService:
                 if keyword_match:
                     logger.info(f"[ServiceMatch] ✅ Keyword match: {keyword_match.name}")
                     return keyword_match
+                
+                # 🔥 FIX #6: Strategy 2.5: Try fuzzy matching for typos/variations (e.g., "Sugar Test" → "FBS/PPBS")
+                fuzzy_match = TestPackageMatchingService._match_by_fuzzy(
+                    caller_query, tenant_id, language, service_type
+                )
+                if fuzzy_match:
+                    logger.info(f"[ServiceMatch] ✅ Fuzzy match: {fuzzy_match.name} (confidence: {fuzzy_match.confidence:.2f})")
+                    return fuzzy_match
                 
                 # Strategy 3: Try vector DB semantic search
                 vector_match = TestPackageMatchingService._match_by_vector(
@@ -511,6 +521,102 @@ class TestPackageMatchingService:
         
         except Exception as e:
             logger.debug(f"[ServiceMatch] Keyword matching error: {e}")
+            return None
+    
+    @staticmethod
+    def _match_by_fuzzy(caller_query: str, tenant_id: int, language: str,
+                        service_type: Optional[str]) -> Optional[ServiceMatch]:
+        """
+        🔥 FIX #6: Fuzzy matching for handling typos and variations
+        Uses SequenceMatcher to find similar test/package names
+        Handles: "Sugar Test" → "FBS/PPBS", "Thyroid" → "TSH Profile", etc.
+        """
+        try:
+            query_lower = caller_query.lower().strip()
+            best_match = None
+            best_score = 0.4  # Threshold for fuzzy match (40% similarity)
+            
+            logger.debug(f"[ServiceMatch] Fuzzy matching: '{query_lower}'")
+            
+            # Get all tests for fuzzy matching
+            tests = Test.query.filter_by(tenant_id=tenant_id).all()
+            
+            for test in tests:
+                # Compare against test names in multiple languages
+                test_names = [
+                    test.name_en.lower() if test.name_en else '',
+                    test.name_hi.lower() if test.name_hi else '',
+                    test.name_bn.lower() if test.name_bn else '',
+                ]
+                
+                for test_name in test_names:
+                    if not test_name:
+                        continue
+                    
+                    # Calculate similarity ratio using SequenceMatcher
+                    similarity = SequenceMatcher(None, query_lower, test_name).ratio()
+                    
+                    if similarity > best_score:
+                        best_score = similarity
+                        best_match = (test, similarity)
+                        logger.debug(f"[ServiceMatch] Fuzzy match candidate: '{query_lower}' vs '{test_name}' = {similarity:.2f}")
+            
+            if best_match:
+                test, score = best_match
+                logger.info(f"[ServiceMatch] ✅ Fuzzy match found: {test.name_en} (similarity: {score:.2f})")
+                
+                return ServiceMatch(
+                    service_type='test',
+                    service_id=test.id,
+                    name=test.name_en if language == 'en' else (
+                        test.name_hi if language == 'hi' else test.name_bn
+                    ),
+                    price=float(test.price),
+                    confidence=score,  # Confidence is the similarity score
+                    language=language,
+                )
+            
+            # Also try fuzzy matching against packages
+            packages = Package.query.filter_by(tenant_id=tenant_id).all()
+            
+            for package in packages:
+                package_names = [
+                    package.name_en.lower() if package.name_en else '',
+                    package.name_hi.lower() if package.name_hi else '',
+                    package.name_bn.lower() if package.name_bn else '',
+                ]
+                
+                for package_name in package_names:
+                    if not package_name:
+                        continue
+                    
+                    similarity = SequenceMatcher(None, query_lower, package_name).ratio()
+                    
+                    if similarity > best_score:
+                        best_score = similarity
+                        best_match = (package, similarity, True)  # True = is_package
+                        logger.debug(f"[ServiceMatch] Fuzzy match candidate (pkg): '{query_lower}' vs '{package_name}' = {similarity:.2f}")
+            
+            if best_match and len(best_match) == 3:
+                package, score, _ = best_match
+                logger.info(f"[ServiceMatch] ✅ Fuzzy match found (package): {package.name_en} (similarity: {score:.2f})")
+                
+                return ServiceMatch(
+                    service_type='package',
+                    service_id=package.id,
+                    name=package.name_en if language == 'en' else (
+                        package.name_hi if language == 'hi' else package.name_bn
+                    ),
+                    price=float(package.price),
+                    confidence=score,
+                    language=language,
+                )
+            
+            logger.debug(f"[ServiceMatch] No fuzzy match found for: {query_lower}")
+            return None
+        
+        except Exception as e:
+            logger.debug(f"[ServiceMatch] Fuzzy matching error: {e}")
             return None
     
     @staticmethod

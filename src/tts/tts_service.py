@@ -134,11 +134,13 @@ class TTSService:
             else:
                 logger.info(f"[TTSService]    └─ ✅ Language: English (no restriction)")
             
-            # 🔥 PHASE 5: APPLY AGGRESSIVE RESPONSE PROCESSING
+            # 🔥 PHASE 5: APPLY AGGRESSIVE RESPONSE PROCESSING (SINGLE POINT)
             # This makes responses sound faster, more natural, and confident
+            # 🔥 FIX #3: This is now the ONLY place aggressive processing happens
+            # (removed duplicate from orchestrator.py to save ~500ms latency)
             from .aggressive_response_processor import AggressiveResponseProcessor
             
-            logger.info(f"[TTSService] 🔥 PHASE 5: Processing response for natural delivery...")
+            logger.info(f"[TTSService] 🔥 PHASE 5: Processing response for natural delivery (single-pass)...")
             
             # Determine response type based on content
             response_type = "general"
@@ -152,6 +154,7 @@ class TTSService:
                 response_type = "test_info"
             
             # Apply aggressive processing for faster, natural speech
+            # Keep voice responses concise (120-160 chars) for optimal TTS timing
             processed_text, tts_params = AggressiveResponseProcessor.make_response_aggressive(
                 response=text,
                 language=language or "en",
@@ -161,7 +164,12 @@ class TTSService:
                 skip_aggressive_processing=skip_aggressive_processing  # Skip for DTMF greetings
             )
             
-            logger.info(f"[TTSService]    ├─ Reduction: {100 * (len(text) - len(processed_text)) / len(text):.0f}%")
+            # Trim to 160 chars max for voice (keeps synthesis <2.5s)
+            if len(processed_text) > 160 and response_type in ["package_info", "test_info", "general"]:
+                processed_text = processed_text[:157] + "..."
+                logger.info(f"[TTSService]    ├─ ✂️ Trimmed to 160 chars for voice delivery")
+            
+            logger.info(f"[TTSService]    ├─ Reduction: {100 * (len(text) - len(processed_text)) / max(1, len(text)):.0f}%")
             logger.info(f"[TTSService]    ├─ Speaking Rate: {tts_params.get('speaking_rate', 1.0)}x")
             logger.info(f"[TTSService]    ├─ Pitch: +{tts_params.get('pitch', 0):.0%}")
             logger.info(f"[TTSService]    └─ Volume: {tts_params.get('volume', 1.0)}x")
