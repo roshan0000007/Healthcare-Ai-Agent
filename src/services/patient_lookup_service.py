@@ -254,16 +254,24 @@ class PatientLookupService:
             with app.app_context():
                 # 🔥 FIX: Handle None phone gracefully
                 if not caller_number or caller_number is None:
-                    logger.warning(f"[PatientRegistration] ⚠️  Phone number is None, using placeholder")
-                    caller_number = "+919999999999"
+                    error = "Caller phone number is missing (None) - cannot create patient without caller phone"
+                    logger.error(f"[PatientRegistration] ❌ {error}")
+                    return False, None, None, error
+                
+                # 🔥 FIX: Keep original caller_number, do NOT use placeholder
+                caller_number_original = str(caller_number).strip()
                 
                 # Validate and normalize phone
-                if not validate_phone_number(caller_number):
-                    # 🔥 TRY TO FIX: If validation fails, use placeholder
-                    logger.warning(f"[PatientRegistration] ⚠️  Invalid phone format: {caller_number}, using placeholder")
-                    caller_number = "+919999999999"
+                if not validate_phone_number(caller_number_original):
+                    # 🔥 FIX: Return error instead of using placeholder
+                    error = f"Invalid phone format: {caller_number_original}. Must be E.164 format (e.g., +919876543210)"
+                    logger.error(f"[PatientRegistration] ❌ {error}")
+                    return False, None, None, error
                 
-                normalized_phone = format_phone_number(caller_number)
+                normalized_phone = format_phone_number(caller_number_original)
+                
+                # 🔥 LOG: Confirm we're using the actual caller number, not placeholder
+                logger.info(f"[PatientRegistration] ✅ Using actual caller phone: {normalized_phone} (original: {caller_number_original})")
                 
                 # 🔥 FIX: Reject filler words for patient name
                 name_lower = name.lower().strip()

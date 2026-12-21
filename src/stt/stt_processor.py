@@ -310,8 +310,8 @@ class STTProcessor:
             # Use linear interpolation for simplicity and speed
             try:
                 from scipy import signal
-                resampler = signal.resample_poly(1, 2, 1)  # Upsample by factor of 2 (8→16kHz)
-                samples_16khz = signal.resample_poly(samples_8khz, 2, 1)
+                # 🔥 FIX: Call resample_poly on audio data, not constants
+                samples_16khz = signal.resample_poly(samples_8khz, 2, 1)  # Upsample by factor of 2 (8→16kHz)
                 samples_out = len(samples_16khz)
                 expected_ratio = STT_SAMPLE_RATE / RTP_SAMPLE_RATE  # Should be 2.0
                 actual_ratio = samples_out / samples_in
