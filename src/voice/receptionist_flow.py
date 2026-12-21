@@ -310,7 +310,7 @@ class ReceptionistFlow:
             # 🔥 CHECK IF BOOKING INTENT - HIGHEST PRIORITY!
             # Must be checked BEFORE LLM processing to prevent general conversation
             logger.info(f"[ReceptionistFlow] 🔍 Checking for booking intent in: '{response_text[:60]}...'")
-            is_booking_intent = await self._detect_booking_intent(response_text)
+            is_booking_intent = await self._detect_booking_intent(response_text, conversation_history=self.context.conversation_history)
             logger.info(f"[ReceptionistFlow]    ├─ Booking intent detected: {is_booking_intent}")
             
             if is_booking_intent and not self.booking_manager:
@@ -870,26 +870,62 @@ class ReceptionistFlow:
         
         return True  # Allow this repetition
     
-    async def _detect_booking_intent(self, caller_text: str) -> bool:
+    async def _detect_booking_intent(self, caller_text: str, conversation_history: list = None) -> bool:
         """Detect if caller wants to book
         
-        🔥 PHASE X FIX: Multiple detection layers
-        1. LLM tool call detection (book_appointment, book_service)
-        2. MultilingualIntentEngine.detect_intent()
-        3. Keyword matching (fallback)
+        🔥 PHASE 13 FIX: Use conversation history context for follow-up queries
+        When caller says "कल क्लियर नहीं" after booking was initiated, recognize it as booking-related
+        
+        🔥 Multiple detection layers:
+        1. Check if booking already in progress (from conversation history)
+        2. LLM tool call detection (book_appointment, book_service)
+        3. MultilingualIntentEngine.detect_intent()
+        4. Keyword matching (fallback)
         
         CRITICAL: "What packages do you have?" is INFORMATION, not BOOKING
         Only trigger booking if caller explicitly says "book", "schedule", "want", "need"
+        OR if booking is already in progress from conversation history
         """
         try:
             from ..services.multilingual_intent_engine import MultilingualIntentEngine, PrimaryIntent
             
             logger.info(f"[ReceptionistFlow] 🔍 Detecting booking intent for: '{caller_text[:80]}'")
             
-            # Layer 1: Check for EXPLICIT booking verbs (not just nouns)
+            # 🔥 PHASE 13 FIX: Check conversation history for booking context
+            if conversation_history is None:
+                conversation_history = self.context.conversation_history if hasattr(self, 'context') else []
+            
+            # Look back through conversation to see if booking was already initiated
+            is_booking_in_progress = False
+            if conversation_history and len(conversation_history) > 0:
+                # Check last 5 turns for booking context
+                recent_turns = conversation_history[-10:] if len(conversation_history) > 10 else conversation_history
+                
+                for turn in recent_turns:
+                    turn_text = turn.get('text', '').lower() if isinstance(turn, dict) else str(turn).lower()
+                    turn_speaker = turn.get('speaker', '').lower() if isinstance(turn, dict) else ''
+                    
+                    # If assistant asked about booking dates/times/slots, we're in booking flow
+                    booking_context_keywords = [
+                        'किस तारीख', 'कौन सी तारीख', 'किस दिन',  # Hindi: which date
+                        'कितने बजे', 'किस समय', 'कौन सा समय',  # Hindi: what time
+                        'स्लॉट', 'slot', 'समय', 'तारीख', 'date', 'time',  # Time/date keywords
+                        'confirm booking', 'बुकिंग कन्फर्म', 'confirm करें', 'कन्फर्म'  # Confirmation
+                    ]
+                    
+                    if turn_speaker == 'assistant' and any(kw in turn_text for kw in booking_context_keywords):
+                        is_booking_in_progress = True
+                        logger.info(f"[ReceptionistFlow]    Layer 1: Booking context detected in conversation history")
+                        break
+            
+            if is_booking_in_progress:
+                logger.info(f"[ReceptionistFlow]    ✅ Booking already in progress - treating follow-up as booking query")
+                return True
+            
+            # Layer 2: Check for EXPLICIT booking verbs (not just nouns)
             # Must have verb + noun, not just noun
             explicit_booking_verbs_en = ['book', 'booking', 'schedule', 'want to', 'like to', 'need to', 'can i', 'can you', 'could you', 'would you']
-            explicit_booking_verbs_hi = ['बुक', 'करना', 'चाहता', 'चाहती', 'चाहते', 'दीजिए', 'करिए']
+            explicit_booking_verbs_hi = ['बुक', 'करना', 'चाहता', 'चाहती', 'चाहते', 'दीजिए', 'करिए', 'क्रिया', 'करन्', 'crna']
             explicit_booking_verbs_bn = ['বুক', 'করতে', 'চাই', 'দিন', 'পারবেন']
             
             text_lower = caller_text.lower()
@@ -905,11 +941,11 @@ class ReceptionistFlow:
                 logger.info(f"[ReceptionistFlow]    Text: '{caller_text[:80]}...'")
                 return False
             
-            logger.info(f"[ReceptionistFlow]    Layer 1: Explicit booking verb detected")
+            logger.info(f"[ReceptionistFlow]    Layer 2: Explicit booking verb detected")
             
-            # Layer 2: MultilingualIntentEngine detection (only if verb found)
+            # Layer 3: MultilingualIntentEngine detection (only if verb found)
             result = MultilingualIntentEngine.detect_intent(caller_text, language=self.language)
-            logger.info(f"[ReceptionistFlow]    Layer 2: Intent={result.primary_intent.value if result.primary_intent else 'None'}, Confidence={result.confidence:.2f}")
+            logger.info(f"[ReceptionistFlow]    Layer 3: Intent={result.primary_intent.value if result.primary_intent else 'None'}, Confidence={result.confidence:.2f}")
             
             if result.confidence >= 0.65 and result.primary_intent == PrimaryIntent.BOOKING_REQUEST:
                 logger.info(f"[ReceptionistFlow] ✅ Booking intent confirmed (confidence: {result.confidence:.2f})")
