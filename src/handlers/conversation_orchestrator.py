@@ -69,6 +69,9 @@ async def start_conversation_orchestrator(call_id: str, language: str = "en") ->
         # Try to retrieve actual patient lookup results from call session
         try:
             from ..session_manager import get_call_session
+            from ..handlers.call_handler import get_cached_ari_caller_number
+            from ..services.patient_lookup_service import PatientLookupService
+            
             call_session = get_call_session(call_id)
             if call_session:
                 # Update with actual patient data if available
@@ -94,6 +97,43 @@ async def start_conversation_orchestrator(call_id: str, language: str = "en") ->
                 logger.info(f"[ConvOrch]    ├─ pending_patient_registration: {session_data.get('pending_patient_registration')}")
                 logger.info(f"[ConvOrch]    ├─ patient_id: {session_data.get('patient_id')}")
                 logger.info(f"[ConvOrch]    └─ patient_registration_step: {session_data.get('patient_registration_step')}")
+            
+            # 🔥 FIX: If patient_verified still False, try direct lookup by cached ARI caller number
+            # This handles race conditions where session update from call_handler hasn't completed yet
+            if not session_data.get('patient_verified') and not session_data.get('patient_phone'):
+                logger.info(f"[ConvOrch] 🔍 Patient verification flags not set. Attempting direct lookup...")
+                
+                ari_caller_number = get_cached_ari_caller_number(call_id)
+                if ari_caller_number:
+                    logger.info(f"[ConvOrch]    ├─ Found ARI cached caller: {ari_caller_number}")
+                    logger.info(f"[ConvOrch]    └─ Performing direct patient lookup...")
+                    
+                    # Perform direct patient lookup
+                    lookup_result = PatientLookupService.lookup_by_phone(
+                        caller_number=ari_caller_number,
+                        tenant_id=1
+                    )
+                    
+                    if lookup_result.found:
+                        logger.info(f"[ConvOrch] ✅ DIRECT LOOKUP: Existing patient found!")
+                        logger.info(f"[ConvOrch]    ├─ ID: {lookup_result.patient_id}")
+                        logger.info(f"[ConvOrch]    ├─ UHID: {lookup_result.uhid}")
+                        logger.info(f"[ConvOrch]    ├─ Name: {lookup_result.name}")
+                        logger.info(f"[ConvOrch]    └─ Setting flags: patient_verified=True")
+                        
+                        # Update session_data with existing patient info
+                        session_data['patient_verified'] = True
+                        session_data['pending_patient_registration'] = False
+                        session_data['patient_id'] = lookup_result.patient_id
+                        session_data['patient_name'] = lookup_result.name
+                        session_data['patient_phone'] = lookup_result.phone
+                        session_data['patient_age'] = lookup_result.age
+                        session_data['patient_gender'] = lookup_result.gender
+                    else:
+                        logger.info(f"[ConvOrch] 🆕 DIRECT LOOKUP: Patient NOT found (new patient)")
+                        logger.info(f"[ConvOrch]    └─ Setting flags: patient_verified=False, pending_registration=True")
+                        session_data['patient_phone'] = ari_caller_number
+                
         except Exception as e:
             logger.debug(f"[ConvOrch] ℹ️  Could not retrieve patient lookup data: {e}")
             logger.debug(f"[ConvOrch]    └─ Using defaults (treat as new patient)")
