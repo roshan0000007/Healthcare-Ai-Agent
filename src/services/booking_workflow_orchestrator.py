@@ -1527,7 +1527,7 @@ Thank you for choosing Apollo Healthcare!
         
         🔥 ASYNC OPERATION: Called on call hangup, doesn't block termination.
         Saves whatever data was collected, even if booking incomplete.
-        Uses threading to send data in background.
+        Uses threading to send data in background (direct gspread, NO webhook).
         
         Args:
             call_id: Call ID
@@ -1535,21 +1535,14 @@ Thank you for choosing Apollo Healthcare!
         """
         import asyncio
         import threading
-        from .. import config
         from .google_sheets_booking_exporter import GoogleSheetsBookingExporter
         
         def export_partial_in_background():
-            """Background export function for partial data"""
+            """Background export function for partial data - direct gspread (no webhook)"""
             try:
-                # Get webhook URL from config
-                webhook_url = getattr(config, 'GOOGLE_SHEETS_WEBHOOK_URL', None)
-                
-                if not webhook_url:
-                    logger.warning(f"[BookingOrch] ⚠️  No Google Sheets webhook configured - skipping partial export")
-                    return
-                
                 logger.info(f"[BookingOrch] 🔄 Starting background partial Google Sheets export (call end)...")
                 logger.info(f"[BookingOrch]    Call ID: {call_id}")
+                logger.info(f"[BookingOrch]    Mode: DIRECT GSPREAD (credentials-only, no webhook)")
                 
                 # Prepare PARTIAL export data (use whatever is available)
                 export_data = GoogleSheetsBookingExporter.prepare_partial_export_data(
@@ -1557,8 +1550,8 @@ Thank you for choosing Apollo Healthcare!
                     manager=manager,
                 )
                 
-                # Create exporter and export with allow_partial flag
-                exporter = GoogleSheetsBookingExporter(webhook_url=webhook_url)
+                # Create exporter (no webhook_url - uses direct gspread)
+                exporter = GoogleSheetsBookingExporter(webhook_url=None)
                 
                 # Run async operation in new event loop (since we're in a thread)
                 loop = asyncio.new_event_loop()
@@ -1580,6 +1573,20 @@ Thank you for choosing Apollo Healthcare!
                         logger.warning(f"[BookingOrch] ⚠️  Partial Google Sheets export failed (call end)")
                         logger.warning(f"[BookingOrch]    Call ID: {call_id}")
                         logger.warning(f"[BookingOrch]    Booking Ref: {export_data.get('booking_ref')}")
+                        # 🔥 FIX: If gspread export fails, try MySQL fallback
+                        logger.info(f"[BookingOrch] 💾 Attempting MySQL fallback for partial booking...")
+                        try:
+                            from .booking_persistence_service import BookingPersistenceService
+                            mysql_success = BookingPersistenceService.persist_partial_booking(
+                                call_id=call_id,
+                                manager=manager
+                            )
+                            if mysql_success:
+                                logger.info(f"[BookingOrch] ✅ Partial booking saved to MySQL (status='partial')")
+                            else:
+                                logger.warning(f"[BookingOrch] ⚠️  MySQL fallback also failed")
+                        except Exception as db_e:
+                            logger.error(f"[BookingOrch] ❌ MySQL fallback error: {str(db_e)}")
                 
                 finally:
                     loop.run_until_complete(exporter.close())

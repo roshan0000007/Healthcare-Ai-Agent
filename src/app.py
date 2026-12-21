@@ -37,6 +37,15 @@ with app.app_context():
     logger.info("✓ Database initialized")
     # Note: VectorDatabase.initialize_collections() commented out - methods not available in this deployment
     # VectorDatabase.initialize_collections()
+    
+    # 🔥 Initialize Google Sheets with 8-column headers on startup
+    try:
+        from src.services.google_sheets_booking_exporter import GoogleSheetsBookingExporter
+        logger.info("[AppInit] 🌐 Initializing Google Sheets...")
+        GoogleSheetsBookingExporter.initialize_sheet_headers()
+        logger.info("[AppInit] ✅ Google Sheets headers initialized")
+    except Exception as e:
+        logger.warning(f"[AppInit] ⚠️  Could not initialize Google Sheets headers: {e}")
 
 
 # ============================================================================
