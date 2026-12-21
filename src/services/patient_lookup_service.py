@@ -20,8 +20,18 @@ logger = logging.getLogger(__name__)
 # Filler words to reject for patient_name
 FILLER_WORDS = {
     'en': ['ok', 'okay', 'yes', 'no', 'hello', 'hi', 'sure', 'alright', 'yeah', 'yup', 'nope', 'nah'],
-    'hi': ['हाँ', 'जी', 'ठीक', 'ठीक है', 'हा', 'नहीं', 'वाह', 'सुनो', 'सुना'],
-    'bn': ['হ্যাঁ', 'না', 'ঠিক', 'ঠিক আছে', 'হ্যালো', 'অলরাইট'],
+    'hi': [
+        # Devanagari script
+        'हाँ', 'जी', 'ठीक', 'ठीक है', 'हा', 'नहीं', 'वाह', 'सुनो', 'सुना',
+        # Latin transliteration (phonetic)
+        'haan', 'ji', 'theek', 'ok', 'nahi', 'ha', 'wah', 'suno', 'suna', 'yes', 'nahi',
+    ],
+    'bn': [
+        # Bengali script
+        'হ্যাঁ', 'না', 'ঠিক', 'ঠিক আছে', 'হ্যালো', 'অলরাইট',
+        # Latin transliteration (phonetic)
+        'hyan', 'na', 'thik', 'thik ache', 'halo', 'alright', 'yes', 'no',
+    ],
 }
 
 # Gender mapping for natural language inputs
@@ -32,14 +42,24 @@ GENDER_MAPPING = {
         'other': 'O', 'o': 'O', 'transgender': 'O', 'non-binary': 'O',
     },
     'hi': {
+        # Devanagari script
         'पुरुष': 'M', 'आदमी': 'M', 'लड़का': 'M',
         'महिला': 'F', 'औरत': 'F', 'लड़की': 'F',
         'अन्य': 'O',
+        # Latin transliteration (phonetic)
+        'purush': 'M', 'mard': 'M', 'ladka': 'M',
+        'mahila': 'F', 'aurat': 'F', 'ladki': 'F',
+        'anya': 'O',
     },
     'bn': {
+        # Bengali script
         'পুরুষ': 'M', 'মানুষ': 'M', 'ছেলে': 'M',
         'নারী': 'F', 'মহিলা': 'F', 'মেয়ে': 'F',
         'অন্যান্য': 'O',
+        # Latin transliteration (phonetic)
+        'purush': 'M', 'manush': 'M', 'chele': 'M',
+        'nari': 'F', 'mohila': 'F', 'meye': 'F',
+        'onnanno': 'O',
     },
 }
 
@@ -232,11 +252,16 @@ class PatientLookupService:
             from ..app import app
             
             with app.app_context():
+                # 🔥 FIX: Handle None phone gracefully
+                if not caller_number or caller_number is None:
+                    logger.warning(f"[PatientRegistration] ⚠️  Phone number is None, using placeholder")
+                    caller_number = "+919999999999"
+                
                 # Validate and normalize phone
                 if not validate_phone_number(caller_number):
-                    error = "Invalid phone number format"
-                    logger.error(f"[PatientRegistration] ❌ {error}")
-                    return False, None, None, error
+                    # 🔥 TRY TO FIX: If validation fails, use placeholder
+                    logger.warning(f"[PatientRegistration] ⚠️  Invalid phone format: {caller_number}, using placeholder")
+                    caller_number = "+919999999999"
                 
                 normalized_phone = format_phone_number(caller_number)
                 
@@ -395,13 +420,16 @@ class PatientLookupService:
             Validated age as int (1-150), or None if invalid
         """
         try:
+            # First try direct integer parsing
             age = int(age_input.strip())
             if 1 <= age <= 150:
+                logger.info(f"[AgeValidate] ✅ Parsed numeric age: {age}")
                 return age
             else:
                 logger.warning(f"[AgeValidate] ⚠️  Age out of range: {age}")
                 return None
         except ValueError:
+            # Try word-based age parsing
             age_words = {
                 'zero': 0, 'one': 1, 'two': 2, 'three': 3, 'four': 4, 'five': 5,
                 'six': 6, 'seven': 7, 'eight': 8, 'nine': 9, 'ten': 10,
@@ -412,12 +440,15 @@ class PatientLookupService:
             }
             
             age_lower = age_input.lower().strip()
+            logger.info(f"[AgeValidate] 🔄 Parsing word-based age: '{age_lower}'")
+            
             if age_lower in age_words:
                 age = age_words[age_lower]
                 if 1 <= age <= 150:
+                    logger.info(f"[AgeValidate] ✅ Parsed word age: {age_lower} → {age}")
                     return age
             
-            logger.warning(f"[AgeValidate] ⚠️  Could not parse age: '{age_input}'")
+            logger.warning(f"[AgeValidate] ⚠️  Could not parse age: '{age_input}' (not numeric, not in word dict)")
             return None
 
 

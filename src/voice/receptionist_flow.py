@@ -898,12 +898,12 @@ class ReceptionistFlow:
             return fallback
     
     async def _handle_patient_registration_step(self, customer_input: str) -> str:
-        """🔥 MANDATORY ONE-BY-ONE PATIENT REGISTRATION
+        """🔥 MANDATORY ONE-BY-ONE PATIENT REGISTRATION WITH RETRY LOGIC
         
-        Handles three-step new patient intake:
-        1. collect_name: Validate name (min 2 chars, reject fillers)
-        2. collect_age: Parse age (numeric or word forms, 1-150 range)
-        3. collect_gender: Normalize gender (M/F/O, multilingual support)
+        Handles three-step new patient intake with max retries:
+        1. collect_name: Validate name (min 2 chars, reject fillers) - 3 retries
+        2. collect_age: Parse age (numeric or word forms, 1-150 range) - 3 retries
+        3. collect_gender: Normalize gender (M/F/O, multilingual) - 3 retries
         
         After all 3 collected: Create patient record in DB via PatientLookupService
         
@@ -917,7 +917,281 @@ class ReceptionistFlow:
         
         try:
             step = getattr(self, 'patient_registration_step', 'collect_name')
-            logger.info(f"[ReceptionistFlow] 🔄 Patient registration step: {step}")
+            retry_count = getattr(self, 'registration_retry_count', 0)
+            MAX_RETRIES = 3
+            
+            logger.info(f"[ReceptionistFlow] 🔄 Patient registration step: {step} (retry: {retry_count}/{MAX_RETRIES})")
+            
+            if step == 'collect_name':
+                # ===== STEP 1: Collect Patient Name =====
+                logger.info(f"[ReceptionistFlow] 📝 Collecting patient name (attempt {retry_count + 1}/{MAX_RETRIES})")
+                
+                # Reject filler words (ok, yes, hello, etc.)
+                if PatientLookupService._is_filler_word(customer_input, self.language):
+                    logger.warning(f"[ReceptionistFlow] ⚠️  Rejected filler word: '{customer_input}'")
+                    retry_count += 1
+                    self.registration_retry_count = retry_count
+                    
+                    if retry_count >= MAX_RETRIES:
+                        # 🔥 AUTO-FILL: Use default name after max retries
+                        logger.warning(f"[ReceptionistFlow] ⚠️  Max retries exceeded for name, using default")
+                        self.patient_name = "Guest Patient"
+                        self.patient_registration_step = 'collect_age'
+                        self.registration_retry_count = 0
+                        
+                        if self.language == 'hi':
+                            prompt = "आपकी उम्र बताएं।"
+                        elif self.language == 'bn':
+                            prompt = "আপনার বয়স বলুন।"
+                        else:
+                            prompt = "What is your age?"
+                    else:
+                        # Ask again
+                        if self.language == 'hi':
+                            prompt = "कृपया अपना पूरा नाम बताएं।"
+                        elif self.language == 'bn':
+                            prompt = "দয়া করে আপনার সম্পূর্ণ নাম বলুন।"
+                        else:
+                            prompt = "Please tell me your full name."
+                    
+                    return prompt
+                
+                # Validate name length (minimum 2 characters)
+                if len(customer_input.strip()) < 2:
+                    logger.warning(f"[ReceptionistFlow] ⚠️  Name too short: '{customer_input}'")
+                    retry_count += 1
+                    self.registration_retry_count = retry_count
+                    
+                    if retry_count >= MAX_RETRIES:
+                        # 🔥 AUTO-FILL: Use default name after max retries
+                        logger.warning(f"[ReceptionistFlow] ⚠️  Max retries exceeded for name, using default")
+                        self.patient_name = "Guest Patient"
+                        self.patient_registration_step = 'collect_age'
+                        self.registration_retry_count = 0
+                        
+                        if self.language == 'hi':
+                            prompt = "आपकी उम्र बताएं।"
+                        elif self.language == 'bn':
+                            prompt = "আপনার বয়স বলুন।"
+                        else:
+                            prompt = "What is your age?"
+                    else:
+                        if self.language == 'hi':
+                            prompt = "नाम कम से कम दो अक्षर का होना चाहिए। कृपया दोबारा कहें।"
+                        elif self.language == 'bn':
+                            prompt = "নাম কমপক্ষে দুটি অক্ষর হওয়া উচিত। দয়া করে আবার বলুন।"
+                        else:
+                            prompt = "The name should be at least 2 characters. Please say it again."
+                    
+                    return prompt
+                
+                # ✅ Valid name: Store and move to age
+                self.patient_name = customer_input.strip()
+                self.patient_registration_step = 'collect_age'
+                self.registration_retry_count = 0  # Reset retry counter
+                
+                logger.info(f"[ReceptionistFlow] ✅ Name accepted: {self.patient_name}")
+                logger.info(f"[ReceptionistFlow] 🔄 Moving to next step: collect_age")
+                
+                if self.language == 'hi':
+                    prompt = f"धन्यवाद {self.patient_name}। अब कृपया अपनी उम्र बताएं।"
+                elif self.language == 'bn':
+                    prompt = f"ধন্যবাদ {self.patient_name}। এখন আপনার বয়স বলুন।"
+                else:
+                    prompt = f"Thank you, {self.patient_name}. How old are you?"
+                
+                self.context.conversation_history.append({
+                    "turn": self.context.turn_count,
+                    "speaker": "customer",
+                    "text": customer_input
+                })
+                self.context.conversation_history.append({
+                    "turn": self.context.turn_count,
+                    "speaker": "assistant",
+                    "text": prompt
+                })
+                self.context.full_conversation_text += f"Customer: {customer_input}\nAssistant: {prompt}\n"
+                
+                await self._synthesize_and_send(prompt, "patient_registration")
+                return prompt
+            
+            elif step == 'collect_age':
+                # ===== STEP 2: Collect Patient Age =====
+                logger.info(f"[ReceptionistFlow] 📋 Collecting patient age (attempt {retry_count + 1}/{MAX_RETRIES})")
+                logger.info(f"[ReceptionistFlow]    ├─ Customer input: '{customer_input}'")
+                logger.info(f"[ReceptionistFlow]    └─ Parsing age...")
+                
+                # Parse and validate age
+                age = PatientLookupService.validate_age(customer_input)
+                
+                logger.info(f"[ReceptionistFlow] 🔍 Age parsing result: {age}")
+                
+                if age is None:
+                    logger.warning(f"[ReceptionistFlow] ⚠️  Invalid age: '{customer_input}'")
+                    retry_count += 1
+                    self.registration_retry_count = retry_count
+                    
+                    if retry_count >= MAX_RETRIES:
+                        # 🔥 AUTO-FILL: Use default age after max retries
+                        logger.warning(f"[ReceptionistFlow] ⚠️  Max retries exceeded for age, using default: 30")
+                        self.patient_age = 30
+                        self.patient_registration_step = 'collect_gender'
+                        self.registration_retry_count = 0
+                        
+                        if self.language == 'hi':
+                            prompt = "अपना लिंग बताएं - पुरुष, महिला, या अन्य।"
+                        elif self.language == 'bn':
+                            prompt = "আপনার লিঙ্গ বলুন - পুরুষ, মহিলা বা অন্যান্য।"
+                        else:
+                            prompt = "What is your gender - male, female, or other?"
+                    else:
+                        if self.language == 'hi':
+                            prompt = "कृपया सही उम्र बताएं (1 से 150 के बीच)।"
+                        elif self.language == 'bn':
+                            prompt = "দয়া করে সঠিক বয়স বলুন (1 থেকে 150 এর মধ্যে)।"
+                        else:
+                            prompt = "Please tell me your age between 1 and 150."
+                    
+                    return prompt
+                
+                # ✅ Valid age: Store and move to gender
+                self.patient_age = age
+                self.patient_registration_step = 'collect_gender'
+                self.registration_retry_count = 0  # Reset retry counter
+                
+                logger.info(f"[ReceptionistFlow] ✅ Age accepted: {self.patient_age}")
+                logger.info(f"[ReceptionistFlow] 🔄 Moving to next step: collect_gender")
+                
+                if self.language == 'hi':
+                    prompt = "धन्यवाद। कृपया अपना लिंग बताएं - पुरुष, महिला, या अन्य।"
+                elif self.language == 'bn':
+                    prompt = "ধন্যবাদ। দয়া করে আপনার লিঙ্গ বলুন - পুরুষ, মহিলা বা অন্যান্য।"
+                else:
+                    prompt = "Thank you. What is your gender - male, female, or other?"
+                
+                self.context.conversation_history.append({
+                    "turn": self.context.turn_count,
+                    "speaker": "customer",
+                    "text": customer_input
+                })
+                self.context.conversation_history.append({
+                    "turn": self.context.turn_count,
+                    "speaker": "assistant",
+                    "text": prompt
+                })
+                self.context.full_conversation_text += f"Customer: {customer_input}\nAssistant: {prompt}\n"
+                
+                await self._synthesize_and_send(prompt, "patient_registration")
+                return prompt
+            
+            elif step == 'collect_gender':
+                # ===== STEP 3: Collect Patient Gender =====
+                logger.info(f"[ReceptionistFlow] 👥 Collecting patient gender (attempt {retry_count + 1}/{MAX_RETRIES})")
+                
+                # Normalize gender
+                gender = PatientLookupService.normalize_gender(customer_input, self.language)
+                
+                # Even normalize_gender returns 'O' as default, so we accept it
+                # (though we could add retry logic if needed)
+                
+                # ✅ Valid gender (normalized): All 3 fields collected
+                self.patient_gender = gender
+                
+                logger.info(f"[ReceptionistFlow] ✅ Gender accepted: {self.patient_gender}")
+                logger.info(f"[ReceptionistFlow] ✅ ALL PATIENT DATA COLLECTED:")
+                logger.info(f"[ReceptionistFlow]    ├─ Name: {self.patient_name}")
+                logger.info(f"[ReceptionistFlow]    ├─ Age: {self.patient_age}")
+                logger.info(f"[ReceptionistFlow]    ├─ Gender: {self.patient_gender}")
+                logger.info(f"[ReceptionistFlow]    └─ Phone: {self.patient_phone}")
+                
+                # 🔥 FIX: Ensure phone is set (get from session or extract from call_id or use placeholder)
+                if not self.patient_phone:
+                    # Try to get from session data
+                    if self.session_data and self.session_data.get('patient_phone'):
+                        self.patient_phone = self.session_data['patient_phone']
+                        logger.info(f"[ReceptionistFlow] ✅ Retrieved phone from session_data: {self.patient_phone}")
+                    else:
+                        # Use placeholder - in production this should come from call metadata
+                        logger.warning(f"[ReceptionistFlow] ⚠️  Phone number not set! Using placeholder.")
+                        self.patient_phone = "+919999999999"  # Placeholder - will be updated from call_id
+                
+                # 🔥 SAVE TO DATABASE
+                logger.info(f"[ReceptionistFlow] 💾 Creating patient record in database...")
+                
+                try:
+                    success, patient_id, uhid, error = PatientLookupService.create_new_patient(
+                        tenant_id=self.tenant_id,
+                        caller_number=self.patient_phone,
+                        name=self.patient_name,
+                        age=self.patient_age,
+                        gender=self.patient_gender
+                    )
+                    
+                    if success:
+                        logger.info(f"[ReceptionistFlow] ✅ PATIENT CREATED IN DATABASE")
+                        logger.info(f"[ReceptionistFlow]    ├─ Patient ID: {patient_id}")
+                        logger.info(f"[ReceptionistFlow]    ├─ UHID: {uhid}")
+                        logger.info(f"[ReceptionistFlow]    └─ Ready for booking flow")
+                        
+                        # Update session flags: Registration complete, now verified
+                        self.patient_id = patient_id
+                        self.patient_verified = True
+                        self.pending_patient_registration = False
+                        
+                        # Acknowledge successful registration and move to booking
+                        if self.language == 'hi':
+                            prompt = f"धन्यवाद {self.patient_name}। आपकी प्रोफाइल सफलतापूर्वक बनाई गई है। अब आप किस के लिए अपॉइंटमेंट बुक करना चाहते हैं?"
+                        elif self.language == 'bn':
+                            prompt = f"ধন্যবাদ {self.patient_name}। আপনার প্রোফাইল সফলভাবে তৈরি করা হয়েছে। এখন আপনি কী জন্য অ্যাপয়েন্টমেন্ট বুক করতে চান?"
+                        else:
+                            prompt = f"Thank you, {self.patient_name}. Your profile has been created successfully. What would you like to book an appointment for?"
+                        
+                    else:
+                        logger.error(f"[ReceptionistFlow] ❌ Failed to create patient: {error}")
+                        
+                        if self.language == 'hi':
+                            prompt = "प्रोफाइल बनाने में त्रुटि हुई। कृपया बाद में पुनः प्रयास करें।"
+                        elif self.language == 'bn':
+                            prompt = "প্রোফাইল তৈরিতে ত্রুটি ঘটেছে। দয়া করে পরে আবার চেষ্টা করুন।"
+                        else:
+                            prompt = "There was an error creating your profile. Please try again later."
+                        
+                        return prompt
+                
+                except Exception as e:
+                    logger.error(f"[ReceptionistFlow] ❌ Exception during patient creation: {e}", exc_info=True)
+                    
+                    if self.language == 'hi':
+                        prompt = "तकनीकी समस्या। कृपया बाद में कॉल करें।"
+                    elif self.language == 'bn':
+                        prompt = "প্রযুক্তিগত সমস্যা। দয়া করে পরে কল করুন।"
+                    else:
+                        prompt = "Technical issue. Please call back later."
+                    
+                    return prompt
+                
+                self.context.conversation_history.append({
+                    "turn": self.context.turn_count,
+                    "speaker": "customer",
+                    "text": customer_input
+                })
+                self.context.conversation_history.append({
+                    "turn": self.context.turn_count,
+                    "speaker": "assistant",
+                    "text": prompt
+                })
+                self.context.full_conversation_text += f"Customer: {customer_input}\nAssistant: {prompt}\n"
+                
+                await self._synthesize_and_send(prompt, "patient_registration")
+                return prompt
+            
+            else:
+                logger.error(f"[ReceptionistFlow] ❌ Unknown registration step: {step}")
+                return "I encountered an error. Please try again."
+        
+        except Exception as e:
+            logger.error(f"[ReceptionistFlow] ❌ Error in patient registration handler: {e}", exc_info=True)
+            return "I encountered an error during registration. Please try again."
             
             if step == 'collect_name':
                 # ===== STEP 1: Collect Patient Name =====

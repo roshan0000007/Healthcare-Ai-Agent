@@ -412,6 +412,13 @@ class STTProcessor:
                 
                 processing_time = (time.time() - start_time) * 1000
                 
+                # 🔥 FIX: Reject empty transcriptions from Sarvam API
+                if not text or not text.strip():
+                    logger.warning(f"[STTProcessor] ❌ Sarvam returned EMPTY transcription (confidence: {confidence})")
+                    logger.warning(f"[STTProcessor]    Likely causes: Audio too quiet, too noisy, or invalid audio format")
+                    logger.warning(f"[STTProcessor]    Rejecting as invalid result")
+                    return None
+                
                 result = STTResult(
                     text=text,
                     confidence=confidence,

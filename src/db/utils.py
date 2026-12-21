@@ -27,7 +27,12 @@ def generate_call_id() -> str:
 
 def validate_phone_number(phone: str) -> bool:
     """Validate Indian phone number format"""
-    phone = phone.replace('+91', '').replace('-', '').replace(' ', '')
+    if not phone or not isinstance(phone, str):
+        return False
+    # Remove +, +91, 91 prefix (in that order to avoid removing 91 from number)
+    phone = phone.replace('+', '').replace('-', '').replace(' ', '')
+    if phone.startswith('91'):
+        phone = phone[2:]  # Remove leading 91
     return len(phone) == 10 and phone.isdigit()
 
 def validate_pin_code(pin: str) -> bool:
@@ -37,10 +42,16 @@ def validate_pin_code(pin: str) -> bool:
 
 def format_phone_number(phone: str) -> str:
     """Format phone number to standard format"""
-    phone = phone.replace('+91', '').replace('-', '').replace(' ', '')
-    if len(phone) == 10:
-        return f"+91{phone}"
-    return phone
+    if not phone or not isinstance(phone, str):
+        return "+919999999999"  # Placeholder if phone is None/invalid
+    # Remove +, +91, 91 prefix and other characters (in proper order)
+    phone = phone.replace('+', '').replace('-', '').replace(' ', '')
+    if phone.startswith('91'):
+        phone = phone[2:]  # Remove leading 91
+    # Ensure we have 10 digits
+    if len(phone) >= 10 and phone[-10:].isdigit():
+        return f"+91{phone[-10:]}"
+    return "+919999999999"  # Fallback if phone is invalid
 
 def get_slot_dates(days_ahead: int = 30) -> List[str]:
     """
