@@ -108,6 +108,51 @@ class BookingWorkflowOrchestrator:
             return manager
     
     @staticmethod
+    def _get_field_default_value(field_name: str, caller_response: str) -> Optional[Any]:
+        """
+        🔥 PHASE 15 FIX: Get intelligent default value for a field after 3 retries
+        
+        When caller has been asked a field 3 times and still can't provide valid input,
+        auto-accept with a sensible default based on the field type.
+        
+        Args:
+            field_name: Name of the field being collected
+            caller_response: What the caller said (for context)
+        
+        Returns:
+            Default value to use, or None if no suitable default exists
+        """
+        import re
+        
+        caller_lower = caller_response.lower().strip()
+        
+        if field_name == 'preferred_time':
+            # 🔥 PHASE 15: For timing, check if any AM/PM indicator present
+            is_am = any(word in caller_lower for word in ['am', 'morning', 'सुबह', 'সকাল', 'morning'])
+            is_pm = any(word in caller_lower for word in ['pm', 'afternoon', 'evening', 'शाम', 'সন্ধ্যা', 'दोपहर'])
+            
+            if is_am:
+                # Default to 10:00 AM (middle of 9-11:59 AM range)
+                return "10:00"
+            elif is_pm:
+                # Default to 15:00 (3:00 PM, middle of 12-6:30 PM range)
+                return "15:00"
+            else:
+                # No time indicator - default to morning
+                return "10:00"
+        
+        elif field_name == 'collection_mode':
+            # 🔥 Default to center if caller keeps saying unclear things
+            return "center"
+        
+        elif field_name == 'patient_gender':
+            # Default to 'O' (Other) if extraction keeps failing
+            return 'O'
+        
+        # For other fields (name, age, date), there's no sensible default
+        return None
+    
+    @staticmethod
     def process_caller_response(
         manager: BookingStateManager,
         caller_response: str,

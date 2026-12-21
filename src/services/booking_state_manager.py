@@ -93,6 +93,10 @@ class BookingState:
     missing_fields: List[str] = field(default_factory=list)
     validation_errors: List[str] = field(default_factory=list)
     
+    # 🔥 PHASE 15 FIX: Retry tracking for each field (auto-accept after 3 retries)
+    # Maps field_name -> retry_count for fields that failed extraction
+    field_retry_counts: Dict[str, int] = field(default_factory=dict)
+    
     # Metadata
     created_at: datetime = field(default_factory=datetime.now)
     last_updated: datetime = field(default_factory=datetime.now)

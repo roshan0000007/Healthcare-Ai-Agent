@@ -914,6 +914,14 @@ TONE: Professional, warm. E.g., "Let me confirm your booking details..."
                         return parsed_date
             
                 elif next_field == 'preferred_time':
+                    # 🔥 PHASE 15 FIX: Smart timing extraction with AM/PM auto-fill
+                    # If caller says "10 am", extract and also offer auto-filled time range
+                    # If only "AM" or "PM" detected, auto-fill to common business hours
+                    
+                    import re
+                    
+                    caller_lower = caller_response.lower().strip()
+                    
                     # 🔥 NEW: Use language-aware normalization first
                     normalized = BookingContextManager.normalize_localized_text(
                         caller_response, language
@@ -923,22 +931,44 @@ TONE: Professional, warm. E.g., "Let me confirm your booking details..."
                         logger.info(f"[BookingExtract] Extracted time (via normalization): {normalized['canonical_time']}")
                         return normalized['canonical_time']
                     
-                    # Fallback: Extract time HH:MM using regex
-                    import re
+                    # 🔥 PHASE 15: Check for AM/PM period detection
+                    is_am = any(word in caller_lower for word in ['am', 'morning', 'सुबह', 'সকাল', 'morning'])
+                    is_pm = any(word in caller_lower for word in ['pm', 'afternoon', 'evening', 'शाम', 'সন্ধ্যা', 'दोपहर'])
+                    
+                    # Strategy 1: Extract specific time HH:MM
                     time_match = re.search(r'(\d{1,2}):?(\d{2})?', caller_response)
                     if time_match:
                         hour = int(time_match.group(1))
                         minute = int(time_match.group(2) or 0)
                         
-                        # Handle AM/PM
-                        if any(word in caller_lower for word in ['pm', 'evening', 'afternoon', 'शाम', 'সন্ধ্যা']):
-                            if hour < 12:
-                                hour += 12
+                        # Handle AM/PM conversion
+                        if is_pm and hour < 12:
+                            hour += 12
+                        elif is_am and hour == 12:
+                            hour = 0
                         
                         if 0 <= hour <= 23 and 0 <= minute <= 59:
                             time_str = f"{hour:02d}:{minute:02d}"
-                            logger.info(f"[BookingExtract] Extracted time (fallback regex): {time_str}")
+                            logger.info(f"[BookingExtract] ✅ Extracted time: {time_str} (from: '{caller_response}')")
                             return time_str
+                    
+                    # 🔥 PHASE 15: If only AM/PM detected without specific time, auto-fill to range
+                    if is_am and not time_match:
+                        # AM detected but no specific time → auto-fill to 9:00-11:59 AM range
+                        # Pick middle of range (10:00 AM) as default
+                        logger.info(f"[BookingExtract] 🌅 AM period detected without specific time")
+                        logger.info(f"[BookingExtract]    Auto-filling to 10:00 AM (range: 9:00 AM - 11:59 AM)")
+                        return "10:00"  # 10:00 AM in 24-hour format
+                    
+                    if is_pm and not time_match:
+                        # PM detected but no specific time → auto-fill to 12:00-6:30 PM range
+                        # Pick middle of range (3:00 PM / 15:00) as default
+                        logger.info(f"[BookingExtract] 🌆 PM/afternoon period detected without specific time")
+                        logger.info(f"[BookingExtract]    Auto-filling to 15:00 (3:00 PM) (range: 12:00 PM - 6:30 PM)")
+                        return "15:00"  # 3:00 PM in 24-hour format
+                    
+                    logger.warning(f"[BookingExtract] ❌ Could not extract time from: '{caller_response}'")
+                    return None
             
                 elif next_field == 'collection_mode':
                     # Match home or center
