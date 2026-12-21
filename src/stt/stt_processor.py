@@ -396,7 +396,7 @@ class STTProcessor:
                     language=self.config.language,
                     provider=STTProvider.SARVAM.value,
                     is_final=True,
-                    alternatives=data.get('alternatives', []),
+                    alternatives=data_resp.get('alternatives', []),
                     processing_time_ms=processing_time,
                 )
                 

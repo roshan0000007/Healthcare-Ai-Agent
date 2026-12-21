@@ -152,14 +152,14 @@ NOISE_CANCELLATION_ENABLED = os.getenv('NOISE_CANCELLATION_ENABLED', 'true').low
 NOISE_GATE_ENABLED = os.getenv('NOISE_GATE_ENABLED', 'true').lower() == 'true'
 NOISE_SPECTRAL_ENABLED = os.getenv('NOISE_SPECTRAL_ENABLED', 'true').lower() == 'true'
 NOISE_VAD_ENABLED = os.getenv('NOISE_VAD_ENABLED', 'true').lower() == 'true'
-NOISE_FACTOR = float(os.getenv('NOISE_FACTOR', 0.8))  # 0.5-1.0 (higher = more aggressive)
+NOISE_FACTOR = float(os.getenv('NOISE_FACTOR', 0.95))  # 0.5-1.0 (higher = more aggressive) - INCREASED to 0.95 for heavy background noise
 
 # Noise Gate Settings
 # OPTIMIZED FOR BACKGROUND NOISE FILTERING:
 # - Increased threshold to ignore quiet background audio/noise (0.02 → 0.03)
 # - Faster attack (10ms) for instant silence detection
 # - Longer release (100→150ms) to avoid cutting off speech
-NOISE_GATE_THRESHOLD = float(os.getenv('NOISE_GATE_THRESHOLD', 0.03))  # Increased from 0.02
+NOISE_GATE_THRESHOLD = float(os.getenv('NOISE_GATE_THRESHOLD', 0.05))  # INCREASED from 0.03 to 0.05 for stronger background noise filtering
 NOISE_GATE_ATTACK_MS = float(os.getenv('NOISE_GATE_ATTACK_MS', 10))    # Fast attack
 NOISE_GATE_RELEASE_MS = float(os.getenv('NOISE_GATE_RELEASE_MS', 150)) # Longer release
 
@@ -171,7 +171,7 @@ SPECTRAL_HOP_LENGTH = int(os.getenv('SPECTRAL_HOP_LENGTH', 160))
 # OPTIMIZED FOR BACKGROUND NOISE FILTERING:
 # - Higher energy threshold to ignore low-energy background noise (0.02 → 0.025)
 # - Higher ZCR threshold to filter out noise/silence (0.1 → 0.15)
-VAD_ENERGY_THRESHOLD = float(os.getenv('VAD_ENERGY_THRESHOLD', 0.025))  # Increased from 0.02
+VAD_ENERGY_THRESHOLD = float(os.getenv('VAD_ENERGY_THRESHOLD', 0.035))  # INCREASED from 0.025 to 0.035 for stricter VAD
 VAD_ZCR_THRESHOLD = float(os.getenv('VAD_ZCR_THRESHOLD', 0.15))         # Increased from 0.1
 VAD_FRAME_SIZE = int(os.getenv('VAD_FRAME_SIZE', 512))
 

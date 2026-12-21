@@ -167,6 +167,7 @@ class NoiseCancellationPipeline:
         """Initialize Butterworth bandpass filter (300 Hz – 3400 Hz @ 8kHz)"""
         if not SCIPY_AVAILABLE:
             self.bandpass_sos = None
+            self.aggressive_highpass_sos = None
             return
         
         try:
@@ -179,9 +180,16 @@ class NoiseCancellationPipeline:
             # Order 5 Butterworth (good balance: steep rolloff, minimal phase distortion)
             self.bandpass_sos = signal.butter(5, [low_freq, high_freq], btype='band', output='sos')
             logger.info("[NoiseCancellation] ✅ Bandpass filter initialized (300-3400 Hz, Butterworth order 5)")
+            
+            # 🔥 NEW: Aggressive high-pass filter at 350 Hz to remove deeper background voices
+            # This complements bandpass filter by being even more aggressive in the low end
+            aggressive_hpf = 350 / nyquist
+            self.aggressive_highpass_sos = signal.butter(3, aggressive_hpf, btype='high', output='sos')
+            logger.info("[NoiseCancellation] ✅ Aggressive high-pass filter initialized (350 Hz, Butterworth order 3)")
         except Exception as e:
             logger.warning(f"[NoiseCancellation] ⚠️ Bandpass filter init failed: {e}")
             self.bandpass_sos = None
+            self.aggressive_highpass_sos = None
     
     def _apply_bandpass_filter(self, audio: np.ndarray) -> np.ndarray:
         """Apply bandpass filter to remove out-of-band noise"""
@@ -232,17 +240,17 @@ class NoiseCancellationPipeline:
             magnitude = np.abs(stft_matrix)
             phase = np.angle(stft_matrix)
             
-            # Initialize or update noise profile (use quiet frames at start)
+            # Initialize or update noise profile (use quiet frames at start - increased from 5 to 10 for better profile)
             if self.noise_profile is None:
-                # Assume first 5 frames are noise (typical silence before speech)
-                self.noise_profile = np.mean(magnitude[:, :5], axis=1, keepdims=True)
+                # Assume first 10 frames are noise (better profile estimation)
+                self.noise_profile = np.mean(magnitude[:, :10], axis=1, keepdims=True)
                 self.noise_profile_updated = True
             
             # Spectral subtraction: magnitude = magnitude - noise_factor * noise_profile
             magnitude_sub = magnitude - self.noise_factor * self.noise_profile
             
-            # Apply spectral floor to prevent over-subtraction (minimum 0.1 of original)
-            spectral_floor = 0.1 * magnitude
+            # Apply spectral floor to prevent over-subtraction (minimum 0.05 of original for more aggressive)
+            spectral_floor = 0.05 * magnitude
             magnitude_sub = np.maximum(magnitude_sub, spectral_floor)
             
             # Reconstruct
@@ -441,6 +449,11 @@ class NoiseCancellationPipeline:
             
             # Stage 1: Bandpass filter
             audio = self._apply_bandpass_filter(audio_int16)
+            
+            # Stage 1b: 🔥 NEW - Aggressive high-pass filter to remove background voices
+            if self.aggressive_highpass_sos is not None and SCIPY_AVAILABLE:
+                audio = signal.sosfilt(self.aggressive_highpass_sos, audio)
+                logger.debug(f"[NoiseCancellation] ✅ Aggressive high-pass filter applied (350Hz)")
             
             # Stage 2: Spectral subtraction
             audio = self._apply_spectral_subtraction(audio)
