@@ -54,9 +54,47 @@ async def start_conversation_orchestrator(call_id: str, language: str = "en") ->
         
         logger.info(f"[ConvOrch] ✅ Managers initialized successfully")
         
+        # 🔥 FIX: Retrieve patient lookup results from session before creating receptionist
+        from ..session_manager import get_session_manager
+        session_mgr = get_session_manager()
+        session_data = {}
+        
+        if session_mgr:
+            try:
+                session = await session_mgr.get_session(call_id)
+                if session:
+                    # Extract patient-related flags from session
+                    session_data = {
+                        'patient_verified': session.get('patient_verified', False),
+                        'pending_patient_registration': session.get('pending_patient_registration', False),
+                        'patient_id': session.get('patient_id'),
+                        'uhid': session.get('uhid'),
+                        'patient_name': session.get('patient_name'),
+                        'patient_age': session.get('patient_age'),
+                        'patient_gender': session.get('patient_gender'),
+                        'patient_phone': session.get('patient_phone'),
+                        'patient_registration_step': session.get('patient_registration_step', 'collect_name'),
+                    }
+                    
+                    logger.info(f"[ConvOrch] 📋 Patient lookup session data loaded:")
+                    logger.info(f"[ConvOrch]    ├─ patient_verified: {session_data.get('patient_verified')}")
+                    logger.info(f"[ConvOrch]    ├─ pending_patient_registration: {session_data.get('pending_patient_registration')}")
+                    logger.info(f"[ConvOrch]    ├─ patient_id: {session_data.get('patient_id')}")
+                    logger.info(f"[ConvOrch]    └─ patient_registration_step: {session_data.get('patient_registration_step')}")
+            except Exception as e:
+                logger.warning(f"[ConvOrch] ⚠️  Could not retrieve session data: {e}")
+        
         # Create sessions
         tts_manager.create_session(call_id, language=language)
-        receptionist = ReceptionistFlow(call_id, language)
+        
+        # 🔥 FIX: Pass session_data with patient lookup results to receptionist
+        receptionist = ReceptionistFlow(call_id, language, tenant_id=1, session_data=session_data)
+        
+        logger.info(f"[ConvOrch] ✅ Receptionist created with patient lookup data:")
+        if session_data.get('pending_patient_registration'):
+            logger.info(f"[ConvOrch]    └─ 🆕 NEW PATIENT FLOW: Will enforce one-by-one intake")
+        elif session_data.get('patient_verified'):
+            logger.info(f"[ConvOrch]    └─ ✅ EXISTING PATIENT FLOW: Skip intake, proceed to booking")
         
         # 🔥 CRITICAL FIX: Store receptionist instance in global registry for call_handler to retrieve
         from ..voice.receptionist_flow import _active_conversations
@@ -65,12 +103,16 @@ async def start_conversation_orchestrator(call_id: str, language: str = "en") ->
         
         logger.info(f"[ConvOrch] ✅ Sessions created for receptionist flow")
         
-        # 🔥 FIX: Greeting is now sent in ARI event handler after DTMF selection
-        # So we just log that it's been sent and proceed to listening
+        # 🔥 FIX: Call start_call() to play opening prompt BEFORE listening loop starts
+        logger.info(f"[ConvOrch] 📢 Playing opening prompt based on patient status...")
+        opening_prompt = await receptionist.start_call()
+        logger.info(f"[ConvOrch] ✅ Opening prompt sent: {opening_prompt[:60]}...")
+        
+        # 🔥 FIX: If new patient registration, the opening prompt asked for name
+        # The listening loop below will capture their response
         logger.info(f"[ConvOrch] 📢 Greeting sent after DTMF selection (CLIENT_GREETING)")
         logger.info(f"[ConvOrch]    ├─ Language: {language}")
         logger.info(f"[ConvOrch]    ├─ Ready to listen for caller response...")
-        logger.info(f"[ConvOrch]    └─ Initializing conversation flow...")
         logger.info(f"[ConvOrch]    └─ Initializing conversation flow...")
         
         # 🔥 CRITICAL FIX: Ensure audio input is unblocked after greeting

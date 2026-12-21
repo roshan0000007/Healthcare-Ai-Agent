@@ -218,6 +218,9 @@ class ReceptionistFlow:
                 logger.info(f"[ReceptionistFlow]    ├─ Step 2: Collect patient age")
                 logger.info(f"[ReceptionistFlow]    └─ Step 3: Collect patient gender")
                 
+                # 🔥 SET INITIAL REGISTRATION STEP
+                self.patient_registration_step = 'collect_name'
+                
                 # Play introduction for new patient registration
                 if self.language == 'hi':
                     opening_prompt = "आपकी प्रोफाइल बनाने के लिए कुछ विवरण चाहिए। कृपया अपना नाम बताएं।"
@@ -225,10 +228,6 @@ class ReceptionistFlow:
                     opening_prompt = "আপনার প্রোফাইল তৈরি করতে কিছু বিবরণ প্রয়োজন। দয়া করে আপনার নাম বলুন।"
                 else:
                     opening_prompt = "I'll need some details to create your profile. What is your name, please?"
-                
-                # Set initial patient registration step
-                self.pending_patient_registration = True
-                self.patient_registration_step = 'collect_name'
                 
             else:
                 # FALLBACK: Generic opening (shouldn't reach here if lookup worked)
