@@ -235,6 +235,28 @@ class STTProcessor:
             logger.info(f"[STTProcessor]    ├─ VAD Confidence: {noise_stats.get('vad_confidence', 1.0):.2f}")
             logger.info(f"[STTProcessor]    └─ Compression: {noise_stats.get('compression_ratio', 1.0):.2f}x")
             
+            # 🎙️ NEW: Apply Krisp voice isolation for professional background noise/voice removal
+            krisp_isolator = None
+            try:
+                from src.stt.krisp_voice_isolation import get_krisp_isolator
+                krisp_isolator = get_krisp_isolator()
+            except Exception as e:
+                logger.debug(f"[STTProcessor] Krisp import failed: {e}")
+            
+            if krisp_isolator and krisp_isolator.available:
+                try:
+                    # Krisp works on 8kHz audio before VAD (since processed_audio is still 8kHz at this point)
+                    cleaned_audio, krisp_success = krisp_isolator.isolate(processed_audio, sample_rate=8000)
+                    if krisp_success:
+                        logger.info(f"[STTProcessor] 🎙️ Krisp voice isolation applied successfully")
+                        logger.info(f"[STTProcessor]    ├─ Input: {len(processed_audio)} bytes")
+                        logger.info(f"[STTProcessor]    ├─ Output: {len(cleaned_audio)} bytes")
+                        processed_audio = cleaned_audio
+                    else:
+                        logger.debug(f"[STTProcessor] ℹ️ Krisp isolation skipped (not needed or fallback)")
+                except Exception as e:
+                    logger.warning(f"[STTProcessor] ⚠️ Krisp isolation error: {e}, continuing with local preprocessing")
+            
             # Process with appropriate provider
             return await self.process_audio(processed_audio)
         

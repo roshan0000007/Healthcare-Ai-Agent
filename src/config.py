@@ -176,6 +176,25 @@ VAD_ZCR_THRESHOLD = float(os.getenv('VAD_ZCR_THRESHOLD', 0.15))         # Increa
 VAD_FRAME_SIZE = int(os.getenv('VAD_FRAME_SIZE', 512))
 
 # ============================================================
+# KRISP AI - PROFESSIONAL VOICE ISOLATION
+# ============================================================
+# 🎙️ Krisp removes background noise and secondary voices BEFORE VAD/STT
+# - Runs in parallel with local preprocessing pipeline
+# - Falls back to local pipeline if Krisp unavailable/timeout
+# - Significantly improves STT accuracy in noisy environments
+
+KRISP_ENABLED = os.getenv('KRISP_ENABLED', 'true').lower() == 'true'
+KRISP_API_KEY = os.getenv('KRISP_API_KEY', '')
+KRISP_MODE = os.getenv('KRISP_MODE', 'websocket')  # 'websocket' or 'sdk'
+KRISP_WS_URL = os.getenv('KRISP_WS_URL', 'wss://api.krisp.ai/v1/voice-isolation')
+KRISP_TIMEOUT_MS = int(os.getenv('KRISP_TIMEOUT_MS', 250))  # 250ms typical buffer duration
+KRISP_NOISE_LEVEL = os.getenv('KRISP_NOISE_LEVEL', 'high')  # low, medium, high, maximum
+KRISP_VOICE_REMOVAL_LEVEL = os.getenv('KRISP_VOICE_REMOVAL_LEVEL', 'high')
+KRISP_QUALITY_MODE = os.getenv('KRISP_QUALITY_MODE', 'balanced')  # fast, balanced, best
+KRISP_FALLBACK_STRATEGY = os.getenv('KRISP_FALLBACK_STRATEGY', 'local')  # 'local' or 'skip'
+KRISP_DEBUG_LOGGING = os.getenv('KRISP_DEBUG_LOGGING', 'false').lower() == 'true'
+
+# ============================================================
 # LANGUAGE MODEL (LLM)
 # ============================================================
 LLM_PROVIDER = os.getenv('LLM_PROVIDER', 'groq')
