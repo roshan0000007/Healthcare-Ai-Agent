@@ -1104,34 +1104,50 @@ class ReceptionistFlow:
                 logger.info(f"[ReceptionistFlow]    ├─ Gender: {self.patient_gender}")
                 logger.info(f"[ReceptionistFlow]    └─ Phone: {self.patient_phone}")
                 
-                # 🔥 FIX: Ensure phone is set - GET FROM CALL SESSION (most authoritative source)
+                # 🔥 FIX: Ensure phone is set - GET FROM ARI CACHE (most authoritative source)
                 if not self.patient_phone:
-                    # Try to get from call session first (most authoritative)
-                    try:
-                        from ..session_manager import get_call_session
-                        call_session = get_call_session(self.call_id)
-                        if call_session and hasattr(call_session, '_custom_data') and call_session._custom_data:
-                            custom_phone = call_session._custom_data.get('caller_number')
-                            if custom_phone and custom_phone != "unknown":
-                                self.patient_phone = custom_phone
-                                logger.info(f"[ReceptionistFlow] ✅ Retrieved ACTUAL caller phone from call_session: {self.patient_phone}")
-                        
-                        # Also try direct attribute
-                        if not self.patient_phone and hasattr(call_session, 'caller_number'):
-                            self.patient_phone = call_session.caller_number
-                            logger.info(f"[ReceptionistFlow] ✅ Retrieved phone from call_session.caller_number: {self.patient_phone}")
-                    except Exception as e:
-                        logger.warning(f"[ReceptionistFlow] ⚠️  Could not get phone from call_session: {e}")
+                    # Try to get from ARI cache first (most authoritative - set at call start)
+                    from ..handlers.call_handler import get_cached_ari_caller_number
+                    ari_cached_phone = get_cached_ari_caller_number(self.call_id)
+                    if ari_cached_phone:
+                        self.patient_phone = ari_cached_phone
+                        logger.info(f"[ReceptionistFlow] ✅ Retrieved ACTUAL caller phone from ARI cache: {self.patient_phone}")
+                    
+                    # Fallback: Try to get from call session
+                    if not self.patient_phone:
+                        try:
+                            from ..session_manager import get_call_session
+                            call_session = get_call_session(self.call_id)
+                            if call_session and hasattr(call_session, '_custom_data') and call_session._custom_data:
+                                custom_phone = call_session._custom_data.get('caller_number')
+                                if custom_phone and custom_phone != "unknown":
+                                    self.patient_phone = custom_phone
+                                    logger.info(f"[ReceptionistFlow] ✅ Retrieved phone from call_session._custom_data: {self.patient_phone}")
+                            
+                            # Also try direct attribute
+                            if not self.patient_phone and hasattr(call_session, 'caller_number'):
+                                self.patient_phone = call_session.caller_number
+                                logger.info(f"[ReceptionistFlow] ✅ Retrieved phone from call_session.caller_number: {self.patient_phone}")
+                        except Exception as e:
+                            logger.warning(f"[ReceptionistFlow] ⚠️  Could not get phone from call_session: {e}")
                     
                     # Fallback: Try session_data
                     if not self.patient_phone and self.session_data and self.session_data.get('patient_phone'):
                         self.patient_phone = self.session_data['patient_phone']
                         logger.info(f"[ReceptionistFlow] ✅ Retrieved phone from session_data: {self.patient_phone}")
                     
-                    # Last resort: Use placeholder
+                    # Last resort: Fail with error (don't use placeholder)
                     if not self.patient_phone:
-                        logger.warning(f"[ReceptionistFlow] ⚠️  Phone number not found anywhere! Using placeholder.")
-                        self.patient_phone = "+919999999999"  # Placeholder
+                        error_msg = "Cannot create patient - caller phone number not found in ARI cache, session, or session_data"
+                        logger.error(f"[ReceptionistFlow] ❌ {error_msg}")
+                        
+                        if self.language == 'hi':
+                            prompt = "तकनीकी समस्या। कृपया बाद में कॉल करें।"
+                        elif self.language == 'bn':
+                            prompt = "প্রযুক্তিগত সমস্যা। দয়া করে পরে কল করুন।"
+                        else:
+                            prompt = "Technical issue - cannot verify your phone. Please try again later."
+                        return prompt
                 
                 logger.info(f"[ReceptionistFlow]    ├─ Using phone: {self.patient_phone} for DB save")
                 

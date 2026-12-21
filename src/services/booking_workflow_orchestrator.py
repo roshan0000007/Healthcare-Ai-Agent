@@ -97,7 +97,19 @@ class BookingWorkflowOrchestrator:
                 # New patient - will collect details after service selection
                 logger.info(f"[BookingOrch] 🆕 New patient - will collect details after service")
                 manager.state.is_new_patient = True
+                
+                # 🔥 CRITICAL FIX: Ensure caller_number is from ARI cache, never empty/None
+                if not caller_number or caller_number == "unknown":
+                    from ..handlers.call_handler import get_cached_ari_caller_number
+                    cached_number = get_cached_ari_caller_number(call_id)
+                    if cached_number:
+                        caller_number = cached_number
+                        logger.info(f"[BookingOrch] ✅ Using ARI cached caller number: {caller_number}")
+                    else:
+                        logger.error(f"[BookingOrch] ❌ WARNING: Caller number is empty/unknown and ARI cache is also empty!")
+                
                 manager.state.patient_phone = caller_number
+                logger.info(f"[BookingOrch]    Patient phone set to: {manager.state.patient_phone}")
             
             # 🔥 PHASE 12 FIX: ALWAYS go to SERVICE_SELECTION first
             manager.advance_phase(BookingPhase.SERVICE_SELECTION)
