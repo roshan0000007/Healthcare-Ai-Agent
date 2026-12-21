@@ -140,18 +140,31 @@ def _get_question_hash(question_text: str) -> str:
 class ReceptionistFlow:
     """Manages smooth receptionist conversation flow with zero delays"""
     
-    def __init__(self, call_id: str, language: str = "en", tenant_id: int = 1):
+    def __init__(self, call_id: str, language: str = "en", tenant_id: int = 1, session_data: Optional[Dict] = None):
         """Initialize receptionist for a call
+        
+        🔥 NEW: Accepts session_data with patient lookup results
         
         Args:
             call_id: Unique call identifier
             language: Conversation language ('en', 'hi', 'bn')
             tenant_id: Tenant ID for multi-tenancy
+            session_data: Session data from call_handler with patient lookup results
         """
         self.call_id = call_id
         self.language = language
         self.tenant_id = tenant_id
+        self.session_data = session_data or {}
         self.context = ConversationContext(call_id=call_id, language=language)
+        
+        # 🔥 NEW: Patient state from lookup
+        self.patient_verified = self.session_data.get('patient_verified', False)
+        self.pending_patient_registration = self.session_data.get('pending_patient_registration', False)
+        self.patient_id = self.session_data.get('patient_id')
+        self.patient_name = self.session_data.get('patient_name')
+        self.patient_age = self.session_data.get('patient_age')
+        self.patient_gender = self.session_data.get('patient_gender')
+        self.patient_phone = self.session_data.get('patient_phone')
         
         # TTS Service - Get from tts_service module, not MediaService
         from ..tts.tts_service import get_tts_service
@@ -165,9 +178,21 @@ class ReceptionistFlow:
         # 🔥 NEW: Booking workflow manager
         self.booking_manager = None
         
-        logger.info(f"[ReceptionistFlow] Initialized for call {call_id} in {language}")    
+        logger.info(f"[ReceptionistFlow] Initialized for call {call_id} in {language}")
+        logger.info(f"[ReceptionistFlow]    ├─ Patient verified: {self.patient_verified}")
+        logger.info(f"[ReceptionistFlow]    ├─ Pending registration: {self.pending_patient_registration}")
+        if self.patient_verified:
+            logger.info(f"[ReceptionistFlow]    ├─ Patient: {self.patient_name} (ID: {self.patient_id})")
+            logger.info(f"[ReceptionistFlow]    └─ SKIP patient intake → proceed to booking")
+        else:
+            logger.info(f"[ReceptionistFlow]    └─ NEW patient → enforce one-by-one intake")    
     async def start_call(self) -> str:
-        """Start call with greeting and opening prompt"""
+        """Start call with greeting and opening prompt
+        
+        🔥 CONDITIONAL LOGIC based on patient verification:
+        - If patient_verified=True: Skip patient intake, proceed to booking
+        - If pending_patient_registration=True: Enforce one-by-one intake (name → age → gender)
+        """
         try:
             logger.info(f"[ReceptionistFlow] 📞 Starting call {self.call_id}")
             
@@ -176,8 +201,40 @@ class ReceptionistFlow:
             logger.info(f"[ReceptionistFlow] 👋 Greeting: {greeting}")
             await self._synthesize_and_send(greeting, "greeting")
             
-            # Play opening prompt
-            opening_prompt = self._get_opening_prompt()
+            # 🔥 CHECK PATIENT STATUS and conditionally trigger intake
+            if self.patient_verified:
+                # ✅ EXISTING PATIENT: Skip patient intake
+                logger.info(f"[ReceptionistFlow] ✅ EXISTING PATIENT - Skipping patient intake")
+                logger.info(f"[ReceptionistFlow]    ├─ Patient: {self.patient_name}")
+                logger.info(f"[ReceptionistFlow]    └─ Proceeding directly to booking intent")
+                
+                # Play acknowledgment for existing patient (brief version, no patient questions)
+                opening_prompt = "I see your profile is on file. How may I help you today - would you like to book an appointment?"
+                
+            elif self.pending_patient_registration:
+                # 🆕 NEW PATIENT: Enforce one-by-one patient intake
+                logger.info(f"[ReceptionistFlow] 🆕 NEW PATIENT - Enforcing one-by-one intake")
+                logger.info(f"[ReceptionistFlow]    ├─ Step 1: Collect patient name")
+                logger.info(f"[ReceptionistFlow]    ├─ Step 2: Collect patient age")
+                logger.info(f"[ReceptionistFlow]    └─ Step 3: Collect patient gender")
+                
+                # Play introduction for new patient registration
+                if self.language == 'hi':
+                    opening_prompt = "आपकी प्रोफाइल बनाने के लिए कुछ विवरण चाहिए। कृपया अपना नाम बताएं।"
+                elif self.language == 'bn':
+                    opening_prompt = "আপনার প্রোফাইল তৈরি করতে কিছু বিবরণ প্রয়োজন। দয়া করে আপনার নাম বলুন।"
+                else:
+                    opening_prompt = "I'll need some details to create your profile. What is your name, please?"
+                
+                # Set initial patient registration step
+                self.pending_patient_registration = True
+                self.patient_registration_step = 'collect_name'
+                
+            else:
+                # FALLBACK: Generic opening (shouldn't reach here if lookup worked)
+                logger.warning(f"[ReceptionistFlow] ⚠️  Patient status unclear - using generic opening")
+                opening_prompt = self._get_opening_prompt()
+            
             logger.info(f"[ReceptionistFlow] 🎤 Opening prompt: {opening_prompt}")
             
             self.context.conversation_history.append({
@@ -199,8 +256,12 @@ class ReceptionistFlow:
                                       vector_db_context=None) -> Optional[str]:
         """Process customer input and generate contextual response (non-blocking)
         
-        🔥 IMPROVED: Now accepts pre-classified intent and Vector DB context
-        to avoid re-classifying and reduce LLM workload
+        🔥 ENHANCED: Handles mandatory one-by-one patient intake for new patients
+        
+        Flow:
+        1. If pending_patient_registration=True: collect name → age → gender (one field per turn)
+        2. After all 3 fields collected: save to database, then proceed to booking
+        3. If patient_verified=True: skip to booking flow directly
         
         Args:
             response_text: Customer's transcribed speech
@@ -212,16 +273,9 @@ class ReceptionistFlow:
         """
         import time
         
-        # 🔥 FIX #5: Stage timing for latency analysis
+        # Stage timing for latency analysis
         stage_timers = {
             'turn_start_ms': int(time.time() * 1000),
-            'rag_start_ms': 0,
-            'rag_end_ms': 0,
-            'llm_start_ms': 0,
-            'llm_end_ms': 0,
-            'tts_start_ms': 0,
-            'tts_end_ms': 0,
-            'ttfb_rtp_ms': 0,  # Time to first RTP byte
         }
         
         try:
@@ -229,6 +283,15 @@ class ReceptionistFlow:
             logger.info(f"[ReceptionistFlow] ============ TURN {self.context.turn_count} ============")
             logger.info(f"[ReceptionistFlow] Session: {self.call_id}")
             logger.info(f"[ReceptionistFlow] 👤 Customer input: {response_text}")
+            
+            # 🔥 PRIORITY 1: Handle mandatory patient registration for new patients
+            if self.pending_patient_registration:
+                logger.info(f"[ReceptionistFlow] 🆕 MANDATORY PATIENT INTAKE: Step = {getattr(self, 'patient_registration_step', 'unknown')}")
+                
+                return await self._handle_patient_registration_step(response_text)
+            
+            # 🔥 PRIORITY 2: Existing patient or registration complete - proceed to booking/general flow
+            # (Rest of the original logic follows...)
             
             if early_classification:
                 logger.info(f"[ReceptionistFlow] 🎯 Pre-classified: {early_classification.intent.value} (conf: {early_classification.confidence:.2f})")
@@ -834,6 +897,243 @@ class ReceptionistFlow:
             })
             self.context.full_conversation_text += f"Assistant: {fallback}\n"
             return fallback
+    
+    async def _handle_patient_registration_step(self, customer_input: str) -> str:
+        """🔥 MANDATORY ONE-BY-ONE PATIENT REGISTRATION
+        
+        Handles three-step new patient intake:
+        1. collect_name: Validate name (min 2 chars, reject fillers)
+        2. collect_age: Parse age (numeric or word forms, 1-150 range)
+        3. collect_gender: Normalize gender (M/F/O, multilingual support)
+        
+        After all 3 collected: Create patient record in DB via PatientLookupService
+        
+        Args:
+            customer_input: Transcribed speech from customer
+        
+        Returns:
+            Response prompt for next step or booking intro
+        """
+        from ..services.patient_lookup_service import PatientLookupService
+        
+        try:
+            step = getattr(self, 'patient_registration_step', 'collect_name')
+            logger.info(f"[ReceptionistFlow] 🔄 Patient registration step: {step}")
+            
+            if step == 'collect_name':
+                # ===== STEP 1: Collect Patient Name =====
+                logger.info(f"[ReceptionistFlow] 📝 Collecting patient name")
+                
+                # Reject filler words (ok, yes, hello, etc.)
+                from ..services.patient_lookup_service import PatientLookupService
+                if PatientLookupService._is_filler_word(customer_input, self.language):
+                    logger.warning(f"[ReceptionistFlow] ⚠️  Rejected filler word: '{customer_input}'")
+                    
+                    if self.language == 'hi':
+                        prompt = "कृपया अपना पूरा नाम बताएं।"
+                    elif self.language == 'bn':
+                        prompt = "দয়া করে আপনার সম্পূর্ণ নাম বলুন।"
+                    else:
+                        prompt = "Please tell me your full name."
+                    
+                    return prompt
+                
+                # Validate name length (minimum 2 characters)
+                if len(customer_input.strip()) < 2:
+                    logger.warning(f"[ReceptionistFlow] ⚠️  Name too short: '{customer_input}'")
+                    
+                    if self.language == 'hi':
+                        prompt = "नाम कम से कम दो अक्षर का होना चाहिए। कृपया दोबारा कहें।"
+                    elif self.language == 'bn':
+                        prompt = "নাম কমপক্ষে দুটি অক্ষর হওয়া উচিত। দয়া করে আবার বলুন।"
+                    else:
+                        prompt = "The name should be at least 2 characters. Please say it again."
+                    
+                    return prompt
+                
+                # ✅ Valid name: Store and move to age
+                self.patient_name = customer_input.strip()
+                self.patient_registration_step = 'collect_age'
+                
+                logger.info(f"[ReceptionistFlow] ✅ Name accepted: {self.patient_name}")
+                logger.info(f"[ReceptionistFlow] 🔄 Moving to next step: collect_age")
+                
+                if self.language == 'hi':
+                    prompt = f"धन्यवाद {self.patient_name}। अब कृपया अपनी उम्र बताएं।"
+                elif self.language == 'bn':
+                    prompt = f"ধন্যবাদ {self.patient_name}। এখন আপনার বয়স বলুন।"
+                else:
+                    prompt = f"Thank you, {self.patient_name}. How old are you?"
+                
+                self.context.conversation_history.append({
+                    "turn": self.context.turn_count,
+                    "speaker": "customer",
+                    "text": customer_input
+                })
+                self.context.conversation_history.append({
+                    "turn": self.context.turn_count,
+                    "speaker": "assistant",
+                    "text": prompt
+                })
+                self.context.full_conversation_text += f"Customer: {customer_input}\nAssistant: {prompt}\n"
+                
+                await self._synthesize_and_send(prompt, "patient_registration")
+                return prompt
+            
+            elif step == 'collect_age':
+                # ===== STEP 2: Collect Patient Age =====
+                logger.info(f"[ReceptionistFlow] 📋 Collecting patient age")
+                
+                # Parse and validate age
+                age = PatientLookupService.validate_age(customer_input)
+                
+                if age is None:
+                    logger.warning(f"[ReceptionistFlow] ⚠️  Invalid age: '{customer_input}'")
+                    
+                    if self.language == 'hi':
+                        prompt = "कृपया सही उम्र बताएं (1 से 150 के बीच)।"
+                    elif self.language == 'bn':
+                        prompt = "দয়া করে সঠিক বয়স বলুন (1 থেকে 150 এর মধ্যে)।"
+                    else:
+                        prompt = "Please tell me your age between 1 and 150."
+                    
+                    return prompt
+                
+                # ✅ Valid age: Store and move to gender
+                self.patient_age = age
+                self.patient_registration_step = 'collect_gender'
+                
+                logger.info(f"[ReceptionistFlow] ✅ Age accepted: {self.patient_age}")
+                logger.info(f"[ReceptionistFlow] 🔄 Moving to next step: collect_gender")
+                
+                if self.language == 'hi':
+                    prompt = "धन्यवाद। कृपया अपना लिंग बताएं - पुरुष, महिला, या अन्य।"
+                elif self.language == 'bn':
+                    prompt = "ধন্যবাদ। দয়া করে আপনার লিঙ্গ বলুন - পুরুষ, মহিলা বা অন্যান্য।"
+                else:
+                    prompt = "Thank you. What is your gender - male, female, or other?"
+                
+                self.context.conversation_history.append({
+                    "turn": self.context.turn_count,
+                    "speaker": "customer",
+                    "text": customer_input
+                })
+                self.context.conversation_history.append({
+                    "turn": self.context.turn_count,
+                    "speaker": "assistant",
+                    "text": prompt
+                })
+                self.context.full_conversation_text += f"Customer: {customer_input}\nAssistant: {prompt}\n"
+                
+                await self._synthesize_and_send(prompt, "patient_registration")
+                return prompt
+            
+            elif step == 'collect_gender':
+                # ===== STEP 3: Collect Patient Gender =====
+                logger.info(f"[ReceptionistFlow] 👥 Collecting patient gender")
+                
+                # Normalize gender
+                gender = PatientLookupService.normalize_gender(customer_input, self.language)
+                
+                if gender is None:
+                    logger.warning(f"[ReceptionistFlow] ⚠️  Invalid gender: '{customer_input}'")
+                    
+                    if self.language == 'hi':
+                        prompt = "कृपया पुरुष (M), महिला (F), या अन्य (O) चुनें।"
+                    elif self.language == 'bn':
+                        prompt = "দয়া করে পুরুষ (M), মহিলা (F), বা অন্যান্য (O) বেছে নিন।"
+                    else:
+                        prompt = "Please choose male (M), female (F), or other (O)."
+                    
+                    return prompt
+                
+                # ✅ Valid gender: All 3 fields collected
+                self.patient_gender = gender
+                
+                logger.info(f"[ReceptionistFlow] ✅ Gender accepted: {self.patient_gender}")
+                logger.info(f"[ReceptionistFlow] ✅ ALL PATIENT DATA COLLECTED:")
+                logger.info(f"[ReceptionistFlow]    ├─ Name: {self.patient_name}")
+                logger.info(f"[ReceptionistFlow]    ├─ Age: {self.patient_age}")
+                logger.info(f"[ReceptionistFlow]    ├─ Gender: {self.patient_gender}")
+                logger.info(f"[ReceptionistFlow]    └─ Phone: {self.patient_phone}")
+                
+                # 🔥 SAVE TO DATABASE
+                logger.info(f"[ReceptionistFlow] 💾 Creating patient record in database...")
+                
+                try:
+                    success, patient_id, uhid, error = PatientLookupService.create_new_patient(
+                        tenant_id=self.tenant_id,
+                        caller_number=self.patient_phone,
+                        name=self.patient_name,
+                        age=self.patient_age,
+                        gender=self.patient_gender
+                    )
+                    
+                    if success:
+                        logger.info(f"[ReceptionistFlow] ✅ PATIENT CREATED IN DATABASE")
+                        logger.info(f"[ReceptionistFlow]    ├─ Patient ID: {patient_id}")
+                        logger.info(f"[ReceptionistFlow]    ├─ UHID: {uhid}")
+                        logger.info(f"[ReceptionistFlow]    └─ Ready for booking flow")
+                        
+                        # Update session flags: Registration complete, now verified
+                        self.patient_id = patient_id
+                        self.patient_verified = True
+                        self.pending_patient_registration = False
+                        
+                        # Acknowledge successful registration and move to booking
+                        if self.language == 'hi':
+                            prompt = f"धन्यवाद {self.patient_name}। आपकी प्रोफाइल सफलतापूर्वक बनाई गई है। अब आप किस के लिए अपॉइंटमेंट बुक करना चाहते हैं?"
+                        elif self.language == 'bn':
+                            prompt = f"ধন্যবাদ {self.patient_name}। আপনার প্রোফাইল সফলভাবে তৈরি করা হয়েছে। এখন আপনি কী জন্য অ্যাপয়েন্টমেন্ট বুক করতে চান?"
+                        else:
+                            prompt = f"Thank you, {self.patient_name}. Your profile has been created successfully. What would you like to book an appointment for?"
+                        
+                    else:
+                        logger.error(f"[ReceptionistFlow] ❌ Failed to create patient: {error}")
+                        
+                        if self.language == 'hi':
+                            prompt = "प्रोफाइल बनाने में त्रुटि हुई। कृपया बाद में पुनः प्रयास करें।"
+                        elif self.language == 'bn':
+                            prompt = "প্রোফাইল তৈরিতে ত্রুটি ঘটেছে। দয়া করে পরে আবার চেষ্টা করুন।"
+                        else:
+                            prompt = "There was an error creating your profile. Please try again later."
+                        
+                        return prompt
+                
+                except Exception as e:
+                    logger.error(f"[ReceptionistFlow] ❌ Exception during patient creation: {e}", exc_info=True)
+                    
+                    if self.language == 'hi':
+                        prompt = "तकनीकी समस्या। कृपया बाद में कॉल करें।"
+                    elif self.language == 'bn':
+                        prompt = "প্রযুক্তিগত সমস্যা। দয়া করে পরে কল করুন।"
+                    else:
+                        prompt = "Technical issue. Please call back later."
+                    
+                    return prompt
+                
+                self.context.conversation_history.append({
+                    "turn": self.context.turn_count,
+                    "speaker": "customer",
+                    "text": customer_input
+                })
+                self.context.conversation_history.append({
+                    "turn": self.context.turn_count,
+                    "speaker": "assistant",
+                    "text": prompt
+                })
+                self.context.full_conversation_text += f"Customer: {customer_input}\nAssistant: {prompt}\n"
+                
+                await self._synthesize_and_send(prompt, "patient_registration")
+                return prompt
+            
+            else:
+                logger.error(f"[ReceptionistFlow] ❌ Unknown registration step: {step}")
+                return "I encountered an error. Please try again."
+        
+        except Exception as e:
+            logger.error(f"[ReceptionistFlow] ❌ Error in patient registration handler: {e}", exc_info=True)
+            return "I encountered an error during registration. Please try again."
     
     def _check_and_track_question_repetition(self, current_question: str) -> bool:
         """

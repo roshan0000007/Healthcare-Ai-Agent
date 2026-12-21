@@ -381,63 +381,80 @@ class CallHandler:
             # Initialize LLM failover service for this call (service not yet available, skipping)
             log.debug(f"[CallHandler] 🤖 LLM failover service not yet available, skipping")
             
-            # 🔥 NEW: Patient lookup on call arrival
-            # Check if caller is existing patient or new patient for booking flow
+            # 🔥 TOOL-BACKED PATIENT LOOKUP: Right after greeting completion
+            # Mandatory lookup to determine: existing patient (skip intake) vs new patient (one-by-one intake)
             try:
-                from ..services.patient_identification_service import PatientIdentificationService
+                from ..services.patient_lookup_service import PatientLookupService
                 
-                log.info(f"[CallHandler] 🔍 Checking patient database...")
+                log.info(f"[CallHandler] 🔍 TOOL: Performing mandatory patient lookup on StasisStart")
                 
-                # Use PatientIdentificationService with correct method name
-                lookup_result = await PatientIdentificationService.lookup_patient_by_mobile(
-                    mobile=caller_number,
+                # Normalize caller number to E.164 format for lookup
+                normalized_caller = normalized_caller_e164 if 'normalized_caller_e164' in locals() else caller_number
+                
+                # 🔥 TOOL-BACKED: lookup_patient_by_phone(mobile_e164, tenant_id)
+                lookup_result = PatientLookupService.lookup_by_phone(
+                    caller_number=normalized_caller,
                     tenant_id=user_id
                 )
                 
-                lookup_status = "FOUND" if lookup_result.found else "NOT_FOUND"
+                log.info(f"[CallHandler] 📊 Patient lookup result:")
+                log.info(f"[CallHandler]    ├─ Found: {lookup_result.found}")
                 
-                # Store patient info in session for use during booking
                 if lookup_result.found:
-                    log.info(f"[CallHandler] ✅ Existing patient identified")
+                    # ✅ EXISTING PATIENT: Skip patient intake, proceed directly to booking
+                    log.info(f"[CallHandler] ✅ EXISTING PATIENT IDENTIFIED")
                     log.info(f"[CallHandler]    ├─ Patient ID: {lookup_result.patient_id}")
+                    log.info(f"[CallHandler]    ├─ UHID: {lookup_result.uhid}")
                     log.info(f"[CallHandler]    ├─ Name: {lookup_result.name}")
-                    log.info(f"[CallHandler]    ├─ Mobile: {lookup_result.mobile}")
-                    log.info(f"[CallHandler]    └─ Status: Ready for booking (existing patient)")
+                    log.info(f"[CallHandler]    ├─ Age: {lookup_result.age}")
+                    log.info(f"[CallHandler]    ├─ Gender: {lookup_result.gender}")
+                    log.info(f"[CallHandler]    └─ DECISION: Skip patient intake, proceed to booking")
                     
-                    # Store in session
+                    # Store in session with flag to skip patient intake
                     try:
                         await session_mgr.update_session(
                             call_id,
                             {
                                 "patient_id": lookup_result.patient_id,
+                                "uhid": lookup_result.uhid,
                                 "patient_name": lookup_result.name,
-                                "patient_mobile": lookup_result.mobile,
+                                "patient_age": lookup_result.age,
+                                "patient_gender": lookup_result.gender,
+                                "patient_verified": True,  # 🔥 Flag: Don't ask for patient details
+                                "pending_patient_registration": False,  # No registration needed
                                 "patient_status": "existing"
                             }
                         )
-                        log.info(f"[CallHandler] ✅ Existing patient info stored in session")
+                        log.info(f"[CallHandler] ✅ Existing patient info + verification flags stored in session")
                     except Exception as e:
-                        log.warning(f"[CallHandler] ⚠️ Could not store patient info: {e}")
+                        log.warning(f"[CallHandler] ⚠️  Could not store patient info: {e}")
+                
                 else:
-                    log.info(f"[CallHandler] ℹ️ New patient (not in database)")
-                    log.info(f"[CallHandler]    └─ Will create patient record if booking is initiated")
+                    # 🆕 NEW PATIENT: Trigger mandatory one-by-one intake
+                    log.info(f"[CallHandler] 🆕 NEW PATIENT (not in database)")
+                    log.info(f"[CallHandler]    ├─ Phone: {normalized_caller}")
+                    log.info(f"[CallHandler]    ├─ Error: {lookup_result.error}")
+                    log.info(f"[CallHandler]    └─ DECISION: Trigger one-by-one patient intake (name → age → gender)")
                     
-                    # Store in session that this is new patient
+                    # Store in session with flag to enforce patient registration
                     try:
                         await session_mgr.update_session(
                             call_id,
                             {
+                                "patient_verified": False,  # 🔥 Flag: Must collect patient details
+                                "pending_patient_registration": True,  # 🔥 Flag: Enforce one-by-one intake
+                                "patient_phone": normalized_caller,  # Store phone for registration
                                 "patient_status": "new",
-                                "patient_phone": caller_number  # Store for new patient creation
+                                "patient_registration_step": "collect_name"  # Next step: ask for name
                             }
                         )
-                        log.info(f"[CallHandler] ✅ New patient flow initialized")
+                        log.info(f"[CallHandler] ✅ New patient flow initialized with one-by-one intake flags")
                     except Exception as e:
-                        log.warning(f"[CallHandler] ⚠️ Could not store new patient status: {e}")
+                        log.warning(f"[CallHandler] ⚠️  Could not store new patient flags: {e}")
                         
             except Exception as e:
-                log.warning(f"[CallHandler] ⚠️ Patient lookup error (non-critical): {e}")
-                log.warning(f"[CallHandler]    └─ Continuing with call, booking will trigger lookup again")
+                log.warning(f"[CallHandler] ⚠️  Patient lookup error (non-critical): {e}")
+                log.warning(f"[CallHandler]    └─ Continuing with call, receptionist will handle patient intake")
             
             # 🔧 CRITICAL: Create AudioSession for language selection and gating
             try:
@@ -996,6 +1013,57 @@ class CallHandler:
                         except Exception as e:
                             log.error(f"[CallHandler] ❌ Error saving conversation: {e}", exc_info=True)
                             # Never block hangup on persistence failure
+                        
+                        # 🔥 NEW: HANGUP PARTIAL PATIENT SAVE
+                        # If patient registration was started but not completed, save partial patient record
+                        try:
+                            session = await session_mgr.get_session(call_id)
+                            
+                            # Check if patient registration was in progress
+                            pending_registration = session.get("pending_patient_registration", False)
+                            patient_phone = session.get("patient_phone")
+                            patient_name = session.get("patient_name")
+                            patient_age = session.get("patient_age")
+                            patient_gender = session.get("patient_gender")
+                            
+                            if pending_registration and patient_phone:
+                                log.info(f"[CallHandler] 🔥 HANGUP PARTIAL PATIENT SAVE DETECTED")
+                                log.info(f"[CallHandler]    ├─ Phone: {patient_phone}")
+                                log.info(f"[CallHandler]    ├─ Name: {patient_name or 'NOT PROVIDED'}")
+                                log.info(f"[CallHandler]    ├─ Age: {patient_age or 'NOT PROVIDED'}")
+                                log.info(f"[CallHandler]    └─ Gender: {patient_gender or 'NOT PROVIDED'}")
+                                
+                                # At least one field beyond phone was collected
+                                if patient_name or patient_age or patient_gender:
+                                    log.info(f"[CallHandler] 💾 Attempting to save partial patient record...")
+                                    
+                                    from ..services.patient_lookup_service import PatientLookupService
+                                    
+                                    # Try to create partial patient record
+                                    # Use provided data, or fallback to empty strings
+                                    success, patient_id, uhid, error = PatientLookupService.create_new_patient(
+                                        tenant_id=tenant_id,
+                                        caller_number=patient_phone,
+                                        name=patient_name or "Caller",  # Fallback name
+                                        age=patient_age,
+                                        gender=patient_gender
+                                    )
+                                    
+                                    if success:
+                                        log.info(f"[CallHandler] ✅ PARTIAL PATIENT RECORD CREATED")
+                                        log.info(f"[CallHandler]    ├─ Patient ID: {patient_id}")
+                                        log.info(f"[CallHandler]    ├─ UHID: {uhid}")
+                                        log.info(f"[CallHandler]    ├─ Status: PARTIAL (from hangup)")
+                                        log.info(f"[CallHandler]    └─ Ready for follow-up booking")
+                                    else:
+                                        log.warning(f"[CallHandler] ⚠️ Partial patient save failed: {error}")
+                                else:
+                                    log.info(f"[CallHandler] ℹ️ No patient data collected yet - skipping partial save")
+                            else:
+                                log.debug(f"[CallHandler] ℹ️ No patient registration in progress (not applicable)")
+                        
+                        except Exception as patient_save_error:
+                            log.warning(f"[CallHandler] ⚠️ Error in hangup partial patient save: {patient_save_error}", exc_info=True)
                         
                         # 🔥 PHASE 10 FIX: Also update CallLog directly with conversation_text
                         try:
