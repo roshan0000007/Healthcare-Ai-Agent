@@ -96,8 +96,11 @@ class SlotQueryService:
             Date in YYYY-MM-DD format, or None if can't parse
         """
         try:
-            expr_lower = date_expr.strip().lower()
+            expr_original = date_expr.strip()
+            expr_lower = expr_original.lower()
             today = datetime.now().date()
+            
+            logger.debug(f"[SlotQuery] 📅 Parsing date: '{expr_original}' (language: {language})")
             
             # English expressions
             if language in ['en', 'en-IN']:
@@ -110,11 +113,28 @@ class SlotQueryService:
             
             # Hindi expressions
             if language in ['hi', 'hi-IN']:
-                if any(word in expr_lower for word in ['आज', 'aaj', 'aaj', 'आज']):
+                # TODAY: आज, aaj, aaj
+                hindi_today_devanagari = ['आज']  # Devanagari
+                hindi_today_hinglish = ['aaj', 'aaj', 'aajka', 'aaj ka']  # Hinglish/romanized
+                
+                if any(word in expr_lower for word in hindi_today_hinglish) or any(word in expr_original for word in hindi_today_devanagari):
+                    logger.debug(f"[SlotQuery] ✅ Parsed as TODAY (Hindi)")
                     return today.isoformat()
-                elif any(word in expr_lower for word in ['कल', 'kal', 'कल']):
+                
+                # TOMORROW: कल, kal, kal, कल आएंगे, कल आना
+                hindi_tomorrow_devanagari = ['कल']  # Devanagari
+                hindi_tomorrow_hinglish = ['kal', 'kal', 'kal aana', 'kal aayenge', 'kl', 'kaal']  # Hinglish variants
+                
+                if any(word in expr_lower for word in hindi_tomorrow_hinglish) or any(word in expr_original for word in hindi_tomorrow_devanagari):
+                    logger.debug(f"[SlotQuery] ✅ Parsed as TOMORROW (Hindi)")
                     return (today + timedelta(days=1)).isoformat()
-                elif any(word in expr_lower for word in ['परसों', 'parson', 'परसों']):
+                
+                # PARSO (Day after tomorrow): परसों, parso, parson, prs
+                hindi_parso_devanagari = ['परसों', 'परसो']  # Devanagari
+                hindi_parso_hinglish = ['parso', 'parson', 'prs', 'parsoo']  # Hinglish variants
+                
+                if any(word in expr_lower for word in hindi_parso_hinglish) or any(word in expr_original for word in hindi_parso_devanagari):
+                    logger.debug(f"[SlotQuery] ✅ Parsed as DAY AFTER TOMORROW (Hindi)")
                     return (today + timedelta(days=2)).isoformat()
             
             # Bengali expressions
@@ -148,11 +168,14 @@ class SlotQueryService:
                 if parsed_date >= today:
                     return parsed_date.isoformat()
             
-            logger.warning(f"[SlotQuery] Could not parse date expression: {date_expr}")
+            logger.warning(f"[SlotQuery] ⚠️ Could not parse date expression: '{expr_original}'")
+            logger.warning(f"[SlotQuery]    Language: {language}")
+            logger.warning(f"[SlotQuery]    Will trigger re-ask prompt instead of stalling")
             return None
         
         except Exception as e:
-            logger.error(f"[SlotQuery] Error parsing date: {e}")
+            logger.error(f"[SlotQuery] ❌ Error parsing date: {e}")
+            logger.error(f"[SlotQuery]    Will trigger re-ask prompt")
             return None
     
     @staticmethod

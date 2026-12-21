@@ -87,12 +87,13 @@ class STTManager:
         
         # 🔥 PRE-INITIALIZE NOISE CANCELLATION PIPELINE (singleton, reused across all calls)
         # Avoid per-utterance overhead (50-100ms) by creating once at startup
-        from src.stt.noise_cancellation import get_noise_cancellation_pipeline
+        from src.stt.noise_cancellation_pipeline import get_noise_cancellation_pipeline
         self.noise_pipeline = get_noise_cancellation_pipeline(
             enable_gate=True,          # Remove very quiet audio
             enable_spectral=True,      # Spectral subtraction for noise reduction
             enable_vad=True,           # Voice activity detection
-            noise_factor=0.8           # Aggressive noise reduction (matches config)
+            noise_factor=0.8,          # Aggressive noise reduction (matches config)
+            use_singleton=True         # Reuse across all calls (pre-initialized once)
         )
         
         # Pass pre-initialized pipeline to processors

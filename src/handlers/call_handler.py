@@ -170,6 +170,80 @@ def _create_background_cleanup_task(call_id: str, services_dict: Dict[str, Any])
         log.warning(f"[CallHandler] ⚠️ Could not create background task: {e}")
 
 
+# ============================================================
+# GOOGLE SHEETS EXPORT TRIGGER HELPERS
+# ============================================================
+
+def trigger_complete_export(booking_details: Dict[str, Any], booking_manager) -> None:
+    """
+    Trigger complete booking export to Google Sheets.
+    
+    Call this when a booking is successfully completed.
+    Uses fire-and-forget background threading so it doesn't block call completion.
+    
+    Args:
+        booking_details: Details dict from BookingPersistenceService.persist_complete_booking()
+                        Should contain: booking_ref, booking_id, timestamp, etc.
+        booking_manager: BookingStateManager instance with all collected data
+    """
+    try:
+        from ..services.booking_workflow_orchestrator import BookingWorkflowOrchestrator
+        
+        log.info(f"[CallHandler] 📊 Triggering complete booking export to Google Sheets")
+        log.info(f"[CallHandler]    ├─ Booking Ref: {booking_details.get('booking_ref')}")
+        log.info(f"[CallHandler]    ├─ Patient: {booking_manager.state.patient_name}")
+        log.info(f"[CallHandler]    ├─ Service: {booking_manager.state.selected_service_name}")
+        log.info(f"[CallHandler]    └─ Date: {booking_manager.state.preferred_date}")
+        
+        # Fire-and-forget: doesn't block, runs in background thread
+        BookingWorkflowOrchestrator._export_to_google_sheets_async(
+            booking_details=booking_details,
+            manager=booking_manager
+        )
+        
+        log.info(f"[CallHandler] ✅ Complete booking export queued successfully")
+        
+    except ImportError as e:
+        log.error(f"[CallHandler] ❌ Failed to import BookingWorkflowOrchestrator: {e}")
+    except Exception as e:
+        log.error(f"[CallHandler] ❌ Error triggering complete export: {e}", exc_info=True)
+
+
+def trigger_partial_export(call_id: str, booking_manager) -> None:
+    """
+    Trigger partial booking export to Google Sheets.
+    
+    Call this when a call ends, regardless of booking completion status.
+    Exports whatever data was collected (may have empty fields).
+    Uses fire-and-forget background threading so it doesn't block call termination.
+    
+    Args:
+        call_id: Call identifier
+        booking_manager: BookingStateManager instance with partially collected data
+    """
+    try:
+        from ..services.booking_workflow_orchestrator import BookingWorkflowOrchestrator
+        
+        log.info(f"[CallHandler] 📊 Triggering partial booking export to Google Sheets (call end)")
+        log.info(f"[CallHandler]    ├─ Call ID: {call_id}")
+        log.info(f"[CallHandler]    ├─ Patient: {booking_manager.state.patient_name or 'N/A'}")
+        log.info(f"[CallHandler]    ├─ Service: {booking_manager.state.selected_service_name or 'N/A'}")
+        log.info(f"[CallHandler]    └─ Date: {booking_manager.state.preferred_date or 'N/A'}")
+        
+        # Fire-and-forget: doesn't block, runs in background thread
+        BookingWorkflowOrchestrator._export_partial_to_google_sheets_async(
+            call_id=call_id,
+            manager=booking_manager
+        )
+        
+        log.info(f"[CallHandler] ✅ Partial booking export queued successfully")
+        
+    except ImportError as e:
+        log.error(f"[CallHandler] ❌ Failed to import BookingWorkflowOrchestrator: {e}")
+    except Exception as e:
+        log.error(f"[CallHandler] ❌ Error triggering partial export: {e}", exc_info=True)
+
+
 class CallHandler:
     """
     Handles call lifecycle events:
@@ -989,14 +1063,9 @@ class CallHandler:
                                         
                                         # 🔥 NEW: Trigger Google Sheets export for partial booking
                                         try:
-                                            log.info(f"[CallHandler] 📊 Triggering Google Sheets export for partial booking...")
-                                            from ..services.booking_workflow_orchestrator import BookingWorkflowOrchestrator
-                                            
-                                            BookingWorkflowOrchestrator._export_to_google_sheets_async(
-                                                result.details,
-                                                receptionist.booking_manager
-                                            )
-                                            log.info(f"[CallHandler] ✅ Google Sheets export triggered")
+                                            log.info(f"[CallHandler] 📊 Triggering Google Sheets export for complete booking...")
+                                            trigger_complete_export(result.details, receptionist.booking_manager)
+                                            log.info(f"[CallHandler] ✅ Complete booking export triggered")
                                         except Exception as export_error:
                                             log.warning(f"[CallHandler] ⚠️ Error triggering Google Sheets export: {export_error}")
                                     else:
@@ -1012,12 +1081,7 @@ class CallHandler:
                                     # Even if booking was incomplete, save what we have
                                     try:
                                         log.info(f"[CallHandler] 📊 Exporting partial call data to Google Sheets (even though booking incomplete)...")
-                                        from ..services.booking_workflow_orchestrator import BookingWorkflowOrchestrator
-                                        
-                                        BookingWorkflowOrchestrator._export_partial_to_google_sheets_async(
-                                            call_id=call_id,
-                                            manager=receptionist.booking_manager
-                                        )
+                                        trigger_partial_export(call_id, receptionist.booking_manager)
                                         log.info(f"[CallHandler] ✅ Partial call data export triggered")
                                     except Exception as partial_export_error:
                                         log.warning(f"[CallHandler] ⚠️ Error triggering partial export: {partial_export_error}")

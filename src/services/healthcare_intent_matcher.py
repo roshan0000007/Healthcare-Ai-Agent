@@ -226,19 +226,32 @@ class HealthcareIntentMatcher:
     }
     
     @staticmethod
-    def match_intent(query: str, language: str = 'en') -> IntentMatch:
+    def match_intent(query: str, language: str = 'en', active_state: Optional[str] = None, min_confidence_threshold: float = 0.45) -> IntentMatch:
         """
         Match healthcare query to intent tag based on keywords.
+        
+        🔥 ENHANCED: State-aware confidence gating
+        - When booking slot-filling is active (active_state='date_selection', etc.),
+          enforce higher confidence threshold (min 0.45) to prevent weak keywords
+          from overriding the active slot collection
+        - Example: During date_selection, weak "home_collection" match (0.20) is rejected
+          because low confidence and doesn't match active state
         
         Args:
             query: Caller's question/statement
             language: Language code (en/hi/bn)
-            
+            active_state: Current booking state (e.g., 'date_selection', 'service_selection')
+                         If set, weak intent matches are suppressed
+            min_confidence_threshold: Minimum confidence for intent acceptance (default 0.45)
+                                     Increased during active booking to prevent spurious matches
+        
         Returns:
             IntentMatch with intent tag, confidence, and action to take
         """
         logger.info(f"[IntentMatcher] 🔍 Matching intent for query: '{query[:60]}...'")
         logger.info(f"[IntentMatcher]    Language: {language}")
+        if active_state:
+            logger.info(f"[IntentMatcher]    Active state: {active_state} (threshold: {min_confidence_threshold:.2f})")
         
         query_lower = query.lower()
         matched_intents = []
@@ -274,6 +287,22 @@ class HealthcareIntentMatcher:
             
             if matched_intents:
                 intent_tag, confidence, matched_keywords = matched_intents[0]
+                
+                # 🔥 CRITICAL: Apply confidence gating
+                if confidence < min_confidence_threshold:
+                    logger.warning(f"[IntentMatcher] ⚠️ Intent confidence too low: {confidence:.2f} < {min_confidence_threshold:.2f}")
+                    if active_state:
+                        logger.warning(f"[IntentMatcher]    During active state '{active_state}', rejecting weak match to prevent override")
+                    
+                    # Return MISSING_INFO instead of weak match
+                    return IntentMatch(
+                        intent_tag=HealthcareIntentTag.MISSING_INFO,
+                        confidence=confidence,
+                        matched_keywords=matched_keywords,
+                        should_query_database=False,
+                        database_query_type="general",
+                    )
+                
                 logger.info(f"[IntentMatcher] ✅ Matched intent: {intent_tag.value}")
                 logger.info(f"[IntentMatcher]    Confidence: {confidence:.2f}")
                 logger.info(f"[IntentMatcher]    Keywords: {matched_keywords}")

@@ -250,9 +250,25 @@ class ReceptionistFlow:
             try:
                 from ..services.healthcare_intent_matcher import HealthcareIntentMatcher, get_healthcare_data_response
                 
+                # 🔥 ENHANCED: Pass booking state to prevent weak intent matches during slot filling
+                active_booking_state = None
+                min_confidence_threshold = 0.45  # Default threshold
+                
+                # If in active booking, increase confidence requirement to prevent spurious intent matches
+                if self.booking_manager and self.booking_manager.state:
+                    booking_state = self.booking_manager.state
+                    if hasattr(booking_state, 'current_phase'):
+                        active_booking_state = str(booking_state.current_phase.value) if booking_state.current_phase else None
+                        # During date_selection, require higher confidence (min 0.50) to override
+                        if active_booking_state and 'date' in active_booking_state.lower():
+                            min_confidence_threshold = 0.50
+                            logger.info(f"[ReceptionistFlow] 🔒 Date selection active - enforcing higher confidence threshold: {min_confidence_threshold}")
+                
                 intent_match = HealthcareIntentMatcher.match_intent(
                     query=response_text,
-                    language=self.language
+                    language=self.language,
+                    active_state=active_booking_state,
+                    min_confidence_threshold=min_confidence_threshold
                 )
                 
                 logger.info(f"[ReceptionistFlow]    Intent: {intent_match.intent_tag.value}, Confidence: {intent_match.confidence:.2f}")

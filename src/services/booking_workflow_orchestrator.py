@@ -1415,14 +1415,14 @@ Thank you for choosing Apollo Healthcare!
         """
         import asyncio
         import threading
-        from ..config import Config
+        from .. import config
         from .google_sheets_booking_exporter import GoogleSheetsBookingExporter
         
         def export_in_background():
             """Background export function"""
             try:
                 # Get webhook URL from config
-                webhook_url = Config.GOOGLE_SHEETS_WEBHOOK_URL if hasattr(Config, 'GOOGLE_SHEETS_WEBHOOK_URL') else None
+                webhook_url = getattr(config, 'GOOGLE_SHEETS_WEBHOOK_URL', None)
                 
                 if not webhook_url:
                     logger.warning(f"[BookingOrch] ⚠️  No Google Sheets webhook configured - skipping export")
@@ -1490,14 +1490,14 @@ Thank you for choosing Apollo Healthcare!
         """
         import asyncio
         import threading
-        from ..config import Config
+        from .. import config
         from .google_sheets_booking_exporter import GoogleSheetsBookingExporter
         
         def export_partial_in_background():
             """Background export function for partial data"""
             try:
                 # Get webhook URL from config
-                webhook_url = Config.GOOGLE_SHEETS_WEBHOOK_URL if hasattr(Config, 'GOOGLE_SHEETS_WEBHOOK_URL') else None
+                webhook_url = getattr(config, 'GOOGLE_SHEETS_WEBHOOK_URL', None)
                 
                 if not webhook_url:
                     logger.warning(f"[BookingOrch] ⚠️  No Google Sheets webhook configured - skipping partial export")
