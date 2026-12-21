@@ -497,6 +497,11 @@ async def _wait_for_complete_utterance(call_id: str, stt_manager, min_speech_ms:
        - We've had 800ms of SILENCE (no new frames) since last audio (reduced from 1200ms)
     4. Max 15s fallback for safety
     
+    🔥 PHASE 14 FIX: Post-capture VAD validation
+    - After capturing audio, check if it contains actual voice activity
+    - Reject pure noise/silence to prevent unnecessary STT calls
+    - Only return utterance if VAD confidence > 0.5
+    
     🔥 FIX #6: Safety checks for stale/cached audio:
     - Verify buffer is empty at start of listening
     - Log buffer state transitions
@@ -584,6 +589,45 @@ async def _wait_for_complete_utterance(call_id: str, stt_manager, min_speech_ms:
                 logger.info(f"[ConvOrch]    ├─ Frame count: {stt_session.audio_buffer.get_frame_count()}")
                 logger.info(f"[ConvOrch]    ├─ Audio size: {len(audio)} bytes")
                 logger.info(f"[ConvOrch]    ├─ Total frames extracted: {last_frame_count}")
+                
+                # 🔥 PHASE 14 FIX: Validate that audio contains actual voice activity BEFORE returning
+                # This prevents sending pure noise/silence to STT, which causes false empty transcriptions
+                from ..stt.stt_detection_engine import CallerVoiceIsolator
+                
+                # Analyze audio for voice activity patterns
+                vad_confidence = CallerVoiceIsolator.detect_vad_confidence(
+                    transcript="",  # No transcript yet, analyzing raw audio only
+                    language=stt_session.language,
+                    audio_data=audio,
+                    sample_rate=8000
+                )
+                
+                logger.info(f"[ConvOrch] 🔊 Voice Activity Analysis:")
+                logger.info(f"[ConvOrch]    ├─ VAD confidence: {vad_confidence:.2f}")
+                logger.info(f"[ConvOrch]    ├─ Audio duration: {duration_ms:.0f}ms")
+                logger.info(f"[ConvOrch]    └─ Frame count: {last_frame_count}")
+                
+                # 🔥 PHASE 14 FIX: Reject audio with low VAD confidence
+                # VAD < 0.5 indicates mostly noise/silence, not actual speech
+                MIN_VAD_CONFIDENCE = 0.5
+                if vad_confidence < MIN_VAD_CONFIDENCE:
+                    logger.warning(f"[ConvOrch] 🔇 Insufficient voice activity detected!")
+                    logger.warning(f"[ConvOrch]    ├─ VAD: {vad_confidence:.2f} < {MIN_VAD_CONFIDENCE} (noise/silence detected)")
+                    logger.warning(f"[ConvOrch]    ├─ Audio size: {len(audio)} bytes")
+                    logger.warning(f"[ConvOrch]    └─ Likely background noise after TTS, discarding and resuming listening")
+                    
+                    # Clear buffer and resume listening instead of sending noise to STT
+                    stt_session.audio_buffer.clear()
+                    
+                    # Reset state to restart listening for actual speech
+                    last_frame_time = None
+                    last_frame_count = 0
+                    utterance_start = time.time()
+                    
+                    logger.info(f"[ConvOrch] 🔄 Resuming listening for actual caller speech...")
+                    continue  # Resume listening loop
+                
+                logger.info(f"[ConvOrch] ✅ Voice activity confirmed (VAD: {vad_confidence:.2f})")
                 
                 # Clear buffer for next utterance
                 stt_session.audio_buffer.clear()
