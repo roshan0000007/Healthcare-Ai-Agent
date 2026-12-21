@@ -140,10 +140,19 @@ class AudioBuffer:
         
         Returns:
             Total duration in milliseconds
+        
+        🔥 FIX: Correct duration calculation for 16-bit PCM audio
+        - Each sample = 2 bytes (16-bit) PER CHANNEL
+        - For mono: 1 sample = 2 bytes
+        - For stereo: 1 sample = 4 bytes (2 channels * 2 bytes each)
+        
+        Formula: duration_ms = total_bytes / (sample_rate * channels * 2 bytes/sample) * 1000ms
+        Simplified: duration_ms = (total_bytes * 1000) / (sample_rate * channels * 2)
         """
         total_bytes = sum(len(f.audio_data) for f in self.frames)
+        # 🔥 FIX: Correct calculation - bytes per millisecond = (sample_rate * channels * 2 bytes) / 1000
         bytes_per_ms = (sample_rate * channels * 2) / 1000
-        return total_bytes / bytes_per_ms if bytes_per_ms > 0 else 0
+        return (total_bytes * 1000) / (sample_rate * channels * 2) if sample_rate > 0 and channels > 0 else 0
     
     def get_buffer_level(self) -> float:
         """Get buffer fill level as percentage

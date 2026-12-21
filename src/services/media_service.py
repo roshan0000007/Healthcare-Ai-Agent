@@ -267,6 +267,12 @@ class MediaSession:
         PHASE 2 FIX: Enforce language selection gating - only queue frames after DTMF digit selects language
         PHASE 3 FIX: Queue frames to STT manager (not AudioSession) for transcription
         
+        🔥 FIX: CRITICAL - Queue ALL frames without energy gating during listening phase
+        - Previously: Frames with energy < 0.001 were SKIPPED (dropped completely)
+        - Issue: This prevented low-energy caller speech from reaching buffer
+        - Solution: Queue all frames to buffer; let STT preprocessing/VAD handle noise filtering
+        - Benefit: Caller audio no longer lost to premature filtering
+        
         Args:
             pcm_frame: 16-bit PCM frame (320 bytes = 20ms @ 8kHz)
         """
@@ -288,39 +294,25 @@ class MediaSession:
             from ..stt import get_stt_manager
             stt_manager = get_stt_manager()
             
-            # 🔥 FIX #1: Adaptive silence detection - prevent dropping valid speech
-            # Calculate frame energy (RMS of samples)
-            try:
-                import numpy as np
-                frame_array = np.frombuffer(pcm_frame, dtype=np.int16).astype(np.float32) / 32768.0
-                energy = np.sqrt(np.mean(frame_array ** 2)) if len(frame_array) > 0 else 0
-                
-                # 🔥 CRITICAL: Lenient silence threshold to avoid dropping valid speech
-                # - Very quiet speech: energy ~0.001-0.01
-                # - Normal speech: energy ~0.02-0.1
-                # - Loud speech: energy > 0.1
-                # - Pure silence: energy < 0.001
-                # Threshold 0.001 (normalized): Only skip absolute silence/background noise
-                SILENCE_THRESHOLD = 0.001
-                
-                if energy < SILENCE_THRESHOLD:
-                    # True silence - skip to avoid buffer bloat
-                    logger.debug(f"[RTP-RX] 🔇 Skipping true silence frame (energy={energy:.6f}, threshold={SILENCE_THRESHOLD})")
-                    return  # Skip silence frame, don't queue to STT
-                else:
-                    # Has some audio (even if quiet) - queue it for processing
-                    logger.debug(f"[RTP-RX] 📊 Queuing frame with energy={energy:.6f} (threshold={SILENCE_THRESHOLD})")
-                    
-            except Exception as e:
-                logger.debug(f"[RTP-RX] Could not calculate energy: {e}, processing frame anyway (lenient approach)")
+            # 🔥 CRITICAL FIX: Queue ALL frames without premature filtering
+            # Previous bug: Frames with energy < 0.001 were silently SKIPPED
+            # This caused valid caller speech to be lost if it was recorded at lower amplitude
+            # 
+            # NEW: Queue all frames to buffer.  Filtering happens later in STT preprocessing:
+            # 1. Noise cancellation pipeline (bandpass filter, spectral subtraction)
+            # 2. VAD (voice activity detection) with pre-roll buffer
+            # 3. Confidence gating (reject low-confidence transcriptions)
+            #
+            # This ensures no caller audio is lost during frame reception
             
             if stt_manager:
                 success = stt_manager.add_audio_frame(self.call_id, pcm_frame)
                 if success:
-                    logger.debug(f"[RTP-RX] ✓ Frame {self.frames_received} queued to STT")
                     self.frames_received += 1
+                    if self.frames_received % 50 == 0:  # Log periodically
+                        logger.debug(f"[RTP-RX] ✓ Frame {self.frames_received} queued to STT buffer")
                 else:
-                    logger.warning(f"[RTP-RX] ⚠️  Failed to queue frame to STT")
+                    logger.warning(f"[RTP-RX] ⚠️  Failed to queue frame to STT (buffer may be full)")
             else:
                 logger.warning(f"[RTP-RX] ⚠️  STT manager not available for {self.call_id}")
         

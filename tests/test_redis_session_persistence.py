@@ -316,7 +316,7 @@ class TestBookingStatePersistence:
         assert retrieved['total_items'] == 2
 
 
-class TestSessionManager Integration:
+class TestSessionManagerIntegration:
     """Integration tests for session manager"""
     
     def test_ttl_parameter_accepted(self):
