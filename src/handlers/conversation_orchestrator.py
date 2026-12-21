@@ -212,6 +212,7 @@ async def start_conversation_orchestrator(call_id: str, language: str = "en") ->
                     )
                     continue
                 
+                # 🔥 ENHANCED: Reject background noise more aggressively
                 if not stt_result or not stt_result.strip():
                     logger.warning(f"[ConvOrch] ⚠️  Empty transcription")
                     logger.warning(f"[ConvOrch]    ├─ Audio size: {len(utterance_audio)} bytes")
@@ -220,6 +221,37 @@ async def start_conversation_orchestrator(call_id: str, language: str = "en") ->
                     
                     await receptionist._synthesize_and_send(
                         "I didn't catch that. Could you please speak a bit louder or repeat?",
+                        purpose="repeat_prompt"
+                    )
+                    continue
+                
+                # 🔥 NEW: Check if transcription is likely background noise/gibberish
+                # Common background noise patterns that shouldn't be accepted
+                gibberish_patterns = [
+                    'uh', 'ah', 'mm', 'hm', 'um', 'erm', 'hmm',  # Filler sounds
+                    'hello hello', 'hello hello hello',  # Echo/repetition
+                    '[inaudible]', 'inaudible', 'background',  # STT markers
+                    '...', '…', '♪', '♫',  # Non-speech markers
+                ]
+                
+                # Check if stt_result is VERY short or just gibberish
+                stt_lower = stt_result.lower().strip()
+                is_likely_noise = (
+                    len(stt_result) <= 2 or  # Single or 2-char sounds like "uh", "ah"
+                    stt_lower in gibberish_patterns or
+                    any(stt_lower == pattern for pattern in gibberish_patterns) or
+                    all(c.lower() in 'aeiouhmn ' for c in stt_result)  # Only vowels/hums
+                )
+                
+                if is_likely_noise and stt_confidence < 0.9:
+                    logger.warning(f"[ConvOrch] 🚫 REJECTED: Likely background noise/gibberish")
+                    logger.warning(f"[ConvOrch]    ├─ Text: '{stt_result}'")
+                    logger.warning(f"[ConvOrch]    ├─ Confidence: {stt_confidence:.2f}")
+                    logger.warning(f"[ConvOrch]    ├─ Likely gibberish: {is_likely_noise}")
+                    logger.warning(f"[ConvOrch]    └─ Asking caller to repeat...")
+                    
+                    await receptionist._synthesize_and_send(
+                        "I think there's background noise. Can you please speak clearly?",
                         purpose="repeat_prompt"
                     )
                     continue

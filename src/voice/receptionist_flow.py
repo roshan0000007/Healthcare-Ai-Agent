@@ -1104,16 +1104,36 @@ class ReceptionistFlow:
                 logger.info(f"[ReceptionistFlow]    ├─ Gender: {self.patient_gender}")
                 logger.info(f"[ReceptionistFlow]    └─ Phone: {self.patient_phone}")
                 
-                # 🔥 FIX: Ensure phone is set (get from session or extract from call_id or use placeholder)
+                # 🔥 FIX: Ensure phone is set - GET FROM CALL SESSION (most authoritative source)
                 if not self.patient_phone:
-                    # Try to get from session data
-                    if self.session_data and self.session_data.get('patient_phone'):
+                    # Try to get from call session first (most authoritative)
+                    try:
+                        from ..session_manager import get_call_session
+                        call_session = get_call_session(self.call_id)
+                        if call_session and hasattr(call_session, '_custom_data') and call_session._custom_data:
+                            custom_phone = call_session._custom_data.get('caller_number')
+                            if custom_phone and custom_phone != "unknown":
+                                self.patient_phone = custom_phone
+                                logger.info(f"[ReceptionistFlow] ✅ Retrieved ACTUAL caller phone from call_session: {self.patient_phone}")
+                        
+                        # Also try direct attribute
+                        if not self.patient_phone and hasattr(call_session, 'caller_number'):
+                            self.patient_phone = call_session.caller_number
+                            logger.info(f"[ReceptionistFlow] ✅ Retrieved phone from call_session.caller_number: {self.patient_phone}")
+                    except Exception as e:
+                        logger.warning(f"[ReceptionistFlow] ⚠️  Could not get phone from call_session: {e}")
+                    
+                    # Fallback: Try session_data
+                    if not self.patient_phone and self.session_data and self.session_data.get('patient_phone'):
                         self.patient_phone = self.session_data['patient_phone']
                         logger.info(f"[ReceptionistFlow] ✅ Retrieved phone from session_data: {self.patient_phone}")
-                    else:
-                        # Use placeholder - in production this should come from call metadata
-                        logger.warning(f"[ReceptionistFlow] ⚠️  Phone number not set! Using placeholder.")
-                        self.patient_phone = "+919999999999"  # Placeholder - will be updated from call_id
+                    
+                    # Last resort: Use placeholder
+                    if not self.patient_phone:
+                        logger.warning(f"[ReceptionistFlow] ⚠️  Phone number not found anywhere! Using placeholder.")
+                        self.patient_phone = "+919999999999"  # Placeholder
+                
+                logger.info(f"[ReceptionistFlow]    ├─ Using phone: {self.patient_phone} for DB save")
                 
                 # 🔥 SAVE TO DATABASE
                 logger.info(f"[ReceptionistFlow] 💾 Creating patient record in database...")

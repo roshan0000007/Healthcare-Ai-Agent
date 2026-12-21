@@ -419,6 +419,28 @@ class STTProcessor:
                     logger.warning(f"[STTProcessor]    Rejecting as invalid result")
                     return None
                 
+                # 🔥 NEW: Reject likely background noise/gibberish
+                text_lower = text.lower().strip()
+                gibberish_patterns = [
+                    'uh', 'ah', 'mm', 'hm', 'um', 'erm', 'hmm',
+                    'hello hello', 'hello hello hello',
+                    '[inaudible]', 'inaudible',
+                ]
+                
+                is_gibberish = (
+                    len(text) <= 2 or  # Very short
+                    text_lower in gibberish_patterns or
+                    all(c.lower() in 'aeiouhmn ' for c in text)  # Only vowels
+                )
+                
+                if is_gibberish and confidence < 0.85:
+                    logger.warning(f"[STTProcessor] ❌ Sarvam returned GIBBERISH/BACKGROUND NOISE")
+                    logger.warning(f"[STTProcessor]    ├─ Text: '{text}'")
+                    logger.warning(f"[STTProcessor]    ├─ Confidence: {confidence:.2f}")
+                    logger.warning(f"[STTProcessor]    ├─ Length: {len(text)} chars")
+                    logger.warning(f"[STTProcessor]    └─ Rejecting as background noise/gibberish")
+                    return None
+                
                 result = STTResult(
                     text=text,
                     confidence=confidence,
