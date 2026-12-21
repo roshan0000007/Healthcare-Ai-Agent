@@ -1,0 +1,232 @@
+╔════════════════════════════════════════════════════════════════════════════════╗
+║              KRISP AI VOICE ISOLATION - QUICK START GUIDE                      ║
+╚════════════════════════════════════════════════════════════════════════════════╝
+
+WHAT KRISP DOES:
+✅ Removes background noise (AC, traffic, machinery, construction)
+✅ Removes secondary speakers (doctors, nurses, background conversations)
+✅ Isolates ONLY caller's voice for accurate transcription
+✅ 250ms processing latency (acceptable for healthcare)
+✅ Works as PRIMARY filter BEFORE local preprocessing
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+QUICK SETUP (5 MINUTES):
+
+1. GET API KEY
+   ├─ Go to https://www.krisp.ai
+   ├─ Sign up (free tier available: 500-1000 min/month)
+   ├─ Dashboard → API Keys
+   └─ Copy your API key
+
+2. UPDATE .env FILE
+   ├─ Open d:\Apollo Healthcare\.env
+   ├─ Find: KRISP_API_KEY=
+   ├─ Replace with: KRISP_API_KEY=your_key_here
+   ├─ Find: KRISP_ENABLED=false
+   ├─ Replace with: KRISP_ENABLED=true
+   └─ Save file
+
+3. RESTART APPLICATION
+   ├─ Stop: Ctrl+C (stop current process)
+   ├─ Start: python main.py
+   └─ Wait for startup
+
+4. VERIFY KRISP IS RUNNING
+   ├─ Look for: "[Krisp] ✅ Voice isolator configured and ready"
+   ├─ Look for: "[Krisp] 🎙️ Voice isolator ready and available"
+   └─ If not found: Check KRISP_API_KEY spelling
+
+5. TEST IT
+   ├─ Make a test call
+   ├─ Speak in noisy environment (or have background noise)
+   ├─ Listen for clean transcription
+   ├─ Check logs for: "[STTProcessor] 🎙️ KRISP VOICE ISOLATION"
+   └─ Success! Background noise removed!
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+.env SETTINGS (Optimized for Healthcare):
+
+[KRISP CONFIGURATION]
+
+KRISP_API_KEY=                           # 👈 SET THIS (from https://www.krisp.ai)
+KRISP_ENABLED=true                       # Enable voice isolation
+
+KRISP_NOISE_LEVEL=maximum                # Remove ALL background noise
+KRISP_VOICE_REMOVAL_LEVEL=maximum        # Remove ALL secondary speakers
+KRISP_QUALITY_MODE=best                  # Highest quality (accuracy first)
+
+KRISP_TIMEOUT_MS=250                     # 250ms processing time
+KRISP_FALLBACK_STRATEGY=local            # Fallback to local if Krisp times out
+
+KRISP_DEBUG_LOGGING=false                # false for production, true for testing
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+HOW IT WORKS:
+
+RTP Audio (from caller, includes background noise & secondary speakers)
+         ↓
+    [KRISP AI - PRIMARY FILTER]
+    ├─ Removes background noise ❌ AC, traffic, machinery
+    ├─ Removes secondary voices ❌ Doctors, nurses, conversations
+    └─ Isolates ONLY caller's voice ✅
+         ↓
+    [LOCAL PREPROCESSING - SECONDARY FILTER]
+    ├─ Gate filter (remove residual noise)
+    ├─ Spectral subtraction (fine-tune frequencies)
+    └─ VAD (confirm speech present)
+         ↓
+    [SARVAM STT]
+    ├─ Resample to 16kHz
+    ├─ Create WAV format
+    └─ Transcribe with high confidence
+         ↓
+    PERFECT TRANSCRIPTION! ✅
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+LOG MESSAGES (What to Look For):
+
+✅ WORKING CORRECTLY:
+   [Krisp] ✅ Voice isolator configured and ready
+   [STTProcessor] 🎙️ KRISP VOICE ISOLATION (Primary Filter)
+   [STTProcessor]    ├─ Background noise removed (noise_level=maximum)
+   [STTProcessor]    ├─ Secondary voices removed (voice_removal=maximum)
+   [STTProcessor]    ├─ Quality mode: best
+   [STTProcessor]    ├─ Input: 3200 bytes
+   [STTProcessor]    └─ Output: 3100 bytes (Krisp cleaned)
+
+⚠️ TIMEOUT (Fallback to local pipeline):
+   [STTProcessor] ⏱️ Krisp timeout (>250ms), falling back to local pipeline
+   
+   This is OK! Krisp timed out, so using local filter instead.
+   Not ideal but still works. Consider:
+   - Internet slower than expected
+   - Increasing KRISP_TIMEOUT_MS to 350
+
+❌ NOT WORKING:
+   [Krisp] ❌ API key not configured - voice isolation disabled
+   
+   Fix: Update .env with correct KRISP_API_KEY
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+SETTINGS EXPLAINED:
+
+KRISP_NOISE_LEVEL (noise suppression strength)
+├─ low:      Keep some background (not recommended for healthcare)
+├─ medium:   Balanced noise removal
+├─ high:     Aggressive noise removal
+└─ maximum:  Remove ALL background noise ← USE THIS FOR HEALTHCARE
+
+KRISP_VOICE_REMOVAL_LEVEL (secondary voice suppression)
+├─ low:      Keep background speakers (bad for healthcare)
+├─ medium:   Some voice removal
+├─ high:     Aggressive voice removal
+└─ maximum:  Remove ALL secondary speakers ← USE THIS FOR HEALTHCARE
+
+KRISP_QUALITY_MODE (quality vs speed trade-off)
+├─ fast:     Faster (~150ms) but lower quality (not recommended)
+├─ balanced: Medium (~250ms), medium quality
+└─ best:     Slower (~350ms) but highest quality ← USE THIS FOR HEALTHCARE
+
+KRISP_TIMEOUT_MS (how long to wait for Krisp)
+├─ 100ms:    Too short, will always timeout
+├─ 250ms:    Good balance (matches audio buffer = 20ms frames)
+└─ 350ms:    Safe if internet is slower
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+BEFORE vs AFTER:
+
+BEFORE (without Krisp):
+  Patient: "I need a checkup for my diabetes"
+  Doctor in background: "Get me the diabetes file"
+  
+  Transcription result: "I need a checkup for my diabetes get me the diabetes file"
+  LLM confused: "Patient said GET ME THE FILE?"
+  → Wrong booking, angry customer
+
+AFTER (with Krisp):
+  Patient: "I need a checkup for my diabetes"
+  Doctor in background: "Get me the diabetes file"
+  
+  Krisp removes secondary voice + background noise
+  ↓
+  Perfect transcription: "I need a checkup for my diabetes"
+  LLM happy: "Patient wants diabetes checkup!"
+  → Correct booking, satisfied customer ✅
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+TROUBLESHOOTING:
+
+Problem:              Logs show:                      Fix:
+────────────────────────────────────────────────────────────────
+API key error         "API key not configured"        Set KRISP_API_KEY in .env
+Not enabled           "Voice isolator not available"  Set KRISP_ENABLED=true
+Always timing out     "Krisp timeout" repeatedly      Increase KRISP_TIMEOUT_MS
+Removes caller voice  Caller sounds faint             Reduce VOICE_REMOVAL_LEVEL to "high"
+Still hears noise     Background loud in transcript   Set NOISE_LEVEL to "maximum"
+No internet           Connection errors               Use local fallback (normal)
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+TESTING:
+
+Option 1: Automated Test Script
+  $ python scripts/test_krisp_integration.py
+  Expected: ✅ All tests pass
+
+Option 2: Live Call Test (Recommended)
+  1. Call the system
+  2. Have background conversation or noise
+  3. Say: "I need a diabetes checkup"
+  4. Check logs for Krisp processing
+  5. Verify transcription is clean (no background)
+  6. SUCCESS if only your voice was transcribed! ✅
+
+Option 3: Enable Debug Logging (Advanced)
+  Set in .env: KRISP_DEBUG_LOGGING=true
+  Restart app
+  Call system
+  Logs show: [Krisp] 📤 Sending... [Krisp] 📥 Received...
+  Set back to: KRISP_DEBUG_LOGGING=false when done
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+GETTING API KEY:
+
+Step 1: Visit https://www.krisp.ai
+Step 2: Click "Sign Up" (free tier available)
+Step 3: Create account with email
+Step 4: Dashboard → API Keys (or Settings → Credentials)
+Step 5: "Create New API Key" or "Generate Key"
+Step 6: Copy the key (looks like: xxxxxxxxxxxxxxxxxxxxxxxxxxxx)
+Step 7: Paste into .env: KRISP_API_KEY=xxxxx
+Step 8: Save and restart
+
+Free Tier: 500-1000 minutes/month (enough for testing)
+Paid Tier: Starting at $9.99/month for unlimited
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+NEXT STEPS:
+
+1. ✅ Get Krisp API key (5 min)
+2. ✅ Update .env (1 min)
+3. ✅ Restart app (1 min)
+4. ✅ Test with live calls (5-10 min)
+5. ✅ Monitor logs (ongoing)
+6. ✅ Deploy to production (when ready)
+
+TOTAL TIME: ~20 minutes to production-ready voice isolation! 🚀
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+For detailed guide, see: KRISP_AI_SETUP_GUIDE.md
+For troubleshooting, see: TRANSCRIPTION_FIX_SUMMARY.md
+
+Updated: December 21, 2024

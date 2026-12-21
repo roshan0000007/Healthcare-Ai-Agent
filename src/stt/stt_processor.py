@@ -212,7 +212,37 @@ class STTProcessor:
             
             logger.info(f"[STTProcessor] Processing buffer: {len(audio_data)} bytes, {audio_buffer.get_frame_count()} frames @ 8kHz")
             
-            # 🔥 USE PRE-INITIALIZED PIPELINE (or create on-demand if not provided)
+            # 🔥 PHASE 1: KRISP AI VOICE ISOLATION (PRIMARY FILTER - RUNS FIRST)
+            # Krisp removes background noise and secondary voices BEFORE local preprocessing
+            # This is critical for healthcare: removes doctors/nurses in background, office noise, traffic, etc.
+            krisp_isolator = None
+            try:
+                from src.stt.krisp_voice_isolation import get_krisp_isolator
+                krisp_isolator = get_krisp_isolator()
+            except Exception as e:
+                logger.debug(f"[STTProcessor] Krisp import failed: {e}")
+            
+            if krisp_isolator and krisp_isolator.available:
+                try:
+                    # Krisp works on 8kHz audio (direct from RTP buffer)
+                    cleaned_audio, krisp_success = krisp_isolator.isolate(audio_data, sample_rate=8000)
+                    if krisp_success:
+                        logger.info(f"[STTProcessor] 🎙️ KRISP VOICE ISOLATION (Primary Filter)")
+                        logger.info(f"[STTProcessor]    ├─ Background noise removed (noise_level=maximum)")
+                        logger.info(f"[STTProcessor]    ├─ Secondary voices removed (voice_removal=maximum)")
+                        logger.info(f"[STTProcessor]    ├─ Quality mode: best")
+                        logger.info(f"[STTProcessor]    ├─ Input: {len(audio_data)} bytes")
+                        logger.info(f"[STTProcessor]    └─ Output: {len(cleaned_audio)} bytes (Krisp cleaned)")
+                        audio_data = cleaned_audio  # Use Krisp-cleaned audio as input to noise pipeline
+                    else:
+                        logger.debug(f"[STTProcessor] ℹ️ Krisp isolation not needed (fallback: will use local pipeline)")
+                except Exception as e:
+                    logger.warning(f"[STTProcessor] ⚠️ Krisp isolation error: {e}, continuing with local preprocessing")
+            else:
+                logger.debug(f"[STTProcessor] ℹ️ Krisp not available/configured, using local noise cancellation only")
+            
+            # 🔥 PHASE 2: LOCAL NOISE CANCELLATION (SECONDARY FILTER - AFTER KRISP)
+            # Apply local preprocessing after Krisp for additional refinement
             if self.noise_pipeline:
                 # Use singleton pipeline (cached, no overhead)
                 noise_pipeline = self.noise_pipeline
@@ -232,32 +262,13 @@ class STTProcessor:
             # 🔥 CRITICAL FIX: Pass sample_rate=8000 (from buffer/RTP input)
             processed_audio, noise_stats = noise_pipeline.process(audio_data, sample_rate=8000)
             
-            logger.info(f"[STTProcessor] 🎙️ Noise cancellation for buffer @ 8kHz:")
+            logger.info(f"[STTProcessor] 🎙️ Local noise cancellation for buffer @ 8kHz:")
             logger.info(f"[STTProcessor]    ├─ Has Speech: {noise_stats.get('has_speech', True)}")
             logger.info(f"[STTProcessor]    ├─ VAD Confidence: {noise_stats.get('vad_confidence', 1.0):.2f}")
             logger.info(f"[STTProcessor]    └─ Compression: {noise_stats.get('compression_ratio', 1.0):.2f}x")
             
-            # 🎙️ NEW: Apply Krisp voice isolation for professional background noise/voice removal
-            krisp_isolator = None
-            try:
-                from src.stt.krisp_voice_isolation import get_krisp_isolator
-                krisp_isolator = get_krisp_isolator()
-            except Exception as e:
-                logger.debug(f"[STTProcessor] Krisp import failed: {e}")
-            
-            if krisp_isolator and krisp_isolator.available:
-                try:
-                    # Krisp works on 8kHz audio before VAD (since processed_audio is still 8kHz at this point)
-                    cleaned_audio, krisp_success = krisp_isolator.isolate(processed_audio, sample_rate=8000)
-                    if krisp_success:
-                        logger.info(f"[STTProcessor] 🎙️ Krisp voice isolation applied successfully")
-                        logger.info(f"[STTProcessor]    ├─ Input: {len(processed_audio)} bytes")
-                        logger.info(f"[STTProcessor]    ├─ Output: {len(cleaned_audio)} bytes")
-                        processed_audio = cleaned_audio
-                    else:
-                        logger.debug(f"[STTProcessor] ℹ️ Krisp isolation skipped (not needed or fallback)")
-                except Exception as e:
-                    logger.warning(f"[STTProcessor] ⚠️ Krisp isolation error: {e}, continuing with local preprocessing")
+            # NOTE: Krisp is called in PHASE 1 above (before this local pipeline)
+            # No need to call Krisp again here
             
             # Process with appropriate provider
             return await self.process_audio(processed_audio)
