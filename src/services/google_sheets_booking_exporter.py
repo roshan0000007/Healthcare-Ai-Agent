@@ -182,8 +182,19 @@ class GoogleSheetsBookingExporter:
         Returns:
             True if export successful, False otherwise
         """
+        # First try direct gspread write (most reliable)
+        try:
+            success = self._write_to_sheet_direct(booking_data, allow_partial)
+            if success:
+                logger.info(f"[GSheetsExport] ✅ Successfully exported directly to Google Sheets")
+                return True
+        except Exception as e:
+            logger.warning(f"[GSheetsExport] ⚠️  Direct write failed: {str(e)}")
+            # Fall through to webhook
+        
+        # Fallback to webhook if direct write not available or failed
         if not self.webhook_url:
-            logger.warning(f"[GSheetsExport] ⚠️  No webhook URL configured - skipping export")
+            logger.warning(f"[GSheetsExport] ⚠️  No webhook URL configured and direct write unavailable - skipping export")
             return False
         
         # Validate required fields (8 columns) - skip if allow_partial is True
@@ -203,7 +214,7 @@ class GoogleSheetsBookingExporter:
             payload = self._prepare_payload(booking_data, allow_partial=allow_partial)
             
             export_mode = "partial" if allow_partial else "complete"
-            logger.info(f"[GSheetsExport] 📤 Exporting booking to Google Sheets ({export_mode} mode, 8 columns)")
+            logger.info(f"[GSheetsExport] 📤 Exporting booking to Google Sheets via webhook ({export_mode} mode, 8 columns)")
             logger.info(f"[GSheetsExport]    ├─ Booking Ref: {booking_data.get('booking_ref')}")
             logger.info(f"[GSheetsExport]    ├─ Patient: {booking_data.get('patient_name', 'N/A')}")
             logger.info(f"[GSheetsExport]    ├─ Service: {booking_data.get('service_name', 'N/A')}")
@@ -227,6 +238,94 @@ class GoogleSheetsBookingExporter:
             logger.error(f"[GSheetsExport]    Booking Ref: {booking_data.get('booking_ref')}")
             import traceback
             logger.error(f"[GSheetsExport]    Traceback: {traceback.format_exc()}")
+            return False
+    
+    def _write_to_sheet_direct(self, booking_data: Dict[str, Any], allow_partial: bool = False) -> bool:
+        """
+        Write directly to Google Sheets using gspread library.
+        This is more reliable than webhook approach.
+        
+        Args:
+            booking_data: Booking data to write
+            allow_partial: If True, write even with missing fields
+        
+        Returns:
+            True if successful, False otherwise
+        """
+        try:
+            import gspread
+            from google.oauth2.service_account import Credentials
+        except ImportError:
+            logger.warning("[GSheetsExport] ⚠️  gspread or google-auth not installed, skipping direct write")
+            logger.warning("[GSheetsExport]    Install with: pip install gspread google-auth-oauthlib")
+            return False
+        
+        try:
+            creds_file = os.getenv('GOOGLE_APPLICATION_CREDENTIALS')
+            sheet_id = os.getenv('GOOGLE_SHEET_ID')
+            tab_name = os.getenv('GOOGLE_SHEET_TAB', 'Apollo_healthcare')
+            
+            if not creds_file or not sheet_id:
+                logger.warning("[GSheetsExport] ⚠️  Missing credentials or sheet ID for direct write")
+                return False
+            
+            if not os.path.exists(creds_file):
+                logger.warning(f"[GSheetsExport] ⚠️  Credentials file not found: {creds_file}")
+                logger.warning(f"[GSheetsExport]    Checked: {os.path.abspath(creds_file)}")
+                return False
+            
+            # Validate fields
+            if not allow_partial:
+                missing = self._validate_required_fields(booking_data)
+                if missing:
+                    logger.error(f"[GSheetsExport] ❌ Missing required fields: {missing}")
+                    return False
+            
+            logger.info("[GSheetsExport] 🔗 Writing directly to Google Sheets via gspread...")
+            logger.info(f"[GSheetsExport]    ├─ Credentials: {creds_file}")
+            logger.info(f"[GSheetsExport]    ├─ Sheet ID: {sheet_id}")
+            logger.info(f"[GSheetsExport]    ├─ Tab: {tab_name}")
+            logger.info(f"[GSheetsExport]    └─ Booking Ref: {booking_data.get('booking_ref')}")
+            
+            # Authenticate
+            credentials = Credentials.from_service_account_file(
+                creds_file,
+                scopes=['https://www.googleapis.com/auth/spreadsheets']
+            )
+            
+            gc = gspread.authorize(credentials)
+            spreadsheet = gc.open_by_key(sheet_id)
+            
+            # Get or create worksheet
+            try:
+                worksheet = spreadsheet.worksheet(tab_name)
+                logger.info(f"[GSheetsExport]    ✓ Found tab: {tab_name}")
+            except gspread.exceptions.WorksheetNotFound:
+                logger.info(f"[GSheetsExport]    ✓ Creating tab: {tab_name}")
+                worksheet = spreadsheet.add_worksheet(title=tab_name, rows=1000, cols=50)
+            
+            # Prepare row data in correct column order
+            row_data = []
+            for field_name in self.REQUIRED_FIELDS:
+                value = booking_data.get(field_name)
+                if value is None:
+                    value = '' if allow_partial else 'N/A'
+                row_data.append(str(value))
+            
+            # Append row to sheet
+            logger.info(f"[GSheetsExport] 📝 Appending row with 8 columns...")
+            worksheet.append_row(row_data, table_range="A1")
+            
+            logger.info(f"[GSheetsExport] ✅ Row appended successfully")
+            for idx, (field, value) in enumerate(zip(self.REQUIRED_FIELDS, row_data), 1):
+                logger.info(f"[GSheetsExport]    {idx}. {field}: {str(value)[:50]}")
+            
+            return True
+        
+        except Exception as e:
+            logger.error(f"[GSheetsExport] ❌ Direct write failed: {str(e)}")
+            import traceback
+            logger.error(f"[GSheetsExport]    {traceback.format_exc()}")
             return False
     
     def _validate_required_fields(self, booking_data: Dict[str, Any]) -> List[str]:
