@@ -101,6 +101,15 @@ async def start_conversation_orchestrator(call_id: str, language: str = "en") ->
         # Create sessions
         tts_manager.create_session(call_id, language=language)
         
+        # 🔥 PART 5 FIX: Initialize noise floor measurement during greeting
+        from ..core.noise_floor_meter import get_or_create_noise_floor_meter
+        from ..config import KRISP_ENABLED
+        
+        noise_floor_meter = get_or_create_noise_floor_meter(call_id)
+        noise_floor_meter.start_measurement(measurement_duration_ms=2000, krisp_enabled=KRISP_ENABLED)
+        
+        logger.info(f"[ConvOrch] 📊 Noise floor measurement started during greeting playback")
+        
         # 🔥 FIX: Pass session_data with patient lookup results to receptionist
         receptionist = ReceptionistFlow(call_id, language, tenant_id=1, session_data=session_data)
         
@@ -629,8 +638,9 @@ async def _wait_for_complete_utterance(call_id: str, stt_manager, min_speech_ms:
         logger.info(f"[ConvOrch]    ├─ Min speech: {min_speech_ms}ms")
         logger.info(f"[ConvOrch]    ├─ Silence timeout: {silence_timeout_ms}ms (between words/sentences)")
         logger.info(f"[ConvOrch]    ├─ Max duration: {max_utterance_ms}ms (safety fallback)")
-        logger.info(f"[ConvOrch]    ├─ Pre-roll buffer: 200ms (to preserve speech start)")
-        logger.info(f"[ConvOrch]    └─ Strategy: Accumulate audio until {silence_timeout_ms}ms of silence detected")
+        logger.info(f"[ConvOrch]    ├─ Pre-roll buffer: 300ms (to preserve speech start)")
+        logger.info(f"[ConvOrch]    ├─ Post-VAD validation: Reject if VAD confidence < 0.5 (noise/silence)")
+        logger.info(f"[ConvOrch]    └─ Strategy: VAD-driven silence detection + voice activity validation")
         
         while True:
             await asyncio.sleep(0.1)  # Poll every 100ms
@@ -695,6 +705,50 @@ async def _wait_for_complete_utterance(call_id: str, stt_manager, min_speech_ms:
                 logger.info(f"[ConvOrch]    ├─ Audio duration: {duration_ms:.0f}ms")
                 logger.info(f"[ConvOrch]    └─ Frame count: {last_frame_count}")
                 
+                # 🔥 PHASE 15 FIX: Noise floor gate - enforce VAD>=0.6 AND RMS>=floor*3
+                from ..core.noise_floor_meter import get_or_create_noise_floor_meter
+                
+                noise_floor_meter = get_or_create_noise_floor_meter(call_id)
+                
+                # Calculate RMS energy of utterance
+                try:
+                    import numpy as np
+                    pcm_data = np.frombuffer(audio, dtype=np.int16).astype(np.float32) / 32768.0
+                    rms_energy = np.sqrt(np.mean(pcm_data ** 2))
+                except:
+                    rms_energy = 0.0
+                
+                # Check speaker gate
+                gate_decision = noise_floor_meter.should_accept_utterance(rms_energy, vad_confidence)
+                
+                logger.info(f"[NoiseFloor] 🔊 Speaker gate check:")
+                logger.info(f"[NoiseFloor]    ├─ RMS energy: {gate_decision['rms']:.4f}")
+                logger.info(f"[NoiseFloor]    ├─ VAD confidence: {gate_decision['vad']:.2f}")
+                logger.info(f"[NoiseFloor]    ├─ Baseline threshold: {gate_decision['threshold']:.4f}")
+                logger.info(f"[NoiseFloor]    ├─ Baseline (10th percentile): {gate_decision['baseline']:.4f}")
+                logger.info(f"[NoiseFloor]    ├─ Gates passed: {', '.join(gate_decision['gates_passed']) if gate_decision['gates_passed'] else 'none'}")
+                logger.info(f"[NoiseFloor]    ├─ Gates failed: {', '.join(gate_decision['gates_failed']) if gate_decision['gates_failed'] else 'none'}")
+                logger.info(f"[NoiseFloor]    └─ Decision: {gate_decision['decision'].upper()}")
+                
+                # 🔥 PHASE 15 FIX: Reject utterance if speaker gate fails
+                if gate_decision['decision'] == 'reject':
+                    logger.warning(f"[ConvOrch] 🔇 Utterance rejected by speaker gate!")
+                    logger.warning(f"[ConvOrch]    ├─ Reason: {gate_decision['reason']}")
+                    logger.warning(f"[ConvOrch]    ├─ Audio size: {len(audio)} bytes")
+                    logger.warning(f"[ConvOrch]    ├─ Duration: {duration_ms:.0f}ms")
+                    logger.warning(f"[ConvOrch]    └─ Likely background noise/silence, discarding and resuming listening")
+                    
+                    # Clear buffer and resume listening
+                    stt_session.audio_buffer.clear()
+                    
+                    # Reset state to restart listening for actual speech
+                    last_frame_time = None
+                    last_frame_count = 0
+                    utterance_start = time.time()
+                    
+                    logger.info(f"[ConvOrch] 🔄 Resuming listening for actual speaker audio...")
+                    continue  # Resume listening loop
+                
                 # 🔥 PHASE 14 FIX: Reject audio with low VAD confidence
                 # VAD < 0.5 indicates mostly noise/silence, not actual speech
                 MIN_VAD_CONFIDENCE = 0.5
@@ -733,6 +787,34 @@ async def _wait_for_complete_utterance(call_id: str, stt_manager, min_speech_ms:
                 logger.info(f"[ConvOrch]    ├─ Silence detected: {silence_duration_ms:.0f}ms (threshold: {silence_timeout_ms}ms)")
                 logger.info(f"[ConvOrch]    ├─ Audio size: {len(audio)} bytes")
                 logger.info(f"[ConvOrch]    └─ Frame count: {last_frame_count}")
+                
+                # 🔥 PART 6 FIX: Quality gate - reject utterances < 300ms (minimum speech threshold)
+                MIN_UTTERANCE_DURATION_MS = 300
+                if duration_ms < MIN_UTTERANCE_DURATION_MS:
+                    logger.warning(f"[ConvOrch] ⏱️ Utterance TOO SHORT - quality gate REJECTED")
+                    logger.warning(f"[ConvOrch]    ├─ Duration: {duration_ms:.0f}ms (minimum: {MIN_UTTERANCE_DURATION_MS}ms)")
+                    logger.warning(f"[ConvOrch]    ├─ Audio size: {len(audio)} bytes")
+                    logger.warning(f"[ConvOrch]    ├─ Frame count: {last_frame_count}")
+                    logger.warning(f"[ConvOrch]    └─ Likely noise/click/unvoiced sound, discarding and resuming listening")
+                    
+                    # Clear buffer and resume listening
+                    stt_session.audio_buffer.clear()
+                    
+                    # Reset state to restart listening
+                    last_frame_time = None
+                    last_frame_count = 0
+                    utterance_start = time.time()
+                    
+                    logger.info(f"[ConvOrch] 🔄 Resuming listening for longer utterances...")
+                    continue  # Resume listening loop
+                
+                # 🔥 PART 3 FIX: Log segmentation details
+                logger.info(f"[VAD] 📊 Utterance segmentation:")
+                logger.info(f"[VAD]    ├─ Speech duration: {duration_ms:.0f}ms (min: {min_speech_ms}ms)")
+                logger.info(f"[VAD]    ├─ Silence duration: {silence_duration_ms:.0f}ms (timeout: {silence_timeout_ms}ms)")
+                logger.info(f"[VAD]    ├─ Total frames: {last_frame_count}")
+                logger.info(f"[VAD]    ├─ Audio bytes: {len(audio)}")
+                logger.info(f"[VAD]    └─ Sample rate: 8000Hz (from RTP)")
                 
                 return audio
             

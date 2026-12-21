@@ -10,6 +10,7 @@ from typing import Optional, Dict, Any, List
 from dataclasses import dataclass
 from datetime import datetime
 import socket
+import time
 
 logger = logging.getLogger(__name__)
 
@@ -266,6 +267,7 @@ class MediaSession:
         
         PHASE 2 FIX: Enforce language selection gating - only queue frames after DTMF digit selects language
         PHASE 3 FIX: Queue frames to STT manager (not AudioSession) for transcription
+        PHASE 4 FIX: Echo guard - drop frames during TTS playback echo window
         
         🔥 FIX: CRITICAL - Queue ALL frames without energy gating during listening phase
         - Previously: Frames with energy < 0.001 were SKIPPED (dropped completely)
@@ -273,12 +275,18 @@ class MediaSession:
         - Solution: Queue all frames to buffer; let STT preprocessing/VAD handle noise filtering
         - Benefit: Caller audio no longer lost to premature filtering
         
+        🔥 PHASE 4 FIX: Echo guard prevents TTS leakage
+        - After TTS playback, RTP may contain echo for 300ms
+        - Analyze frame energy and drop suspected echo frames
+        - Log energy ratio for debugging TTS leakage patterns
+        
         Args:
             pcm_frame: 16-bit PCM frame (320 bytes = 20ms @ 8kHz)
         """
         try:
             # Import AudioSession here to avoid circular imports
             from ..voice.audio_session import get_audio_session
+            from ..core.echo_guard import get_or_create_echo_guard
             
             # PHASE 2: Check language gating first
             audio_session = await get_audio_session(self.call_id)
@@ -288,6 +296,12 @@ class MediaSession:
                     return  # Drop frame, don't queue to STT
             else:
                 logger.warning(f"[RTP-RX] ⚠️  No audio session for {self.call_id}, frame dropped")
+                return
+            
+            # 🔥 PHASE 4 FIX: Echo guard check - drop frames during TTS echo window
+            echo_guard = get_or_create_echo_guard(self.call_id)
+            if echo_guard.should_drop_frame(self.call_id, pcm_frame, sample_rate=8000):
+                # Frame dropped due to echo detection
                 return
             
             # PHASE 3 FIX: Queue frame to STT manager for transcription
@@ -583,6 +597,22 @@ class MediaSession:
                 self.last_activity = datetime.utcnow()
                 logger.info(f"[RTP-TX] ✅ Successfully sent {transmitted_frames} frames")
                 logger.info(f"[RTP-TX]    Total frames sent in session: {self.frames_sent}")
+                
+                # 🔥 PHASE 4 FIX: Mark TTS end for echo guard
+                from ..core.echo_guard import get_or_create_echo_guard
+                echo_guard = get_or_create_echo_guard(self.call_id)
+                
+                # Calculate TTS duration from frames
+                tts_duration_ms = transmitted_frames * 20  # 20ms per frame @ 8kHz
+                
+                # Mark TTS end time for echo guard
+                echo_guard.mark_tts_end(
+                    response_id=self.call_id,
+                    tts_end_ms=time.time(),
+                    duration_ms=tts_duration_ms
+                )
+                
+                logger.info(f"[EchoGuard] 🎙️ TTS transmission marked: {tts_duration_ms:.0f}ms audio sent")
                 
                 # 🔥 PHASE 9 FIX: Minimal wait for natural conversation flow
                 # Instead of waiting for COMPLETE playback (26-30 seconds!), just wait for initial transmission + minimal buffer

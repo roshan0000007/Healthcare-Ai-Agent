@@ -419,38 +419,48 @@ class NoiseCancellationPipeline:
     
     def process(self, audio_data: bytes, sample_rate: int = 8000) -> Tuple[bytes, Dict[str, Any]]:
         """
-        Process audio through complete preprocessing pipeline.
+        Process audio through complete preprocessing pipeline @ 8kHz.
         
-        Pipeline:
+        🔥 CRITICAL FIX: NO INTERNAL RESAMPLING
+        - Input: 8kHz PCM16 from RTP
+        - Output: 8kHz PCM16 (same sample rate)
+        - Resampling happens ONCE at STT boundary (stt_processor.py)
+        
+        Pipeline stages (all @ 8kHz):
         1. Bandpass filter (300 Hz – 3400 Hz)
-        2. Spectral subtraction
-        3. Energy gate
-        4. VAD with pre-roll buffer
-        5. Resample 8kHz → 16kHz
-        6. RMS normalization
+        2. Spectral subtraction (noise floor removal)
+        3. Energy gate (silence detection)
+        4. VAD with pre-roll buffer (voice activity)
+        5. RMS normalization (level consistency)
         
         Args:
             audio_data: Audio bytes (PCM16, @ 8kHz from RTP)
-            sample_rate: Sample rate (default 8000 Hz)
+            sample_rate: Sample rate (must be 8000, default 8000 Hz)
         
         Returns:
-            (processed_audio_bytes, stats_dict)
+            (processed_audio_bytes @ 8kHz, stats_dict)
         """
         start_time = time.time()
         
         try:
+            # 🔥 FIX: Verify input sample rate is 8kHz
+            if sample_rate != 8000:
+                logger.warning(f"[NoiseCancellation] ⚠️ Input sample rate is {sample_rate}Hz, expected 8000Hz")
+                logger.warning(f"[NoiseCancellation]    └─ Resampling will happen at STT boundary, not here")
+            
             # Convert bytes to numpy float32 array (-1.0 to 1.0)
             audio_int16 = np.frombuffer(audio_data, dtype=np.int16).astype(np.float32) / 32768.0
             
             # Input stats
             input_frames = len(audio_int16)
+            input_bytes = len(audio_data)
             
-            logger.debug(f"[NoiseCancellation] 📥 Input: {len(audio_data)} bytes, {input_frames} samples @ {sample_rate}Hz")
+            logger.debug(f"[NoiseCancellation] 📥 Input: {input_bytes} bytes, {input_frames} samples @ {sample_rate}Hz")
             
-            # Stage 1: Bandpass filter
+            # Stage 1: Bandpass filter (8kHz passband)
             audio = self._apply_bandpass_filter(audio_int16)
             
-            # Stage 1b: 🔥 NEW - Aggressive high-pass filter to remove background voices
+            # Stage 1b: Aggressive high-pass filter to remove background voices
             if self.aggressive_highpass_sos is not None and SCIPY_AVAILABLE:
                 audio = signal.sosfilt(self.aggressive_highpass_sos, audio)
                 logger.debug(f"[NoiseCancellation] ✅ Aggressive high-pass filter applied (350Hz)")
@@ -461,7 +471,7 @@ class NoiseCancellationPipeline:
             # Stage 3: Energy gate
             audio = self._apply_energy_gate(audio)
             
-            # Stage 4: VAD with pre-roll buffer
+            # Stage 4: VAD with pre-roll buffer (working @ 8kHz)
             # Process in 20ms frames (160 samples @ 8kHz)
             frame_size = 160
             output_audio = []
@@ -499,19 +509,26 @@ class NoiseCancellationPipeline:
                     if len(self.pre_roll_buffer) > self.pre_roll_frames * frame_size:
                         self.pre_roll_buffer = self.pre_roll_buffer[-(self.pre_roll_frames * frame_size):]
             
-            # Convert back to numpy array
+            # Convert back to numpy array (still @ 8kHz)
             if output_audio:
                 output_array = np.array(output_audio, dtype=np.float32)
             else:
                 output_array = audio  # Fallback if VAD removed everything
             
-            # Stage 5: Resample 8kHz → 16kHz
-            resampled = self._resample_8khz_to_16khz(output_array)
+            # 🔥 FIX: NO RESAMPLING HERE - removed _resample_8khz_to_16khz() call
+            # Resampling happens at STT boundary in stt_processor.py
             
-            # Stage 6: RMS normalization
-            normalized = self._normalize_rms(resampled, target_dbfs=self.target_dbfs)
+            # Stage 5: RMS normalization (@ 8kHz, same sample count)
+            normalized = self._normalize_rms(output_array, target_dbfs=self.target_dbfs)
             
-            # Convert back to 16-bit PCM bytes
+            # 🔥 VERIFY: Output sample count equals input
+            output_samples = len(normalized)
+            if output_samples != input_frames:
+                logger.warning(f"[NoiseCancellation] ⚠️ Output sample count mismatch!")
+                logger.warning(f"[NoiseCancellation]    ├─ Input: {input_frames} samples @ 8kHz")
+                logger.warning(f"[NoiseCancellation]    └─ Output: {output_samples} samples (expected same)")
+            
+            # Convert back to 16-bit PCM bytes (@ 8kHz)
             output_int16 = np.clip(normalized * 32768, -32768, 32767).astype(np.int16)
             output_bytes = output_int16.tobytes()
             

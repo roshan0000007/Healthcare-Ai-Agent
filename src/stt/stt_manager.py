@@ -167,6 +167,8 @@ class STTManager:
     def add_audio_frame(self, call_id: str, audio_data: bytes, sequence_id: str = None) -> bool:
         """Add audio frame to call session
         
+        🔥 PART 5 FIX: Collect RMS samples for noise floor measurement during greeting
+        
         Args:
             call_id: Unique call identifier
             audio_data: Audio bytes
@@ -183,6 +185,24 @@ class STTManager:
         if not session.audio_buffer:
             logger.warning(f"[STTManager] No audio buffer for {call_id}")
             return False
+        
+        # 🔥 PART 5 FIX: Collect RMS samples for noise floor measurement
+        try:
+            from ..core.noise_floor_meter import get_or_create_noise_floor_meter
+            import numpy as np
+            
+            noise_floor_meter = get_or_create_noise_floor_meter(call_id)
+            
+            if noise_floor_meter.state.is_measuring:
+                # Calculate RMS energy of this frame
+                pcm_data = np.frombuffer(audio_data, dtype=np.int16).astype(np.float32) / 32768.0
+                rms_energy = np.sqrt(np.mean(pcm_data ** 2))
+                
+                # Add sample to measurement
+                noise_floor_meter.add_rms_sample(rms_energy)
+        
+        except Exception as e:
+            logger.warning(f"[STTManager] ⚠️ Error collecting noise floor sample: {e}")
         
         # Add to buffer
         success = session.audio_buffer.add_frame(audio_data, sequence_id)

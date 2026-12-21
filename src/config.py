@@ -7,6 +7,23 @@ from pathlib import Path
 load_dotenv()
 
 # ============================================================
+# AUDIO SAMPLE RATE CONSTANTS (Single Source of Truth)
+# ============================================================
+# 🔥 CRITICAL: These constants define the audio path sample rates.
+# DO NOT CHANGE without understanding the full audio pipeline.
+#
+# RTP_SAMPLE_RATE: Asterisk ExternalMedia µ-law 8kHz
+# STT_SAMPLE_RATE: Sarvam saaras:v3 accepts 16kHz
+# TTS_SAMPLE_RATE: Sarvam TTS output (read from WAV header, typically 22050Hz)
+#
+# Every function handling PCM must declare its input rate explicitly.
+# Resample exactly once at the STT input boundary (8kHz → 16kHz).
+
+RTP_SAMPLE_RATE = 8000      # Asterisk ExternalMedia µ-law from RTP
+STT_SAMPLE_RATE = 16000     # Sarvam saaras:v3 STT input
+TTS_SAMPLE_RATE = 22050     # Sarvam TTS output (expected, may vary by model)
+
+# ============================================================
 # APPLICATION SETTINGS
 # ============================================================
 APP_NAME = os.getenv('APP_NAME', 'AI Agent')

@@ -267,10 +267,10 @@ class STTProcessor:
     async def _process_sarvam(self, audio_data: bytes, language: Optional[str] = None) -> Optional[STTResult]:
         """Process audio using Sarvam API
         
-        🔥 CRITICAL FIX: Audio preprocessing pipeline already resamples 8kHz → 16kHz
-        - If audio came through process_buffer() → preprocessing pipeline → process_audio()
-        - Then audio_data is ALREADY 16kHz and should NOT be resampled again
-        - Direct process_audio() calls may have 8kHz audio that needs resampling
+        🔥 CRITICAL FIX: Single resampling point
+        - Input is 8kHz PCM16 from RTP (via noise pipeline or direct)
+        - Resample exactly once to 16kHz for Sarvam
+        - Log [AudioPath] with sample rates to verify
         
         Sarvam STT API (saaras:v3) requires:
         - 16kHz PCM16 mono audio
@@ -278,7 +278,8 @@ class STTProcessor:
         - Optimal for Hindi/English/Bengali transcription
         
         Args:
-            audio_data: Audio bytes (PCM16 @ 16kHz from preprocessing, or @ 8kHz if direct call)
+            audio_data: Audio bytes (PCM16 @ 8kHz from RTP)
+            language: Optional language code
         
         Returns:
             STTResult or None
@@ -287,88 +288,100 @@ class STTProcessor:
         import time
         import io
         import wave
+        import numpy as np
+        from ..config import RTP_SAMPLE_RATE, STT_SAMPLE_RATE
         
         try:
             start_time = time.time()
             
-            logger.info(f"[STTProcessor] 🎙️ Input audio: {len(audio_data)} bytes (source: unclear if 8kHz or 16kHz)")
+            if not audio_data or len(audio_data) == 0:
+                logger.warning(f"[STTProcessor] ⚠️ Empty audio data received, cannot process")
+                return None
             
-            wav_bytes = None  # Initialize before try block
+            # 🔥 PART 1: Convert bytes to samples for resampling
+            samples_8khz = np.frombuffer(audio_data, dtype=np.int16).astype(np.float32) / 32768.0
+            samples_in = len(samples_8khz)
             
+            logger.info(f"[AudioPath] STT input stage:")
+            logger.info(f"[AudioPath]    ├─ Input audio: {len(audio_data)} bytes @ {RTP_SAMPLE_RATE}kHz")
+            logger.info(f"[AudioPath]    ├─ Samples: {samples_in} @ {RTP_SAMPLE_RATE}kHz")
+            
+            # 🔥 PART 2: Resample 8kHz → 16kHz (the ONLY resampling point)
+            # Use linear interpolation for simplicity and speed
             try:
-                # 🔥 FIX: Check if audio needs resampling
-                # If audio came through preprocessing pipeline, it's already 16kHz
-                # For safety, we'll assume preprocessing provides 16kHz and skip resampling
-                # If direct call with 8kHz, the WAV headers will work anyway (Sarvam may auto-detect)
+                from scipy import signal
+                resampler = signal.resample_poly(1, 2, 1)  # Upsample by factor of 2 (8→16kHz)
+                samples_16khz = signal.resample_poly(samples_8khz, 2, 1)
+                samples_out = len(samples_16khz)
+                expected_ratio = STT_SAMPLE_RATE / RTP_SAMPLE_RATE  # Should be 2.0
+                actual_ratio = samples_out / samples_in
                 
-                if not audio_data or len(audio_data) == 0:
-                    logger.warning(f"[STTProcessor] ⚠️ Empty audio data received, cannot process")
-                    return None
+                logger.info(f"[AudioPath]    ├─ Resampling: {RTP_SAMPLE_RATE}kHz → {STT_SAMPLE_RATE}kHz")
+                logger.info(f"[AudioPath]    ├─ Expected ratio: {expected_ratio:.2f}x")
+                logger.info(f"[AudioPath]    ├─ Actual samples: {samples_out} @ {STT_SAMPLE_RATE}kHz")
+                logger.info(f"[AudioPath]    ├─ Actual ratio: {actual_ratio:.2f}x")
                 
-                logger.info(f"[STTProcessor] 📊 Audio preprocessing pipeline already resampled to 16kHz")
-                logger.info(f"[STTProcessor]    Skipping redundant resampling, using audio as-is")
+                if abs(actual_ratio - expected_ratio) > 0.05:
+                    logger.warning(f"[AudioPath] ⚠️ Resampling ratio mismatch: expected {expected_ratio:.2f}x, got {actual_ratio:.2f}x")
                 
-                # Create WAV wrapper for audio (assume 16kHz from preprocessing)
-                wav_buffer = io.BytesIO()
+            except ImportError:
+                # Fallback: simple linear interpolation if scipy not available
+                logger.warning(f"[AudioPath] ⚠️ scipy not available, using simple linear interpolation")
+                samples_16khz = np.interp(
+                    np.arange(samples_in * 2) / 2,
+                    np.arange(samples_in),
+                    samples_8khz
+                )
+                samples_out = len(samples_16khz)
+                actual_ratio = samples_out / samples_in
+                logger.info(f"[AudioPath]    └─ Fallback resample: {samples_out} samples, ratio={actual_ratio:.2f}x")
+            
+            # 🔥 PART 3: Convert resampled audio back to int16 bytes
+            samples_16khz_clipped = np.clip(samples_16khz, -1.0, 1.0)  # Clip to [-1, 1]
+            audio_data_16khz = (samples_16khz_clipped * 32767).astype(np.int16).tobytes()
+            
+            logger.info(f"[AudioPath]    └─ Output: {len(audio_data_16khz)} bytes @ {STT_SAMPLE_RATE}kHz")
+            
+            # 🔥 PART 4: Create WAV wrapper with explicit 16kHz header
+            wav_buffer = io.BytesIO()
+            try:
                 with wave.open(wav_buffer, 'wb') as wav_file:
-                    wav_file.setnchannels(1)           # Mono
-                    wav_file.setsampwidth(2)           # 16-bit
-                    wav_file.setframerate(16000)       # 16kHz (preprocessed output)
-                    wav_file.writeframes(audio_data)
+                    wav_file.setnchannels(1)                 # Mono
+                    wav_file.setsampwidth(2)                 # 16-bit PCM
+                    wav_file.setframerate(STT_SAMPLE_RATE)   # 16kHz
+                    wav_file.writeframes(audio_data_16khz)
                 
                 wav_bytes = wav_buffer.getvalue()
-                logger.info(f"[STTProcessor] ✅ Created WAV wrapper: {len(wav_bytes)} bytes, 16-bit mono @ 16kHz")
+                logger.info(f"[STTProcessor] ✅ Created WAV wrapper: {len(wav_bytes)} bytes, 16-bit mono @ {STT_SAMPLE_RATE}kHz")
                 
-            except Exception as resample_error:
-                logger.error(f"[STTProcessor] ❌ WAV wrapper creation failed: {resample_error}")
-                logger.warning(f"[STTProcessor] ⚠️ Attempting fallback with original audio")
-                
-                try:
-                    if audio_data and len(audio_data) > 0:
-                        wav_buffer = io.BytesIO()
-                        with wave.open(wav_buffer, 'wb') as wav_file:
-                            wav_file.setnchannels(1)
-                            wav_file.setsampwidth(2)
-                            wav_file.setframerate(8000)  # Assume 8kHz fallback
-                            wav_file.writeframes(audio_data)
-                        wav_bytes = wav_buffer.getvalue()
-                        logger.warning(f"[STTProcessor] ✅ Fallback WAV created @ 8kHz")
-                    else:
-                        logger.error(f"[STTProcessor] ❌ No audio data available")
-                        return None
-                except Exception as wav_error:
-                    logger.error(f"[STTProcessor] ❌ Fallback WAV creation also failed: {wav_error}")
-                    return None
+            except Exception as wav_error:
+                logger.error(f"[STTProcessor] ❌ WAV wrapper creation failed: {wav_error}")
+                return None
             
-            # Encode audio to base64
+            # 🔥 PART 5: Call Sarvam API
             audio_base64 = base64.b64encode(wav_bytes).decode('utf-8')
             
-            # 🔥 FIX: Use multipart/form-data with file upload, NOT JSON
             url = "https://api.sarvam.ai/speech-to-text"
             headers = {
                 "Authorization": f"Bearer {self.config.api_key}",
-                # DO NOT set Content-Type - aiohttp will set it automatically with boundary
             }
             
-            # Prepare multipart form data (Sarvam API requires this format)
+            # Prepare multipart form data
             data = aiohttp.FormData()
             data.add_field("model", self.config.model)
-            # 🔥 FIX: Use provided language parameter, not hardcoded config.language
             language_code = self._map_language_code(language or self.config.language)
             data.add_field("language_code", language_code)
             data.add_field("prompt", "")
-            
-            # Add file field (Sarvam API expects "file" field with actual audio bytes)
-            # This is the CRITICAL FIX - must be "file" field with binary data, not "audio"
             data.add_field('file',
                           io.BytesIO(wav_bytes),
                           filename='audio.wav',
                           content_type='audio/wav')
             
-            logger.info(f"[STTProcessor] 📤 Calling Sarvam API: model={self.config.model}, language={self.config.language}, format=WAV @ 16kHz")
-            logger.info(f"[STTProcessor]    Using multipart/form-data with 'file' field (NOT JSON)")
+            logger.info(f"[STTProcessor] 📤 Calling Sarvam API: model={self.config.model}, language={language_code}")
+            logger.info(f"[STTProcessor]    ├─ Audio: {len(audio_data_16khz)} bytes @ 16kHz")
+            logger.info(f"[STTProcessor]    └─ Using multipart/form-data with 'file' field")
             
-            # Make request with multipart form data
+            # Make request
             async with self.session.post(url, data=data, headers=headers, timeout=aiohttp.ClientTimeout(self.config.timeout_seconds)) as response:
                 if response.status != 200:
                     error_text = await response.text()
@@ -379,44 +392,42 @@ class STTProcessor:
                 
                 # Extract result
                 text = data_resp.get('transcript', '').strip()
-                
-                # 🔥 CRITICAL FIX: Handle confidence properly
-                # Sarvam may return confidence in different formats:
-                # 1. Float 0-1 (ideal)
-                # 2. Percentage 0-100 (need to normalize)
-                # 3. Missing/None (default to 0.8)
-                # 4. Zero (Sarvam bug - use 0.8 as default for valid transcriptions)
                 confidence = data_resp.get('confidence')
                 
-                logger.debug(f"[STTProcessor] 📊 Raw confidence from Sarvam: {confidence} (type: {type(confidence).__name__})")
-                
+                # Handle confidence
                 if confidence is None:
-                    # Confidence not provided, use moderate default
                     confidence = 0.8
-                    logger.debug(f"[STTProcessor] ℹ️ Confidence not provided by Sarvam, using default: 0.8")
                 elif isinstance(confidence, (int, float)):
                     confidence = float(confidence)
-                    # 🔥 FIX: Handle zero confidence (Sarvam API bug where confidence is not computed)
-                    # For valid transcriptions, treat zero confidence as unknown and use 0.8 default
                     if confidence == 0 and text:
-                        logger.warning(f"[STTProcessor] ⚠️ Sarvam returned zero confidence for valid transcription, using default: 0.8")
                         confidence = 0.8
-                    # Normalize if percentage (0-100)
                     elif confidence > 1.0:
                         confidence = confidence / 100.0
-                        logger.debug(f"[STTProcessor] 📊 Normalized confidence from percentage: {data_resp.get('confidence')}% → {confidence:.2f}")
                 else:
-                    # Can't parse confidence
                     confidence = 0.8
-                    logger.warning(f"[STTProcessor] ⚠️ Could not parse confidence type {type(confidence).__name__}: {confidence}, using default: 0.8")
                 
                 processing_time = (time.time() - start_time) * 1000
                 
-                # 🔥 FIX: Reject empty transcriptions from Sarvam API
+                # Reject empty transcriptions
                 if not text or not text.strip():
-                    logger.warning(f"[STTProcessor] ❌ Sarvam returned EMPTY transcription (confidence: {confidence})")
-                    logger.warning(f"[STTProcessor]    Likely causes: Audio too quiet, too noisy, or invalid audio format")
-                    logger.warning(f"[STTProcessor]    Rejecting as invalid result")
+                    logger.warning(f"[STTProcessor] ❌ Sarvam returned EMPTY transcription")
+                    logger.warning(f"[STTProcessor]    Audio stats:")
+                    logger.warning(f"[STTProcessor]    ├─ Duration: {len(audio_data_16khz) / STT_SAMPLE_RATE / 2:.0f}ms (16kHz PCM)")
+                    logger.warning(f"[STTProcessor]    ├─ Bytes: {len(audio_data_16khz)}")
+                    
+                    # Calculate RMS energy
+                    try:
+                        import numpy as np
+                        samples = np.frombuffer(audio_data_16khz, dtype=np.int16).astype(np.float32) / 32768.0
+                        rms_energy = np.sqrt(np.mean(samples ** 2))
+                        peak_energy = np.max(np.abs(samples))
+                        logger.warning(f"[STTProcessor]    ├─ RMS energy: {rms_energy:.4f}")
+                        logger.warning(f"[STTProcessor]    ├─ Peak energy: {peak_energy:.4f}")
+                    except:
+                        pass
+                    
+                    logger.warning(f"[STTProcessor]    ├─ Likely causes: Audio too quiet, too noisy, or invalid audio format")
+                    logger.warning(f"[STTProcessor]    └─ Rejecting as invalid result")
                     return None
                 
                 # 🔥 NEW: Reject likely background noise/gibberish

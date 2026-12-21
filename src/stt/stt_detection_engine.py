@@ -123,78 +123,87 @@ class CallerVoiceIsolator:
         sample_rate: int = 8000
     ) -> float:
         """
-        Estimate Voice Activity Detection (VAD) confidence from audio characteristics.
+        Detect Voice Activity Detection (VAD) confidence from real audio analysis.
         
-        🔥 FIX #5: Added audio-level analysis for better caller voice isolation
-        - If raw audio frames provided, analyze energy and spectral characteristics
-        - Otherwise fall back to transcript heuristics
+        🔥 PART 2 FIX: Use real VAD instead of hardcoded 0.50/0.85
+        - If audio_data provided, use VADDetector for real probability
+        - Fallback to transcript heuristics if audio not available
         
         Args:
-            audio_frames: Optional raw audio frames for analysis
-            transcript: Transcribed text
+            audio_frames: Optional raw audio frames (not used, kept for compatibility)
+            transcript: Transcribed text (for fallback heuristics)
             language: Language code
-            audio_data: Optional raw audio bytes for spectral analysis
+            audio_data: Raw audio bytes for real VAD analysis
             sample_rate: Sample rate of audio (default: 8000 Hz)
             
         Returns:
             VAD confidence (0-1), where 1.0 = definitely speech, 0.0 = definitely noise
         """
         
+        # 🔥 PART 2: Use real VADDetector if audio available
+        if audio_data and len(audio_data) > 0:
+            try:
+                from ..stt.vad_detector import VADDetector
+                import numpy as np
+                
+                # Convert bytes to samples
+                audio_array = np.frombuffer(audio_data, dtype=np.int16).astype(np.float32) / 32768.0
+                
+                # Create detector (or reuse singleton if available)
+                try:
+                    from ..stt.vad_detector import get_vad_detector
+                    vad_detector = get_vad_detector()
+                except:
+                    vad_detector = VADDetector(sample_rate=sample_rate)
+                
+                # Process audio in 20ms frames
+                frame_size_samples = sample_rate // 50  # 20ms frame
+                total_confidence = 0.0
+                frame_count = 0
+                
+                for i in range(0, len(audio_array) - frame_size_samples, frame_size_samples):
+                    frame = audio_array[i:i+frame_size_samples]
+                    result = vad_detector.process_frame(frame)
+                    total_confidence += result.probability
+                    frame_count += 1
+                
+                if frame_count > 0:
+                    confidence = total_confidence / frame_count
+                    logger.debug(f"[VAD] 🎤 Real VAD analysis: {frame_count} frames, avg_prob={confidence:.2f}")
+                    return min(1.0, max(0.0, confidence))  # Clamp to [0, 1]
+                
+            except ImportError:
+                logger.debug(f"[VAD] ⚠️ VADDetector not available, using fallback heuristics")
+            except Exception as e:
+                logger.debug(f"[VAD] ⚠️ Real VAD failed: {e}, using fallback heuristics")
+        
+        # 🔥 FALLBACK: Heuristic-based detection
         confidence = 0.5  # Neutral starting point
         
-        # 🔥 FIX #5: Audio-level analysis (if available)
+        # Energy-based detection from audio if available
         if audio_data and len(audio_data) > 0:
             try:
                 import numpy as np
-                
-                # Convert to PCM samples (16-bit)
                 audio_array = np.frombuffer(audio_data, dtype=np.int16).astype(np.float32) / 32768.0
-                
-                # Energy-based detection
                 rms_energy = np.sqrt(np.mean(audio_array ** 2))
                 
-                # Noise floor: energy < 0.001 is typically silence/background
-                # Speech: energy > 0.01 is typical conversational speech
-                # Loud speech: energy > 0.1
-                
+                # Energy thresholds
                 if rms_energy > 0.05:
-                    # Strong signal likely speech
                     confidence += 0.3
                 elif rms_energy > 0.01:
-                    # Moderate signal probably speech
                     confidence += 0.15
                 elif rms_energy > 0.001:
-                    # Weak signal, might be speech
                     confidence += 0.05
-                # else: too quiet, no boost
-                
-                logger.debug(f"[CallerIsolator] 📊 Audio RMS energy: {rms_energy:.6f} (confidence boost: +0.{int((confidence - 0.5) * 100)})")
-                
-                # Spectral analysis: speech has energy in multiple frequency bands
-                # Noise tends to be concentrated in specific frequencies
-                try:
-                    # FFT analysis (simple spectral spread)
-                    fft = np.abs(np.fft.fft(audio_array[:min(len(audio_array), 1024)]))
-                    spectral_spread = np.std(fft)
                     
-                    if spectral_spread > 10:
-                        # Broad spectral distribution typical of speech
-                        confidence += 0.1
-                        logger.debug(f"[CallerIsolator] 📊 Spectral spread: {spectral_spread:.1f} (voice-like)")
-                    elif spectral_spread > 1:
-                        confidence += 0.05
-                except Exception as e:
-                    logger.debug(f"[CallerIsolator] ⚠️  Could not analyze spectrum: {e}")
-                
+                logger.debug(f"[VAD] 📊 Audio RMS: {rms_energy:.6f}, confidence={confidence:.2f}")
             except Exception as e:
-                logger.debug(f"[CallerIsolator] ⚠️  Could not analyze audio data: {e}")
+                logger.debug(f"[VAD] ⚠️ Energy analysis failed: {e}")
         
-        # Transcript-based heuristics (always applied)
-        # Heuristic 1: If transcript has actual words (not just noise)
+        # Transcript-based heuristics
         if len(transcript.split()) >= 2:
-            confidence += 0.2  # Likely real speech
+            confidence += 0.2
         
-        # Heuristic 2: If transcript contains healthcare keywords
+        return min(1.0, max(0.0, confidence))  # Clamp to [0, 1]
         health_keywords = {
             'doctor', 'appointment', 'test', 'blood', 'scan', 'hospital',
             'booking', 'package', 'cost', 'consultation', 'glucose',
