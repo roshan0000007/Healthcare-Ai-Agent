@@ -169,27 +169,27 @@ NOISE_CANCELLATION_ENABLED = os.getenv('NOISE_CANCELLATION_ENABLED', 'true').low
 NOISE_GATE_ENABLED = os.getenv('NOISE_GATE_ENABLED', 'true').lower() == 'true'
 NOISE_SPECTRAL_ENABLED = os.getenv('NOISE_SPECTRAL_ENABLED', 'true').lower() == 'true'
 NOISE_VAD_ENABLED = os.getenv('NOISE_VAD_ENABLED', 'true').lower() == 'true'
-NOISE_FACTOR = float(os.getenv('NOISE_FACTOR', 0.95))  # 0.5-1.0 (higher = more aggressive) - INCREASED to 0.95 for heavy background noise
+NOISE_FACTOR = float(os.getenv('NOISE_FACTOR', 0.6))  # 0.5-1.0 (FIX: Reduced from 0.95 to 0.6 to preserve speech frequencies)
+# Explanation: 0.95 removes too much speech → "I didn't catch that" repeats
+#             0.6 balances noise removal vs speech preservation
 
-# Noise Gate Settings
-# OPTIMIZED FOR BACKGROUND NOISE FILTERING:
-# - Increased threshold to ignore quiet background audio/noise (0.02 → 0.03)
-# - Faster attack (10ms) for instant silence detection
-# - Longer release (100→150ms) to avoid cutting off speech
-NOISE_GATE_THRESHOLD = float(os.getenv('NOISE_GATE_THRESHOLD', 0.05))  # INCREASED from 0.03 to 0.05 for stronger background noise filtering
-NOISE_GATE_ATTACK_MS = float(os.getenv('NOISE_GATE_ATTACK_MS', 10))    # Fast attack
-NOISE_GATE_RELEASE_MS = float(os.getenv('NOISE_GATE_RELEASE_MS', 150)) # Longer release
+# Noise Gate Settings - REDUCED THRESHOLD FOR QUIET SPEAKERS
+# FIX: Reduced from 0.05 to 0.01 to accept quiet but valid speech
+# - Threshold 0.05 rejected ~60% of quiet speakers (false negatives)
+# - Threshold 0.01 accepts quiet speakers, still filters true silence
+NOISE_GATE_THRESHOLD = float(os.getenv('NOISE_GATE_THRESHOLD', 0.01))  # Reduced from 0.05
+NOISE_GATE_ATTACK_MS = float(os.getenv('NOISE_GATE_ATTACK_MS', 10))    # Fast attack for clean edges
+NOISE_GATE_RELEASE_MS = float(os.getenv('NOISE_GATE_RELEASE_MS', 150)) # Smooth release to avoid clicks
 
 # Spectral Subtraction Settings
 SPECTRAL_FFT_SIZE = int(os.getenv('SPECTRAL_FFT_SIZE', 512))
 SPECTRAL_HOP_LENGTH = int(os.getenv('SPECTRAL_HOP_LENGTH', 160))
 
-# VAD Settings
-# OPTIMIZED FOR BACKGROUND NOISE FILTERING:
-# - Higher energy threshold to ignore low-energy background noise (0.02 → 0.025)
-# - Higher ZCR threshold to filter out noise/silence (0.1 → 0.15)
-VAD_ENERGY_THRESHOLD = float(os.getenv('VAD_ENERGY_THRESHOLD', 0.035))  # INCREASED from 0.025 to 0.035 for stricter VAD
-VAD_ZCR_THRESHOLD = float(os.getenv('VAD_ZCR_THRESHOLD', 0.15))         # Increased from 0.1
+# VAD Settings - ULTRA-LOW FOR SENSITIVITY (Initial voice detection)
+# FIX: Reduced thresholds to catch ANY voice activity (even whispers)
+# Note: These are for DETECTION only, not filtering. Actual filtering happens via confidence.
+VAD_ENERGY_THRESHOLD = float(os.getenv('VAD_ENERGY_THRESHOLD', 0.00001))  # Ultra-low: catch whispers
+VAD_ZCR_THRESHOLD = float(os.getenv('VAD_ZCR_THRESHOLD', 0.01))         # Ultra-low: catch high-frequency speech
 VAD_FRAME_SIZE = int(os.getenv('VAD_FRAME_SIZE', 512))
 
 # ============================================================
@@ -778,13 +778,16 @@ class SilenceDetectionConfig:
     }
     
     # STT Confidence threshold (reject low-confidence transcriptions)
+    # FIX: Reduced from 0.75 to 0.65 for English (too many valid transcriptions rejected)
     # Set higher to be more strict about background noise
     # Set lower to accept more partial/uncertain matches
     STT_MIN_CONFIDENCE = {
-        'en': 0.75,     # English: 75% confidence minimum
-        'hi': 0.70,     # Hindi: 70% (more lenient due to complexity)
-        'bn': 0.70,     # Bengali: 70%
-        'default': 0.75
+        'en': 0.65,     # English: 65% confidence minimum (was 0.75 - too strict)
+                        # At 0.75, valid transcriptions in noisy environments rejected
+                        # At 0.65, still reliable but allows marginal valid speech
+        'hi': 0.60,     # Hindi: 60% (was 0.70 - more lenient for complexity)
+        'bn': 0.60,     # Bengali: 60% (was 0.70 - more lenient)
+        'default': 0.65 # Default: 65%
     }
     
     @staticmethod

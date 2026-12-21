@@ -42,7 +42,10 @@ class TranscriptValidator:
     """
     
     # Minimum speech duration in milliseconds
-    MIN_SPEECH_DURATION_MS = 600
+    # FIX: Reduced from 600ms to 300ms to accept single-word responses
+    # 600ms was rejecting 2-3 second responses that had pauses (VAD counted only 400ms of actual speech)
+    # 300ms catches: "Yes", "No", names, etc. while still filtering noise
+    MIN_SPEECH_DURATION_MS = 300  # Reduced from 600
     
     # Keywords that indicate valid speech (from catalog/FAQ)
     VALID_SPEECH_KEYWORDS = {

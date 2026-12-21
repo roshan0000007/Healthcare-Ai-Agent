@@ -109,10 +109,12 @@ class STTProcessor:
             
             logger.info(f"[STTProcessor] 📢 Original audio: {len(audio_data)} bytes @ 8kHz (language: {processing_language})")
             
-            # 🔥 FIX: Pre-STT Audio Validation
-            # 1. Check minimum duration (at least 400ms = 3200 bytes @ 8kHz PCM16)
-            MIN_AUDIO_BYTES = 3200  # 400ms @ 8kHz PCM16 (2 bytes/sample)
-            MIN_RMS_THRESHOLD = 0.005  # Minimum RMS energy to avoid accepting pure silence
+            # 🔥 FIX: Pre-STT Audio Validation - REDUCED THRESHOLDS
+            # 1. Check minimum duration (at least 300ms = 2400 bytes @ 8kHz PCM16)
+            #    Was 400ms (3200 bytes) → rejected "Yes", "No", names like "Deepak"
+            #    Now 300ms (2400 bytes) → allows single-word responses
+            MIN_AUDIO_BYTES = 2400  # 300ms @ 8kHz PCM16 (2 bytes/sample) - reduced from 3200
+            MIN_RMS_THRESHOLD = 0.002  # Allow quieter speakers - reduced from 0.005
             
             if len(audio_data) < MIN_AUDIO_BYTES:
                 logger.warning(f"[STTProcessor] ⚠️  Audio too short for STT processing")

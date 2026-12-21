@@ -789,9 +789,11 @@ async def _wait_for_complete_utterance(call_id: str, stt_manager, min_speech_ms:
                     logger.info(f"[ConvOrch] 🔄 Resuming listening for actual speaker audio...")
                     continue  # Resume listening loop
                 
-                # 🔥 PHASE 14 FIX: Reject audio with low VAD confidence
-                # VAD < 0.5 indicates mostly noise/silence, not actual speech
-                MIN_VAD_CONFIDENCE = 0.5
+                # 🔥 PHASE 14 FIX: Reject audio with low VAD confidence (UPDATED THRESHOLD)
+                # FIX: Reduced from 0.5 to 0.25 to avoid rejecting soft-spoken callers
+                # VAD 0.5 = strict, rejects natural speech with pauses
+                # VAD 0.25 = permissive, catches speech with pauses but filters noise
+                MIN_VAD_CONFIDENCE = 0.25  # Reduced from 0.5
                 if vad_confidence < MIN_VAD_CONFIDENCE:
                     logger.warning(f"[ConvOrch] 🔇 Insufficient voice activity detected!")
                     logger.warning(f"[ConvOrch]    ├─ VAD: {vad_confidence:.2f} < {MIN_VAD_CONFIDENCE} (noise/silence detected)")
