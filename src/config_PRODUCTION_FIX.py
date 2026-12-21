@@ -221,10 +221,10 @@ VAD_FRAME_SIZE = int(os.getenv('VAD_FRAME_SIZE', 512))
 # ============================================================
 # LANGUAGE MODEL (LLM)
 # ============================================================
-LLM_PROVIDER = os.getenv('LLM_PROVIDER', 'groq')
-GROQ_API_KEY = os.getenv('GROQ_API_KEY', '')
-GROQ_MODEL = os.getenv('GROQ_MODEL', 'openai/gpt-oss-20b')
-LLM_API_KEY = os.getenv('LLM_API_KEY', GROQ_API_KEY)
+LLM_PROVIDER = os.getenv('LLM_PROVIDER', 'openai')
+OPENAI_API_KEY = os.getenv('OPENAI_API_KEY', '')
+OPENAI_MODEL = os.getenv('OPENAI_MODEL', 'gpt-4o')
+LLM_API_KEY = os.getenv('LLM_API_KEY', OPENAI_API_KEY)
 LLM_TEMPERATURE = float(os.getenv('LLM_TEMPERATURE', 0.3))
 LLM_MAX_TOKENS = int(os.getenv('LLM_MAX_TOKENS', 256))
 

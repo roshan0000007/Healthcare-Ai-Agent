@@ -38,7 +38,7 @@ load_dotenv()
 required_env_vars = [
     'DB_HOST', 'DB_USER', 'DB_PASSWORD', 'DB_NAME',
     'REDIS_HOST', 'REDIS_PORT',
-    'GROQ_API_KEY',
+    'OPENAI_API_KEY',
     'SARVAM_API_KEY',
 ]
 
@@ -163,7 +163,7 @@ except Exception as e:
 
 try:
     # LLM Service
-    logger.info("✅ LLM Service (Groq) ready")
+    logger.info("✅ LLM Service (OpenAI GPT-4o) ready")
 except Exception as e:
     logger.warning(f"⚠️  LLM Service initialization: {e}")
 
@@ -222,7 +222,7 @@ checks = {
     "MySQL": False,
     "Redis": False,
     "ChromaDB": False,
-    "GROQ": False,
+    "OpenAI": False,
 }
 
 try:
@@ -253,9 +253,9 @@ except:
     pass
 
 try:
-    groq_key = os.getenv('GROQ_API_KEY')
-    if groq_key:
-        checks["GROQ"] = True
+    openai_key = os.getenv('OPENAI_API_KEY')
+    if openai_key:
+        checks["OpenAI"] = True
 except:
     pass
 

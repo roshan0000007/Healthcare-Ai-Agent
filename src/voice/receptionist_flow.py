@@ -2202,7 +2202,7 @@ Use real data provided above. Never make up information."""
                 llm_ms = stage_timers['llm_end_ms'] - stage_timers['llm_start_ms']
                 logger.info(f"[ReceptionistFlow] ⏱️  LATENCY BREAKDOWN:")
                 logger.info(f"[ReceptionistFlow]    ├─ RAG (ChromaDB): {rag_ms}ms")
-                logger.info(f"[ReceptionistFlow]    └─ LLM (Groq): {llm_ms}ms")
+                logger.info(f"[ReceptionistFlow]    └─ LLM (OpenAI GPT-4o): {llm_ms}ms")
                 
                 return ai_response
         

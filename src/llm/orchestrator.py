@@ -5,7 +5,7 @@ LLM Orchestrator - Manages LLM interactions and tool calling with Semantic Searc
 import json
 import logging
 from typing import Dict, List, Optional, Tuple, Any
-from groq import Groq
+from openai import OpenAI
 from src.agent_core import (
     QueryClassifier, TestResolver, KnowledgeRetriever,
     SafetyManager, OutputGuard, CallStateManager
@@ -17,12 +17,12 @@ from src.chromadb_llm_integration import (
     retrieve_from_chromadb, get_chromadb_context_for_llm
 )
 from src.models import db, Test, Package, Booking
-from src.config import GROQ_API_KEY, GROQ_MODEL
+from src.config import OPENAI_API_KEY, OPENAI_MODEL
 from decimal import Decimal
 
 logger = logging.getLogger(__name__)
 
-groq_client = Groq(api_key=GROQ_API_KEY)
+llm_client = OpenAI(api_key=OPENAI_API_KEY)
 
 # 🔥 CHROMADB INITIALIZATION AT MODULE LOAD
 logger.info("[Orchestrator] 🔥 Initializing ChromaDB connection...")
@@ -1447,10 +1447,10 @@ You can provide general healthcare information and guidance:
         # Call LLM with tools
         try:
             logger.info(f"[ConversationManager] 🤖 Calling LLM with {len(messages)} messages (system + history + current)")
-            response = groq_client.chat.completions.create(
-                model=GROQ_MODEL,
+            response = llm_client.chat.completions.create(
+                model=OPENAI_MODEL,
                 messages=messages,
-                # 🔥 REMOVED: system=system_prompt (not valid for Groq)
+                # 🔥 NOTE: OpenAI supports system parameter
                 tools=LLMTools.get_tools_definition(),
                 tool_choice="auto",
                 temperature=0.3,
@@ -1525,8 +1525,8 @@ Please provide a natural, helpful response based on these results. Do NOT call a
                     logger.info(f"[ConversationManager] 🤖 Follow-up LLM call with tool results (NO TOOLS, SIMPLIFIED)")
                     
                     try:
-                        followup_response = groq_client.chat.completions.create(
-                            model=GROQ_MODEL,
+                        followup_response = llm_client.chat.completions.create(
+                            model=OPENAI_MODEL,
                             messages=simplified_messages,
                             # 🔥 CRITICAL: NO tools parameter, NO tool_choice - just text response
                             temperature=0.3,

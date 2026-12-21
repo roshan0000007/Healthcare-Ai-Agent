@@ -5,9 +5,9 @@ Core agent components for the Blood Test Voice Agent
 import json
 import redis
 from typing import Dict, List, Optional, Tuple
-from groq import Groq
+from openai import OpenAI
 from src.models import db, Tenant, Test, TestAlias, Package, Slot, Booking, CallLog, CallTurn, Lead
-from src.config import GROQ_API_KEY, GROQ_MODEL, SAFE_DECLINE_LINES, HANDOFF_LINES, EMERGENCY_KEYWORDS, REDIS_HOST, REDIS_PORT
+from src.config import OPENAI_API_KEY, OPENAI_MODEL, SAFE_DECLINE_LINES, HANDOFF_LINES, EMERGENCY_KEYWORDS, REDIS_HOST, REDIS_PORT
 import logging
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -15,7 +15,7 @@ from decimal import Decimal
 logger = logging.getLogger(__name__)
 
 # Initialize clients
-groq_client = Groq(api_key=GROQ_API_KEY)
+llm_client = OpenAI(api_key=OPENAI_API_KEY)
 
 # Initialize Redis with password if provided
 from src.config import REDIS_PASSWORD
@@ -170,9 +170,9 @@ Respond with JSON: {{"query_type": "...", "confidence": 0.0-1.0}}
 """
         
         try:
-            response = groq_client.chat.completions.create(
+            response = llm_client.chat.completions.create(
+                model=OPENAI_MODEL,
                 messages=[{"role": "user", "content": classification_prompt}],
-                model=GROQ_MODEL,
                 temperature=0.3,
                 max_tokens=200,
             )

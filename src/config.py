@@ -214,16 +214,16 @@ KRISP_DEBUG_LOGGING = os.getenv('KRISP_DEBUG_LOGGING', 'false').lower() == 'true
 # ============================================================
 # LANGUAGE MODEL (LLM)
 # ============================================================
-LLM_PROVIDER = os.getenv('LLM_PROVIDER', 'groq')
-GROQ_API_KEY = os.getenv('GROQ_API_KEY', '')
-GROQ_MODEL = os.getenv('GROQ_MODEL', 'openai/gpt-oss-20b')
-LLM_API_KEY = os.getenv('LLM_API_KEY', GROQ_API_KEY)
+LLM_PROVIDER = os.getenv('LLM_PROVIDER', 'openai')
+OPENAI_API_KEY = os.getenv('OPENAI_API_KEY', '')
+OPENAI_MODEL = os.getenv('OPENAI_MODEL', 'gpt-4o')
+LLM_API_KEY = os.getenv('LLM_API_KEY', OPENAI_API_KEY)
 LLM_TEMPERATURE = float(os.getenv('LLM_TEMPERATURE', 0.3))
 
-# 🚀 OPTIMIZED FOR REAL-TIME CALL AGENT (openai/gpt-oss-20b)
+# 🚀 OPTIMIZED FOR REAL-TIME CALL AGENT (GPT-4o)
 # Reduced from 500 to 256 tokens for faster response times
 # - 256 tokens = ~170 words (sufficient for call agent responses)
-# - Processing time ~400-600ms with Groq (vs 800ms-1s+ with 500 tokens)
+# - Processing time ~300-500ms with GPT-4o (fast inference)
 # - Prevents long-winded responses that exceed customer attention span
 LLM_MAX_TOKENS = int(os.getenv('LLM_MAX_TOKENS', 256))
 

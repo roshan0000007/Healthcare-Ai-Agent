@@ -9,7 +9,7 @@ src/
 ├── models.py                 # SQLAlchemy database models (14 tables)
 ├── agent_core.py             # Core agent components (8 modules)
 ├── vector_db.py              # ChromaDB vector database integration
-├── llm_orchestrator.py       # LLM integration with Groq
+├── llm_orchestrator.py       # LLM integration with OpenAI GPT-4o
 ├── app.py                    # Flask REST API (12 endpoints)
 └── README.md                 # This file
 ```
@@ -24,7 +24,7 @@ Configuration settings and constants:
 - Database connection parameters
 - Redis configuration
 - ChromaDB settings
-- External API keys (Groq, Sarvam)
+- External API keys (OpenAI, Sarvam)
 - Tenant configurations (Apollo, Suraksha)
 - Safety rules (medical decline, emergency keywords)
 
@@ -80,7 +80,7 @@ ChromaDB vector database integration:
 - `safe_replies` - Approved decline messages
 
 ### `llm_orchestrator.py` (350+ lines)
-LLM integration with Groq and conversation management:
+LLM integration with OpenAI GPT-4o and conversation management:
 
 **LLMTools Class:**
 - 5 tool definitions (get_test_price, get_package_info, get_related_tests, check_availability, book_test)
@@ -146,7 +146,7 @@ python test_agent.py
 ```python
 from src.app import app
 from src.models import db, Tenant, Test
-from src.config import GROQ_API_KEY
+from src.config import OPENAI_API_KEY
 from src.agent_core import TenantResolver, BookingEngine
 from src.llm_orchestrator import ConversationManager
 from src.vector_db import VectorDatabase
@@ -159,7 +159,7 @@ Required Python packages (see `requirements.txt`):
 - SQLAlchemy==2.0.23
 - mysql-connector-python==8.2.0
 - chromadb==0.4.24
-- groq==0.4.2
+- openai==1.3.0
 - redis==5.0.1
 - python-dotenv==1.0.0
 
@@ -228,7 +228,7 @@ All endpoints return JSON:
 
 Environment variables (from `.env`):
 - `MYSQL_HOST`, `MYSQL_PORT`, `MYSQL_USER`, `MYSQL_PASSWORD`, `MYSQL_DATABASE`
-- `GROQ_API_KEY`, `GROQ_MODEL`
+- `OPENAI_API_KEY`, `OPENAI_MODEL`
 - `SARVAM_API_KEY`
 - `REDIS_HOST`, `REDIS_PORT`
 - `CHROMADB_HOST`, `CHROMADB_PORT`
@@ -270,9 +270,9 @@ Includes 5 test scenarios and interactive mode.
 - Check SQLALCHEMY_DATABASE_URI
 
 ### LLM Errors
-- Verify GROQ_API_KEY in `.env`
+- Verify OPENAI_API_KEY in `.env`
 - Check internet connection
-- Try different model in GROQ_MODEL
+- Try different model in OPENAI_MODEL
 
 ## Status
 
@@ -287,5 +287,5 @@ Includes 5 test scenarios and interactive mode.
 ---
 
 **Version:** 1.0.0
-**Last Updated:** January 2024
+**Last Updated:** December 2026 (Updated to OpenAI GPT-4o)
 **Status:** Production Ready

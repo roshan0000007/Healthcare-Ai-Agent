@@ -6,7 +6,7 @@
 
 A production-ready AI-powered voice agent for healthcare applications, built with:
 - **Asterisk ARI** - VoIP call control
-- **Groq LLM** - Fast AI responses
+- **OpenAI GPT-4o** - Advanced AI responses
 - **Sarvam STT/TTS** - Multilingual speech (English, Hindi, Bengali)
 - **Redis** - Session management
 - **MySQL** - Call logging
@@ -23,7 +23,7 @@ A production-ready AI-powered voice agent for healthcare applications, built wit
 - Redis running
 - MySQL running
 - Asterisk with ARI enabled
-- API keys: Groq, Sarvam
+- API keys: OpenAI, Sarvam
 
 ### ⚡ 60-Second Setup
 
@@ -133,7 +133,7 @@ python -m pip install --upgrade pip setuptools wheel
 pip install -r requirements.txt
 
 # Verify installation
-python -c "import src; import redis; import groq; print('✅ Dependencies OK')"
+python -c "import src; import redis; import openai; print('✅ Dependencies OK')"
 ```
 
 ### Step 2: Configuration
@@ -164,7 +164,8 @@ RTP_PORT_RANGE=10000-20000
 
 **AI & Speech:**
 ```env
-GROQ_API_KEY=gsk_your_groq_key
+OPENAI_API_KEY=sk-proj-your_openai_key
+OPENAI_MODEL=gpt-4o
 SARVAM_API_KEY=your_sarvam_key
 SARVAM_TTS_SAMPLE_RATE=16000
 ```
@@ -682,7 +683,7 @@ grep ARI_URL .env
 - [ ] Redis running
 - [ ] Firewall rules for RTP port range
 - [ ] Firewall rules for Flask port
-- [ ] API keys set (Groq, Sarvam)
+- [ ] API keys set (OpenAI, Sarvam)
 
 **Verification:**
 - [ ] Run `python scripts/check_ari.py`
@@ -733,7 +734,7 @@ Asterisk PBX
    Speech Recognition (Sarvam STT)
          └─→ Transcribed text sent to LLM
               ↓
-   Language Understanding (Groq LLM)
+   Language Understanding (OpenAI GPT-4o LLM)
          └─→ AI processes intent and generates response
               ↓
    Speech Synthesis (Sarvam TTS)

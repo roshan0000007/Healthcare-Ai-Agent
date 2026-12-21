@@ -15,7 +15,6 @@ class STTProvider(str, Enum):
     GOOGLE = "google"
     AWS = "aws"
     AZURE = "azure"
-    GROQ = "groq"
 
 
 @dataclass

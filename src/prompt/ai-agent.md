@@ -8,7 +8,7 @@ description: Configuration and steering for AI Agent healthcare appointment book
 
 ## Overview
 
-This steering file configures Kiro IDE integration for the AI Agent backend. It enables seamless multi-tenant, multilingual healthcare appointment booking conversations through a unified agent interface powered by Groq LLM and Sarvam speech services.
+This steering file configures Kiro IDE integration for the AI Agent backend. It enables seamless multi-tenant, multilingual healthcare appointment booking conversations through a unified agent interface powered by OpenAI GPT-4o and Sarvam speech services.
 
 ## Quick Start for Kiro Users
 
@@ -76,7 +76,7 @@ src/
 3. **Configure .env**:
    ```bash
    # Edit .env with your credentials
-   GROQ_API_KEY=your_key_from_https://console.groq.com
+   OPENAI_API_KEY=your_key_from_https://platform.openai.com
    SARVAM_API_KEY=your_sarvam_api_key
    MYSQL_PASSWORD=Seatech@123
    ```
@@ -109,9 +109,9 @@ DB_PASSWORD=Seatech@123
 DB_NAME=apolloAi
 
 # LLM (Required)
-LLM_PROVIDER=groq
-GROQ_API_KEY=your_groq_api_key
-GROQ_MODEL=openai/gpt-oss-20b
+LLM_PROVIDER=openai
+OPENAI_API_KEY=your_openai_api_key
+OPENAI_MODEL=gpt-4o
 
 # Speech Services (Required)
 TTS_PROVIDER=sarvam
@@ -523,17 +523,17 @@ mysql -u root -p
 CREATE DATABASE seatechcc;
 ```
 
-### "Groq API key invalid"
+### "OpenAI API key invalid"
 
 **Check:**
-1. Key from https://console.groq.com
+1. Key from https://platform.openai.com/api-keys
 2. Added to .env
 3. No extra spaces or characters
 
 **Fix:**
 ```bash
 # Get key, add to .env:
-GROQ_API_KEY=gsk_your_actual_key
+OPENAI_API_KEY=sk-proj-your_actual_key
 # Restart app
 ```
 
@@ -553,8 +553,8 @@ GROQ_API_KEY=gsk_your_actual_key
 ### "LLM response slow"
 
 **Solutions:**
-1. Check network: `ping api.groq.com`
-2. Try different model: Update GROQ_MODEL in .env
+1. Check network: `ping api.openai.com`
+2. Check OpenAI API status at https://status.openai.com
 3. Add Redis cache: Enable in config
 
 

@@ -186,11 +186,11 @@ class UnifiedIntentRouter:
             # Step 5: Call LLM for structured decision (ROUTING ONLY - NOT RESPONSE GENERATION)
             logger.info(f"[UnifiedRouter] 🤖 Calling LLM for unified decision...")
             try:
-                # 🔥 PHASE 10 FIX: Call Groq LLM directly for routing decision
+                # 🔥 PHASE 10 FIX: Call OpenAI LLM directly for routing decision
                 # Do NOT call ConversationManager here - that causes circular dependency
                 # ConversationManager is for RESPONSE GENERATION, not routing
-                from groq import Groq
-                from ..config import GROQ_API_KEY, GROQ_MODEL
+                from openai import OpenAI
+                from ..config import OPENAI_API_KEY, OPENAI_MODEL
                 
                 # Build history context from conversation
                 history_context = ""
@@ -221,13 +221,13 @@ Respond with ONLY a JSON object (no markdown, no quotes around JSON, no explanat
 }}
 """
                 
-                # Call Groq API directly
-                groq_client = Groq(api_key=GROQ_API_KEY)
+                # Call OpenAI API directly
+                llm_client = OpenAI(api_key=OPENAI_API_KEY)
                 llm_response = ""
                 
                 try:
-                    completion = groq_client.chat.completions.create(
-                        model=GROQ_MODEL or "openai/gpt-oss-20b",
+                    completion = llm_client.chat.completions.create(
+                        model=OPENAI_MODEL or "gpt-4o",
                         messages=[
                             {"role": "user", "content": complete_prompt}
                         ],
@@ -237,8 +237,8 @@ Respond with ONLY a JSON object (no markdown, no quotes around JSON, no explanat
                     )
                     llm_response = completion.choices[0].message.content.strip()
                     logger.info(f"[UnifiedRouter] ✅ LLM response received: {len(llm_response)} chars")
-                except Exception as groq_error:
-                    logger.error(f"[UnifiedRouter] ❌ Groq API call failed: {groq_error}")
+                except Exception as openai_error:
+                    logger.error(f"[UnifiedRouter] ❌ OpenAI API call failed: {openai_error}")
                     # Fallback to safe default
                     llm_response = json.dumps({
                         "intent": "unknown",

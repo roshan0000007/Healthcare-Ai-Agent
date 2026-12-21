@@ -384,5 +384,5 @@ booking_draft: Current booking in progress
 ---
 
 **Version:** 1.0.0
-**Last Updated:** January 2024
+**Last Updated:** December 2026 (Updated to OpenAI GPT-4o)
 **Status:** Production Ready

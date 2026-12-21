@@ -114,14 +114,14 @@ MYSQL_PASSWORD=password
 MYSQL_DATABASE=blood_test_agent
 
 # LLM
-GROQ_API_KEY=your_key
-GROQ_MODEL=mixtral-8x7b-32768
+OPENAI_API_KEY=your_key
+OPENAI_MODEL=gpt-4o
 
 # APIs
 SARVAM_API_KEY=your_key
 
 # Server
-PORT=5000
+PORT=8118
 NODE_ENV=production
 ```
 
@@ -291,8 +291,8 @@ Solution: Check MYSQL_HOST, MYSQL_USER, MYSQL_PASSWORD in .env
 
 ### LLM API Error
 ```
-Error: Invalid Groq API key
-Solution: Verify GROQ_API_KEY in .env from https://console.groq.com
+Error: Invalid OpenAI API key
+Solution: Verify OPENAI_API_KEY in .env from https://platform.openai.com/api-keys
 ```
 
 ### Booking Creation Failed
@@ -365,5 +365,5 @@ For issues:
 
 - **Skill Version:** 1.0.0
 - **Backend Version:** 1.0.0
-- **Last Updated:** January 2024
+- **Updated:** December 2026 (OpenAI GPT-4o)
 - **Status:** Production Ready
