@@ -85,6 +85,10 @@ class ConversationContext:
     last_question_hash: str = None  # Hash of last question to detect repetition
     skip_next_repetition: bool = False  # Flag to skip next identical question
     
+    # 🔥 NEW: Store last asked question for repeat prompts (booking flow)
+    last_asked_question: str = None  # Last question asked during booking flow
+    pending_repeat_prompt: bool = False  # Flag to indicate we should show repeat prompt next
+    
     # 🔥 FIX #9: Add suggestion phase tracking to avoid false repetition detection
     suggestion_phase_active: bool = False  # Flag when in service suggestion phase
     suggestion_attempts: int = 0  # Count of suggestion attempts for current field
@@ -844,6 +848,9 @@ class ReceptionistFlow:
                         if next_question:
                             # 🔥 FIX #8: Track question repetition before asking
                             self._check_and_track_question_repetition(next_question)
+                            
+                            # 🔥 NEW: Store last asked question for repeat prompts (booking flow)
+                            self.last_asked_question = next_question
                             
                             logger.info(f"[ReceptionistFlow] ❓ NEXT BOOKING QUESTION: {next_question[:80]}...")
                             self.context.conversation_history.append({

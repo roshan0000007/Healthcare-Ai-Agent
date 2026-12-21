@@ -259,6 +259,15 @@ async def start_conversation_orchestrator(call_id: str, language: str = "en") ->
                         "I didn't catch that. Could you please speak a bit louder or repeat?",
                         purpose="repeat_prompt"
                     )
+                    
+                    # 🔥 NEW: After repeat prompt, ask the last question again (booking flow)
+                    if receptionist and hasattr(receptionist, 'last_asked_question') and receptionist.last_asked_question:
+                        logger.info(f"[ConvOrch] 📋 Repeating last booking question after repeat prompt")
+                        await receptionist._synthesize_and_send(
+                            receptionist.last_asked_question,
+                            purpose="booking_question"
+                        )
+                    
                     continue
                 
                 # 🔥 ENHANCED: Reject background noise more aggressively
@@ -272,6 +281,15 @@ async def start_conversation_orchestrator(call_id: str, language: str = "en") ->
                         "I didn't catch that. Could you please speak a bit louder or repeat?",
                         purpose="repeat_prompt"
                     )
+                    
+                    # 🔥 NEW: After repeat prompt, ask the last question again (booking flow)
+                    if receptionist and hasattr(receptionist, 'last_asked_question') and receptionist.last_asked_question:
+                        logger.info(f"[ConvOrch] 📋 Repeating last booking question after repeat prompt")
+                        await receptionist._synthesize_and_send(
+                            receptionist.last_asked_question,
+                            purpose="booking_question"
+                        )
+                    
                     continue
                 
                 # 🔥 NEW: Check if transcription is likely background noise/gibberish
@@ -303,6 +321,15 @@ async def start_conversation_orchestrator(call_id: str, language: str = "en") ->
                         "I think there's background noise. Can you please speak clearly?",
                         purpose="repeat_prompt"
                     )
+                    
+                    # 🔥 NEW: After repeat prompt, ask the last question again (booking flow)
+                    if receptionist and hasattr(receptionist, 'last_asked_question') and receptionist.last_asked_question:
+                        logger.info(f"[ConvOrch] 📋 Repeating last booking question after repeat prompt")
+                        await receptionist._synthesize_and_send(
+                            receptionist.last_asked_question,
+                            purpose="booking_question"
+                        )
+                    
                     continue
                 
                 logger.info(f"[ConvOrch] ✅ Transcribed: '{stt_result[:100]}' (confidence: {stt_confidence:.2f})")
@@ -569,6 +596,15 @@ async def start_conversation_orchestrator(call_id: str, language: str = "en") ->
                         "I didn't understand that. Could you please repeat?",
                         purpose="repeat_prompt"
                     )
+                    
+                    # 🔥 NEW: After repeat prompt, ask the last question again (booking flow)
+                    if receptionist and hasattr(receptionist, 'last_asked_question') and receptionist.last_asked_question:
+                        logger.info(f"[ConvOrch] 📋 Repeating last booking question after repeat prompt")
+                        await receptionist._synthesize_and_send(
+                            receptionist.last_asked_question,
+                            purpose="booking_question"
+                        )
+                    
                     continue
                 
                 elif guardrail_decision.restriction == ResponseRestriction.REROUTE:
