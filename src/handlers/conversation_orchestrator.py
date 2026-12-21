@@ -54,35 +54,49 @@ async def start_conversation_orchestrator(call_id: str, language: str = "en") ->
         
         logger.info(f"[ConvOrch] ✅ Managers initialized successfully")
         
-        # 🔥 FIX: Retrieve patient lookup results from session before creating receptionist
-        from ..session_manager import get_session_manager
-        session_mgr = get_session_manager()
-        session_data = {}
+        # 🔥 FIX: Create session_data with default patient registration status
+        # In a new call, we should default to asking for patient details (safe approach)
+        # unless explicitly marked as existing patient
+        session_data = {
+            'patient_verified': False,  # Default: treat as new patient
+            'pending_patient_registration': True,  # Default: ask for details
+            'patient_id': None,
+            'patient_name': None,
+            'patient_phone': None,
+            'patient_registration_step': 'collect_name',
+        }
         
-        if session_mgr:
-            try:
-                session = await session_mgr.get_session(call_id)
-                if session:
-                    # Extract patient-related flags from session
-                    session_data = {
-                        'patient_verified': session.get('patient_verified', False),
-                        'pending_patient_registration': session.get('pending_patient_registration', False),
-                        'patient_id': session.get('patient_id'),
-                        'uhid': session.get('uhid'),
-                        'patient_name': session.get('patient_name'),
-                        'patient_age': session.get('patient_age'),
-                        'patient_gender': session.get('patient_gender'),
-                        'patient_phone': session.get('patient_phone'),
-                        'patient_registration_step': session.get('patient_registration_step', 'collect_name'),
-                    }
-                    
-                    logger.info(f"[ConvOrch] 📋 Patient lookup session data loaded:")
-                    logger.info(f"[ConvOrch]    ├─ patient_verified: {session_data.get('patient_verified')}")
-                    logger.info(f"[ConvOrch]    ├─ pending_patient_registration: {session_data.get('pending_patient_registration')}")
-                    logger.info(f"[ConvOrch]    ├─ patient_id: {session_data.get('patient_id')}")
-                    logger.info(f"[ConvOrch]    └─ patient_registration_step: {session_data.get('patient_registration_step')}")
-            except Exception as e:
-                logger.warning(f"[ConvOrch] ⚠️  Could not retrieve session data: {e}")
+        # Try to retrieve actual patient lookup results from call session
+        try:
+            from ..session_manager import get_call_session
+            call_session = get_call_session(call_id)
+            if call_session:
+                # Update with actual patient data if available
+                if hasattr(call_session, '_custom_data') and call_session._custom_data:
+                    # Custom data was set by call_handler via session_mgr.update_session()
+                    custom_data = call_session._custom_data
+                    session_data['patient_verified'] = custom_data.get('patient_verified', False)
+                    session_data['pending_patient_registration'] = custom_data.get('pending_patient_registration', True)
+                    session_data['patient_id'] = custom_data.get('patient_id')
+                    session_data['patient_name'] = custom_data.get('patient_name')
+                    session_data['patient_phone'] = custom_data.get('patient_phone')
+                
+                # Also check direct attributes on CallSession
+                if call_session.patient_id:
+                    session_data['patient_id'] = call_session.patient_id
+                if call_session.patient_name:
+                    session_data['patient_name'] = call_session.patient_name
+                if call_session.patient_phone:
+                    session_data['patient_phone'] = call_session.patient_phone
+                
+                logger.info(f"[ConvOrch] 📋 Patient lookup session data loaded:")
+                logger.info(f"[ConvOrch]    ├─ patient_verified: {session_data.get('patient_verified')}")
+                logger.info(f"[ConvOrch]    ├─ pending_patient_registration: {session_data.get('pending_patient_registration')}")
+                logger.info(f"[ConvOrch]    ├─ patient_id: {session_data.get('patient_id')}")
+                logger.info(f"[ConvOrch]    └─ patient_registration_step: {session_data.get('patient_registration_step')}")
+        except Exception as e:
+            logger.debug(f"[ConvOrch] ℹ️  Could not retrieve patient lookup data: {e}")
+            logger.debug(f"[ConvOrch]    └─ Using defaults (treat as new patient)")
         
         # Create sessions
         tts_manager.create_session(call_id, language=language)
