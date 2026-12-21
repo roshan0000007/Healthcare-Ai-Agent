@@ -106,6 +106,17 @@ async def start_conversation_orchestrator(call_id: str, language: str = "en") ->
             logger.info(f"[ConvOrch] ============ TURN {turn_number} ============")
             logger.info(f"[ConvOrch] 🎤 LISTENING for caller speech...")
             
+            # 🔥 PHASE 12 FIX: Reset listening phase flag at start of new listening cycle
+            # This ensures TTS can't start until THIS cycle's listening completes
+            try:
+                from ..session_manager import get_call_session
+                session = get_call_session(call_id)
+                if session and hasattr(session, 'call_session'):
+                    session.call_session.listening_phase_complete = False
+                    logger.info(f"[ConvOrch] 🔄 Listening phase RESET - ready to capture new utterance")
+            except:
+                pass
+            
             try:
                 # ========== STEP 1: WAIT FOR COMPLETE UTTERANCE ==========
                 utterance_audio = await _wait_for_complete_utterance(
@@ -158,6 +169,17 @@ async def start_conversation_orchestrator(call_id: str, language: str = "en") ->
                     continue
                 
                 logger.info(f"[ConvOrch] ✅ Transcribed: '{stt_result[:100]}' (confidence: {stt_confidence:.2f})")
+                
+                # 🔥 CRITICAL FIX: Signal that listening phase is COMPLETE before processing LLM
+                # This prevents TTS from gating audio while next listening phase is in progress
+                from ..session_manager import get_call_session
+                try:
+                    session = get_call_session(call_id)
+                    if session and hasattr(session, 'call_session'):
+                        session.call_session.listening_phase_complete = True
+                        logger.info(f"[ConvOrch] ✅ LISTENING PHASE MARKED COMPLETE - Safe to gate audio for TTS")
+                except:
+                    pass
                 
                 # ========== STEP 2.3: APPLY GUARDRAILS & CLARIFICATION ==========
                 logger.info(f"[ConvOrch] 🛡️ Applying conversation guardrails...")

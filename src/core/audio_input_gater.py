@@ -79,14 +79,36 @@ class AudioInputGater:
         2. TTS audio being misinterpreted as caller input
         3. Race conditions between synthesis completion and input disable
         
+        🔥 PHASE 12 FIX: Check if listening phase is still in progress
+        If listening_phase_complete flag is False, reject gating to prevent
+        audio from being dropped while caller is still speaking.
+        
         Args:
             response_id: Response identifier for tracking
             reason: Reason for gating
             
         Returns:
-            True if gated successfully
+            True if gated successfully, False if listening still in progress or other error
         """
         try:
+            # 🔥 PHASE 12 FIX: Check if listening phase is complete before gating
+            try:
+                from ..session_manager import get_call_session
+                session = get_call_session(self.call_id)
+                if session and hasattr(session, 'call_session'):
+                    listening_phase_complete = getattr(session.call_session, 'listening_phase_complete', False)
+                    if not listening_phase_complete:
+                        logger.warning(f"[AudioGater] ⚠️  Cannot gate audio - listening phase still in progress!")
+                        logger.warning(f"[AudioGater]    ├─ call_id: {self.call_id}")
+                        logger.warning(f"[AudioGater]    ├─ listening_phase_complete: {listening_phase_complete}")
+                        logger.warning(f"[AudioGater]    └─ Caller may still be speaking - will retry gating after listening completes")
+                        return False
+                    else:
+                        logger.info(f"[AudioGater] ✅ Listening phase complete - safe to gate audio")
+            except Exception as listen_check_error:
+                logger.warning(f"[AudioGater] ⚠️  Could not verify listening phase state: {listen_check_error}")
+                # Continue with gating if we can't check
+            
             if self.current_phase != AudioGatingPhase.LISTENING_ACTIVE:
                 logger.warning(f"[AudioGater] ⚠️  Cannot gate from phase {self.current_phase.value}")
                 return False
