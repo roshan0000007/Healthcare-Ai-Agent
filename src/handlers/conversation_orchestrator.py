@@ -791,11 +791,25 @@ async def _wait_for_complete_utterance(call_id: str, stt_manager, min_speech_ms:
                 # We have speech + prolonged silence = caller finished speaking
                 audio = stt_session.audio_buffer.get_buffer_data()
                 
-                # 🔥 FIX #6: Log before clearing to verify data integrity
-                logger.info(f"[ConvOrch] 📊 Audio buffer state before clear:")
-                logger.info(f"[ConvOrch]    ├─ Frame count: {stt_session.audio_buffer.get_frame_count()}")
+                # 🔥 DEBUG HOOK: Dump buffer to WAV for verification
+                import os
+                if os.getenv('DEBUG_DUMP_STT_WAV') == '1':
+                    wav_path = stt_session.audio_buffer.dump_to_wav(call_id, sample_rate=8000)
+                    if wav_path:
+                        logger.info(f"[ConvOrch] 🔍 DEBUG: Audio buffer dumped for analysis")
+                
+                # 🔥 ENHANCED: Detailed buffer state logging with correct calculations
+                frame_count = stt_session.audio_buffer.get_frame_count()
+                duration_ms = stt_session.audio_buffer.get_total_duration_ms(sample_rate=8000, channels=1)
+                
+                logger.info(f"[ConvOrch] 📊 Audio buffer state - UTTERANCE CAPTURED:")
+                logger.info(f"[ConvOrch]    ├─ Total frames: {frame_count}")
                 logger.info(f"[ConvOrch]    ├─ Audio size: {len(audio)} bytes")
-                logger.info(f"[ConvOrch]    ├─ Total frames extracted: {last_frame_count}")
+                logger.info(f"[ConvOrch]    ├─ Duration (calculated): {duration_ms:.0f}ms @ 8kHz")
+                logger.info(f"[ConvOrch]    ├─ Expected duration: {(len(audio) * 1000) / (8000 * 1 * 2):.0f}ms @ 8kHz")
+                logger.info(f"[ConvOrch]    ├─ Speech threshold: {min_speech_ms}ms")
+                logger.info(f"[ConvOrch]    ├─ Silence detected: {silence_duration_ms:.0f}ms (threshold: {silence_timeout_ms}ms)")
+                logger.info(f"[ConvOrch]    └─ Frames extracted: {last_frame_count}")
                 
                 # 🔥 PHASE 14 FIX: Validate that audio contains actual voice activity BEFORE returning
                 # This prevents sending pure noise/silence to STT, which causes false empty transcriptions
@@ -891,7 +905,9 @@ async def _wait_for_complete_utterance(call_id: str, stt_manager, min_speech_ms:
                 logger.info(f"[VAD]    ├─ Silence duration: {silence_duration_ms:.0f}ms (timeout: {silence_timeout_ms}ms)")
                 logger.info(f"[VAD]    ├─ Total frames: {last_frame_count}")
                 logger.info(f"[VAD]    ├─ Audio bytes: {len(audio)}")
-                logger.info(f"[VAD]    └─ Sample rate: 8000Hz (from RTP)")
+                logger.info(f"[VAD]    ├─ Sample rate: 8000Hz (from RTP)")
+                logger.info(f"[VAD]    ├─ Frame lifecycle: Captured {frame_count} frames from RTP stream")
+                logger.info(f"[VAD]    └─ Verification: {len(audio)} bytes @ 8000Hz = {(len(audio) * 1000) / (8000 * 1 * 2):.0f}ms")
                 
                 return audio
             

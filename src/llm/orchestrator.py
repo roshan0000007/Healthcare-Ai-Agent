@@ -1545,8 +1545,10 @@ Please provide a natural, helpful response based on these results. Do NOT call a
                             model=OPENAI_MODEL,
                             messages=simplified_messages,
                             # 🔥 CRITICAL: NO tools parameter, NO tool_choice - just text response
-                            # 🔥 FIX: Removed temperature=0.3 - gpt-6-luna uses default temperature only
+                            # 🔥 FIX: Removed temperature parameter (conflicts with reasoning_effort on tool turns)
+                            # 🔥 FIX: Explicitly set reasoning_effort="none" to match first call and avoid 400 Bad Request
                             max_completion_tokens=500,
+                            reasoning_effort="none",  # Consistent with initial call
                         )
                         
                         # 🔥 Get the follow-up response
@@ -1722,9 +1724,10 @@ Please provide a natural, helpful response based on these results. Do NOT call a
                         retranslate_response = llm_client.chat.completions.create(
                             model=OPENAI_MODEL,
                             messages=retranslate_messages,
-                            # 🔥 FIX: Removed temperature=0.1 - gpt-6-luna uses default temperature only
+                            # 🔥 FIX: Removed temperature parameter (conflicts with reasoning_effort on tool turns)
+                            # 🔥 FIX: Explicitly set reasoning_effort="none" for consistency
                             max_completion_tokens=200,
-                            reasoning_effort="none",
+                            reasoning_effort="none",  # Consistent with all other LLM calls
                         )
                         
                         translated_text = retranslate_response.choices[0].message.content.strip()

@@ -103,7 +103,16 @@ class AudioBuffer:
         self.total_bytes_written += data_len
         self.frame_counter += 1
         
-        logger.debug(f"[AudioBuffer] Added frame {self.frame_counter}: {data_len} bytes, total: {self.total_bytes_written}")
+        # 🔥 ENHANCED: Detailed frame lifecycle tracking
+        duration_ms = (data_len * 1000) / (8000 * 1 * 2)  # Assume 8kHz mono PCM16
+        logger.debug(
+            f"[AudioBuffer] 📥 Frame added: #{self.frame_counter}"
+        )
+        logger.debug(f"[AudioBuffer]    ├─ Size: {data_len} bytes ({duration_ms:.0f}ms @ 8kHz)")
+        logger.debug(f"[AudioBuffer]    ├─ Total frames: {len(self.frames)}")
+        logger.debug(f"[AudioBuffer]    ├─ Total bytes: {self.total_bytes_written}")
+        logger.debug(f"[AudioBuffer]    ├─ Sequence ID: {sequence_id}")
+        logger.debug(f"[AudioBuffer]    └─ Write position: {self.write_pos}")
         
         return True
     
@@ -118,6 +127,60 @@ class AudioBuffer:
         else:
             # Wrap-around case
             return bytes(self.buffer[self.read_pos:] + self.buffer[:self.write_pos])
+    
+    def dump_to_wav(self, call_id: str, sample_rate: int = 8000) -> Optional[str]:
+        """
+        🔥 DEBUG HOOK: Dump buffer to WAV file for verification.
+        
+        Only active if DEBUG_DUMP_STT_WAV=1 environment variable is set.
+        
+        Args:
+            call_id: Unique call identifier (used in filename)
+            sample_rate: Sample rate of audio (8000 or 16000 Hz)
+        
+        Returns:
+            Path to written WAV file, or None if not enabled
+        """
+        import os
+        import wave
+        import io
+        
+        if os.getenv('DEBUG_DUMP_STT_WAV') != '1':
+            return None
+        
+        try:
+            # Create debug directory
+            debug_dir = '/tmp/stt_debug'
+            os.makedirs(debug_dir, exist_ok=True)
+            
+            # Get audio data
+            audio_data = self.get_buffer_data()
+            
+            # Build filename with timestamp
+            import time
+            timestamp = int(time.time() * 1000) % 1000000
+            filename = f"{debug_dir}/stt_{call_id}_{timestamp}_{sample_rate}hz.wav"
+            
+            # Write WAV file
+            with wave.open(filename, 'wb') as wav_file:
+                wav_file.setnchannels(1)           # Mono
+                wav_file.setsampwidth(2)           # 16-bit PCM
+                wav_file.setframerate(sample_rate)
+                wav_file.writeframes(audio_data)
+            
+            # Log metadata
+            duration_ms = (len(audio_data) / 2) / (sample_rate / 1000)
+            logger.info(f"[AudioBuffer] 🔍 DEBUG: Dumped to {filename}")
+            logger.info(f"[AudioBuffer]    ├─ Size: {len(audio_data)} bytes")
+            logger.info(f"[AudioBuffer]    ├─ Duration: {duration_ms:.0f}ms @ {sample_rate}Hz")
+            logger.info(f"[AudioBuffer]    ├─ Frames: {len(self.frames)}")
+            logger.info(f"[AudioBuffer]    └─ Call ID: {call_id}")
+            
+            return filename
+        
+        except Exception as e:
+            logger.error(f"[AudioBuffer] ❌ DEBUG: Failed to dump WAV: {e}")
+            return None
     
     def get_frames(self) -> List[AudioFrame]:
         """Get all frames
@@ -182,13 +245,28 @@ class AudioBuffer:
         }
     
     def clear(self):
-        """Clear buffer"""
+        """Clear buffer
+        
+        🔥 ENHANCED: Log frame lifecycle information before clearing
+        """
+        # Capture state before clearing for logging
+        total_bytes = sum(len(f.audio_data) for f in self.frames)
+        frame_count = len(self.frames)
+        duration_ms = self.get_total_duration_ms(sample_rate=8000, channels=1)
+        
+        # Clear internal state
         self.buffer = bytearray(self.buffer_size)
         self.write_pos = 0
         self.read_pos = 0
         self.frames.clear()
         self.frame_counter = 0
-        logger.info("[AudioBuffer] Buffer cleared")
+        
+        # 🔥 ENHANCED: Detailed lifecycle logging
+        logger.info(f"[AudioBuffer] 🔄 Buffer cleared (frame lifecycle)")
+        logger.info(f"[AudioBuffer]    ├─ Total frames cleared: {frame_count}")
+        logger.info(f"[AudioBuffer]    ├─ Total bytes cleared: {total_bytes}")
+        logger.info(f"[AudioBuffer]    ├─ Total duration: {duration_ms:.0f}ms @ 8kHz")
+        logger.info(f"[AudioBuffer]    └─ State: write_pos=0, read_pos=0, frame_counter=0")
     
     def reset(self):
         """Reset read position for re-reading"""

@@ -206,10 +206,19 @@ class KrispVoiceIsolator:
                     try:
                         cleaned_audio, success = future.result(timeout=1.0)  # 1000ms timeout
                         if success:
-                            logger.debug(f"[Krisp] ✅ Isolation completed in thread pool: {len(audio_data)} → {len(cleaned_audio)} bytes")
+                            logger.info(f"[Krisp] ✅ Isolation completed in thread pool")
+                            logger.info(f"[Krisp]    ├─ Input: {len(audio_data)} bytes")
+                            logger.info(f"[Krisp]    ├─ Output: {len(cleaned_audio)} bytes")
+                            logger.info(f"[Krisp]    ├─ Reduction: {100 - (len(cleaned_audio)/len(audio_data)*100):.1f}%")
+                            logger.info(f"[Krisp]    └─ Sample rate: {sample_rate}Hz")
+                        else:
+                            logger.warning("[Krisp] ⚠️ Isolation failed but returned original audio")
                         return cleaned_audio, success
                     except concurrent.futures.TimeoutError:
-                        logger.warning("[Krisp] ⚠️ Thread pool isolation timed out (>1000ms), using original audio")
+                        logger.warning("[Krisp] ⏱️ Thread pool isolation timed out (>1000ms)")
+                        logger.warning(f"[Krisp]    ├─ Input size: {len(audio_data)} bytes")
+                        logger.warning(f"[Krisp]    ├─ Sample rate: {sample_rate}Hz")
+                        logger.warning(f"[Krisp]    └─ Fallback: Using original audio")
                         return audio_data, False
                         
             else:
@@ -340,30 +349,51 @@ class KrispVoiceIsolator:
                         cleaned_base64 = result['audio']
                         cleaned_bytes = base64.b64decode(cleaned_base64)
                         
-                        if self.debug_logging:
-                            logger.debug(
-                                f"[Krisp] 📥 Received cleaned audio: {len(cleaned_bytes)}B"
-                            )
+                        # 🔥 ENHANCED: Detailed success logging
+                        logger.info(
+                            f"[Krisp] ✅ Isolation completed successfully"
+                        )
+                        logger.info(f"[Krisp]    ├─ Input size: {len(wav_bytes)} bytes @ {sample_rate}Hz")
+                        logger.info(f"[Krisp]    ├─ Output size: {len(cleaned_bytes)} bytes")
+                        logger.info(f"[Krisp]    ├─ Noise level: {self.noise_level}")
+                        logger.info(f"[Krisp]    ├─ Voice removal: {self.voice_removal_level}")
+                        logger.info(f"[Krisp]    └─ Quality mode: {self.quality_mode}")
                         
                         return cleaned_bytes
                     else:
                         logger.warning("[Krisp] ⚠️ No audio in Krisp response")
+                        logger.warning(f"[Krisp]    ├─ Response keys: {result.keys()}")
+                        logger.warning(f"[Krisp]    └─ Falling back to original audio")
                         return None
                 else:
                     error_text = await response.text()
                     logger.error(
-                        f"[Krisp] ❌ API error {response.status}: {error_text}"
+                        f"[Krisp] ❌ API error {response.status}"
                     )
+                    logger.error(f"[Krisp]    ├─ Status: {response.status}")
+                    logger.error(f"[Krisp]    ├─ Response: {error_text[:200]}")
+                    logger.error(f"[Krisp]    └─ Falling back to original audio")
                     return None
         
         except asyncio.TimeoutError:
             logger.warning(
                 f"[Krisp] ⏱️ API request timed out (>{self.timeout_ms}ms), falling back to original audio"
             )
+            logger.warning(f"[Krisp]    ├─ Input size: {len(wav_bytes)} bytes")
+            logger.warning(f"[Krisp]    ├─ Sample rate: {sample_rate}Hz")
+            logger.warning(f"[Krisp]    ├─ Timeout threshold: {self.timeout_ms}ms")
+            logger.warning(f"[Krisp]    └─ Fallback: Using noise cancellation pipeline instead")
             return None  # Return None instead of raising (will use original audio as fallback)
         
         except Exception as e:
-            logger.error(f"[Krisp] ❌ WebSocket request failed: {e}", exc_info=True)
+            # 🔥 ENHANCED: Log detailed error context for debugging
+            logger.error(f"[Krisp] ❌ WebSocket request failed: {e}")
+            logger.error(f"[Krisp]    ├─ Error type: {type(e).__name__}")
+            logger.error(f"[Krisp]    ├─ Input size: {len(wav_bytes)} bytes")
+            logger.error(f"[Krisp]    ├─ Sample rate: {sample_rate}Hz")
+            logger.error(f"[Krisp]    ├─ Session available: {self.session is not None}")
+            logger.error(f"[Krisp]    ├─ API endpoint: {self.ws_url}")
+            logger.error(f"[Krisp]    └─ Traceback:", exc_info=True)
             return None
     
     def _create_wav(self, audio_data: bytes, sample_rate: int) -> bytes:

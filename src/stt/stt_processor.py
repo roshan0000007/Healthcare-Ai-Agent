@@ -492,6 +492,33 @@ class STTProcessor:
                 logger.info(f"[STTProcessor]    Confidence: {confidence:.2f}")
                 logger.info(f"[STTProcessor]    Processing time: {processing_time:.0f}ms")
                 
+                # 🔥 DEBUG HOOK: Dump audio and transcript for verification
+                import os
+                if os.getenv('DEBUG_DUMP_STT_WAV') == '1':
+                    logger.info(f"[STTProcessor] 🔍 DEBUG: Dumping audio for verification")
+                    # Log the exact bytes and transcript
+                    logger.info(f"[STTProcessor]    ├─ Audio bytes: {len(audio_data_16khz)}")
+                    logger.info(f"[STTProcessor]    ├─ Audio duration: {len(audio_data_16khz) / STT_SAMPLE_RATE / 2 * 1000:.0f}ms")
+                    logger.info(f"[STTProcessor]    ├─ Sample rate: {STT_SAMPLE_RATE}Hz")
+                    logger.info(f"[STTProcessor]    ├─ Transcript: '{text}'")
+                    logger.info(f"[STTProcessor]    ├─ Confidence: {confidence:.2f}")
+                    # Save to file for inspection
+                    import wave
+                    debug_dir = '/tmp/stt_debug'
+                    os.makedirs(debug_dir, exist_ok=True)
+                    import time
+                    timestamp = int(time.time() * 1000) % 1000000
+                    wav_filename = f"{debug_dir}/stt_debug_{timestamp}_{STT_SAMPLE_RATE}hz.wav"
+                    try:
+                        with wave.open(wav_filename, 'wb') as wav_file:
+                            wav_file.setnchannels(1)
+                            wav_file.setsampwidth(2)
+                            wav_file.setframerate(STT_SAMPLE_RATE)
+                            wav_file.writeframes(audio_data_16khz)
+                        logger.info(f"[STTProcessor]    └─ Saved to: {wav_filename}")
+                    except Exception as dump_error:
+                        logger.error(f"[STTProcessor] ❌ Failed to save debug WAV: {dump_error}")
+                
                 return result
         
         except Exception as e:
