@@ -298,10 +298,14 @@ class BookingWorkflowOrchestrator:
                     'bn': ['bye', 'বাই', 'বিদায়', 'বাদ দিন', 'থেকে আসব']
                 }
                 
-                farewell_words = farewell_keywords.get(language, farewell_keywords['en'])
+                farewell_words = [w for w in farewell_keywords.get(language, farewell_keywords['en'])
+                                  if w != 'later']  # "come later in the evening" is not an exit
                 
+                import re as _re
+                _padded = ' ' + _re.sub(r"[^\w\s\u0900-\u097F\u0980-\u09FF]", ' ', response_lower) + ' '
                 for farewell_word in farewell_words:
-                    if farewell_word.lower() in response_lower:
+                    # 🔥 FIX: whole-word match only (substring matched e.g. "bye" in other words)
+                    if f" {farewell_word.lower()} " in _padded:
                         logger.warning(f"[BookingOrch] 👋 FAREWELL DETECTED: '{caller_response}'")
                         logger.warning(f"[BookingOrch]    Caller wants to exit booking flow")
                         return False, "FAREWELL", {"reason": "caller_exit", "original_response": caller_response}

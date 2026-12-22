@@ -1152,10 +1152,11 @@ class CallHandler:
                                         except Exception as partial_export_error:
                                             log.warning(f"[CallHandler] ⚠️ Error triggering partial export: {partial_export_error}")
                                 else:
-                                    log.info(f"[CallHandler] ℹ️ Booking flow started but incomplete (missing required fields)")
-                                    log.info(f"[CallHandler]    ├─ Package: {booking_state.selected_service_id}")
-                                    log.info(f"[CallHandler]    ├─ Slot: {booking_state.slot_id}")
-                                    log.info(f"[CallHandler]    └─ Cannot persist without at least package + slot")
+                                    log.info(f"[CallHandler] ℹ️ Booking not confirmed by caller - saving as PARTIAL (status=pending)")
+                                    log.info(f"[CallHandler]    ├─ Phase: {booking_state.phase.value}")
+                                    log.info(f"[CallHandler]    ├─ Service: {booking_state.selected_service_id}")
+                                    log.info(f"[CallHandler]    ├─ Date/Time: {booking_state.preferred_date} {booking_state.preferred_time}")
+                                    log.info(f"[CallHandler]    └─ Slot: {booking_state.slot_id} (resolved/placeholder at save time)")
                                     
                                     # 🔥 NEW: Still export whatever data was collected to Google Sheets
                                     # Even if booking was incomplete, save what we have

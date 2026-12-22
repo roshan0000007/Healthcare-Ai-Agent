@@ -232,9 +232,39 @@ async def start_conversation_orchestrator(call_id: str, language: str = "en") ->
                 )
                 
                 if utterance_audio is None:
-                    logger.info(f"[ConvOrch] Call ended or timeout during listening")
-                    break
+                    # 🔥 FIX: "no speech this turn" used to END the conversation loop, so the
+                    # booking flow stopped mid-way (caller then heard silence and hung up).
+                    # Only stop when the call is really gone; otherwise re-prompt and keep listening.
+                    call_alive = (stt_manager.get_session(call_id) is not None
+                                  and (await get_audio_session(call_id)) is not None)
+                    if not call_alive:
+                        logger.info(f"[ConvOrch] Call ended during listening")
+                        break
+                    
+                    silent_turns = getattr(receptionist, '_silent_turns', 0) + 1
+                    receptionist._silent_turns = silent_turns
+                    MAX_SILENT_TURNS = 3
+                    logger.warning(f"[ConvOrch] 🔇 No speech this turn ({silent_turns}/{MAX_SILENT_TURNS}) - re-prompting")
+                    
+                    if silent_turns >= MAX_SILENT_TURNS:
+                        bye = {
+                            'hi': "लगता है आपकी आवाज़ नहीं आ रही है। हम आपको जल्द ही वापस कॉल करेंगे। धन्यवाद!",
+                            'bn': "মনে হচ্ছে আপনার কথা শোনা যাচ্ছে না। আমরা শীঘ্রই আপনাকে কল করব। ধন্যবাদ!",
+                        }.get(receptionist.language,
+                              "It seems I can't hear you. Our team will call you back shortly. Thank you!")
+                        await receptionist._synthesize_and_send(bye, purpose="farewell")
+                        break
+                    
+                    still_there = {
+                        'hi': "क्या आप लाइन पर हैं?",
+                        'bn': "আপনি কি লাইনে আছেন?",
+                    }.get(receptionist.language, "Are you still there?")
+                    pending_q = getattr(receptionist, 'last_asked_question', None)
+                    reprompt = f"{still_there} {pending_q}" if pending_q else still_there
+                    await receptionist._synthesize_and_send(reprompt, purpose="repeat_prompt")
+                    continue
                 
+                receptionist._silent_turns = 0
                 logger.info(f"[ConvOrch] ✅ Utterance captured: {len(utterance_audio)} bytes")
                 
                 # ========== STEP 2: TRANSCRIBE (ONCE) ==========
@@ -326,6 +356,13 @@ async def start_conversation_orchestrator(call_id: str, language: str = "en") ->
                     all(c.lower() in 'aeiouhmn ' for c in stt_result)  # Only vowels/hums
                 )
                 
+                # 🔥 FIX: real short answers ("no", "ok", "ha", "ji", numbers) must not be dropped -
+                # they are exactly what the booking confirmation / age / PIN steps expect.
+                short_answers = {'no', 'ok', 'ha', 'haa', 'han', 'ji', 'na', 'ya', 'yes', 'hi',
+                                 'हाँ', 'हां', 'जी', 'ना', 'না'}
+                if stt_lower.strip('.!?, ') in short_answers or any(ch.isdigit() for ch in stt_lower):
+                    is_likely_noise = False
+                
                 if is_likely_noise and stt_confidence < 0.9:
                     logger.warning(f"[ConvOrch] 🚫 REJECTED: Likely background noise/gibberish")
                     logger.warning(f"[ConvOrch]    ├─ Text: '{stt_result}'")
@@ -385,7 +422,15 @@ async def start_conversation_orchestrator(call_id: str, language: str = "en") ->
                 from .conversation_guardrails import ConversationPhase
                 query_analysis = guardrails._analyze_query_context(stt_result)
                 
-                if query_analysis.requires_clarification and guardrails.clarification_attempts < guardrails.MAX_CLARIFICATION_ATTEMPTS:
+                # 🔥 FIX: During an active booking, short answers ("10 AM", "Roshan", "male",
+                # "center") look "ambiguous" to the generic analyser and were answered with a
+                # clarification prompt instead of being passed to the booking flow.
+                booking_active = getattr(receptionist, 'booking_manager', None) is not None
+                if booking_active:
+                    logger.info(f"[ConvOrch] 📋 Booking flow active - skipping generic clarification check")
+                
+                if (not booking_active and query_analysis.requires_clarification
+                        and guardrails.clarification_attempts < guardrails.MAX_CLARIFICATION_ATTEMPTS):
                     logger.info(f"[ConvOrch] ❓ Clarification needed: {', '.join(query_analysis.missing_details)}")
                     guardrails.clarification_attempts += 1
                     
@@ -573,12 +618,20 @@ async def start_conversation_orchestrator(call_id: str, language: str = "en") ->
                 
                 # ========== STEP 3: GENERATE LLM RESPONSE ==========
                 logger.info(f"[ConvOrch] 🤖 Processing through LLM...")
+                booking_was_active = getattr(receptionist, 'booking_manager', None) is not None
                 ai_response = await receptionist.process_customer_response(stt_result)
                 
                 if not ai_response:
                     ai_response = "I'm having trouble. Can you try again?"
                 
                 logger.info(f"[ConvOrch] ✅ LLM Response: '{ai_response[:100]}'")
+                
+                # 🔥 FIX: Booking flow already spoke its reply (question / confirmation). Running the
+                # generic guardrails afterwards could play an extra "repeat"/"clarify" prompt on top,
+                # interrupting the booking. Skip them while booking is (or just was) in progress.
+                if booking_was_active or getattr(receptionist, 'booking_manager', None) is not None:
+                    logger.info(f"[ConvOrch] 📋 Booking turn handled by booking flow - guardrail post-check skipped")
+                    continue
                 
                 # ========== STEP 3.5: VALIDATE RESPONSE WITH GUARDRAILS ==========
                 logger.info(f"[ConvOrch] 🛡️ Validating LLM response with guardrails...")
@@ -762,9 +815,10 @@ async def _wait_for_complete_utterance(call_id: str, stt_manager, min_speech_ms:
         from itertools import islice
         
         PRE_ROLL_FRAMES = 15          # 300ms @ 20ms frames kept before speech onset
-        MIN_VOICE_RMS = 0.01          # absolute floor for voiced frame
-        NOISE_FLOOR_MULT = 3.0        # voiced if rms > noise_floor * mult
-        noise_floor = 0.005
+        MIN_VOICE_RMS = 0.007         # absolute floor for voiced frame (phone speech can be ~0.01)
+        NOISE_FLOOR_MULT = 2.5        # voiced if rms > noise_floor * mult
+        noise_floor = 0.003
+        last_voiced_abs = None        # absolute index of most recent voiced frame
         voiced_ms = 0.0
         trailing_silence_ms = 0.0
         speech_start_abs = None       # absolute frame index of first voiced frame
@@ -782,6 +836,7 @@ async def _wait_for_complete_utterance(call_id: str, stt_manager, min_speech_ms:
             if processed_abs > buf.frame_counter:
                 processed_abs = 0
                 speech_start_abs = None
+                last_voiced_abs = None
                 voiced_ms = 0.0
                 trailing_silence_ms = 0.0
             
@@ -805,6 +860,7 @@ async def _wait_for_complete_utterance(call_id: str, stt_manager, min_speech_ms:
                         voiced_ms += frame_ms
                         trailing_silence_ms = 0.0
                         last_frame_time = time.time()
+                        last_voiced_abs = processed_abs
                     else:
                         # Track background level only from unvoiced frames
                         noise_floor = 0.95 * noise_floor + 0.05 * rms
@@ -816,6 +872,18 @@ async def _wait_for_complete_utterance(call_id: str, stt_manager, min_speech_ms:
             
             silence_duration_ms = trailing_silence_ms
             
+            # Call hung up / STT session closed → stop waiting immediately
+            if stt_manager.get_session(call_id) is None:
+                logger.info(f"[ConvOrch] 📴 STT session closed while listening - stopping")
+                return None
+            
+            # 🔥 FIX: speech length = span from onset to last voiced frame (not only frames
+            # above threshold). Quiet syllables between loud ones no longer make a real
+            # word look like a "blip" that gets discarded.
+            speech_span_ms = ((last_voiced_abs - speech_start_abs + 1) * 20.0
+                              if speech_start_abs is not None and last_voiced_abs is not None else 0.0)
+            effective_speech_ms = max(voiced_ms, speech_span_ms)
+            
             # No speech yet: drop leading silence so buffer only keeps pre-roll
             if speech_start_abs is None:
                 if elapsed_since_start >= max_utterance_ms:
@@ -825,11 +893,14 @@ async def _wait_for_complete_utterance(call_id: str, stt_manager, min_speech_ms:
                 continue
             
             # Not enough voiced audio yet - keep listening
-            if voiced_ms < min_speech_ms:
+            # Short answers ("yes", "center", "ten") need ~150ms+ of speech span
+            min_required_ms = min(min_speech_ms, 160)
+            if effective_speech_ms < min_required_ms:
                 # Short blip (cough/click) followed by long silence -> reset onset
                 if trailing_silence_ms >= silence_timeout_ms:
-                    logger.debug(f"[ConvOrch] 🔇 Ignoring short blip ({voiced_ms:.0f}ms voiced)")
+                    logger.info(f"[ConvOrch] 🔇 Ignoring short blip ({effective_speech_ms:.0f}ms speech)")
                     speech_start_abs = None
+                    last_voiced_abs = None
                     voiced_ms = 0.0
                     trailing_silence_ms = 0.0
                 if speech_start_abs is None or (time.time() - speech_onset_time) * 1000 < max_utterance_ms:
@@ -919,6 +990,7 @@ async def _wait_for_complete_utterance(call_id: str, stt_manager, min_speech_ms:
                     utterance_start = time.time()
                     processed_abs = 0
                     speech_start_abs = None
+                    last_voiced_abs = None
                     voiced_ms = 0.0
                     trailing_silence_ms = 0.0
                     
@@ -964,6 +1036,7 @@ async def _wait_for_complete_utterance(call_id: str, stt_manager, min_speech_ms:
                     utterance_start = time.time()
                     processed_abs = 0
                     speech_start_abs = None
+                    last_voiced_abs = None
                     voiced_ms = 0.0
                     trailing_silence_ms = 0.0
                     

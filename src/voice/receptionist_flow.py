@@ -348,7 +348,12 @@ class ReceptionistFlow:
                 logger.info(f"[ReceptionistFlow]    Intent: {intent_match.intent_tag.value}, Confidence: {intent_match.confidence:.2f}")
                 
                 # If healthcare data matched with high confidence, use it
-                if intent_match.should_query_database and intent_match.confidence >= 0.6:
+                # 🔥 FIX: while a booking is in progress, answers ("Liver function test", "10 AM",
+                # "center") must go to the booking flow, not be answered as FAQ data.
+                # Real questions during booking are handled by the booking flow's side-question path.
+                if self.booking_manager is not None:
+                    logger.info(f"[ReceptionistFlow] 📋 Booking active - FAQ data response skipped, routing to booking flow")
+                elif intent_match.should_query_database and intent_match.confidence >= 0.6:
                     logger.info(f"[ReceptionistFlow] 📚 Retrieving healthcare data for: {intent_match.intent_tag.value}")
                     
                     healthcare_response = await get_healthcare_data_response(
@@ -746,6 +751,46 @@ class ReceptionistFlow:
                             # For now, return this response and let caller provide more info
                             return vector_db_response
                     
+                    # 🔥 FIX: Side-question during booking → answer it, then resume the pending field
+                    if field_name == 'SIDE_QUESTION':
+                        question = (field_data or {}).get('original_question', response_text)
+                        pending_field = (field_data or {}).get('pending_field')
+                        logger.info(f"[ReceptionistFlow] 💬 Side-question during booking: '{question}' (pending: {pending_field})")
+                        try:
+                            answer = await self._generate_contextual_response(question)
+                        except Exception as side_err:
+                            logger.warning(f"[ReceptionistFlow] ⚠️ Side-question answer failed: {side_err}")
+                            answer = None
+                        pending_q = None
+                        if pending_field:
+                            prompts = BookingStateManager.FIELD_PROMPTS.get(pending_field, {})
+                            pending_q = prompts.get(self.language, prompts.get('en'))
+                        elif self.booking_manager.state.phase == BookingPhase.CONFIRMATION:
+                            pending_q = BookingWorkflowOrchestrator.generate_confirmation_prompt(self.booking_manager)
+                        resume = {'hi': "अब बुकिंग जारी रखते हैं।", 'bn': "এখন বুকিং চালিয়ে যাই।"}.get(
+                            self.language, "Now, to continue your booking:")
+                        reply = " ".join(p for p in [answer, resume if pending_q else None, pending_q] if p)
+                        self.last_asked_question = pending_q or self.last_asked_question
+                        self.context.conversation_history.append({
+                            "turn": self.context.turn_count, "speaker": "assistant", "text": reply})
+                        self.context.full_conversation_text += f"Assistant: {reply}\n"
+                        await self._synthesize_and_send(reply, "booking_question")
+                        return reply
+                    
+                    # 🔥 FIX: Caller wants to stop booking → acknowledge; data is kept and saved
+                    # as a partial booking at hangup (booking_manager is NOT cleared)
+                    if field_name == 'FAREWELL':
+                        reply = {
+                            'hi': "कोई बात नहीं। मैंने आपकी जानकारी सेव कर ली है, हमारी टीम आपको बुकिंग पूरी करने के लिए कॉल करेगी। धन्यवाद!",
+                        }.get(self.language,
+                              "No problem. I have saved your details, and our team will call you to complete the booking. Thank you!")
+                        logger.info(f"[ReceptionistFlow] 👋 Caller exited booking - details kept for partial save")
+                        self.context.conversation_history.append({
+                            "turn": self.context.turn_count, "speaker": "assistant", "text": reply})
+                        self.context.full_conversation_text += f"Assistant: {reply}\n"
+                        await self._synthesize_and_send(reply, "farewell")
+                        return reply
+                    
                     # 🔥 CRITICAL FIX: Handle field extraction results properly
                     if not success and field_name:
                         logger.info(f"[ReceptionistFlow]    Field extraction FAILED: {field_name}")
@@ -906,6 +951,8 @@ class ReceptionistFlow:
                     
                     if acknowledgment:
                         logger.info(f"[ReceptionistFlow] 📢 FIELD ACKNOWLEDGMENT: {acknowledgment[:80]}...")
+                        # Remember the pending question so silence/noise re-prompts repeat it
+                        self.last_asked_question = acknowledgment
                         self.context.conversation_history.append({
                             "turn": self.context.turn_count,
                             "speaker": "assistant",
@@ -949,9 +996,19 @@ class ReceptionistFlow:
                 
                 except Exception as booking_error:
                     logger.error(f"[ReceptionistFlow] ❌ BOOKING WORKFLOW ERROR: {booking_error}", exc_info=True)
-                    self.booking_manager = None
-                    error_msg = "I encountered an error. Could you please try again?"
-                    await self._synthesize_and_send(error_msg, "error")
+                    # 🔥 FIX: don't throw away the booking (was: booking_manager = None → flow lost,
+                    # caller had to start again). Keep state and re-ask the pending question.
+                    pending = None
+                    try:
+                        nf = self.booking_manager.get_next_field_to_collect()
+                        if nf:
+                            pending = BookingStateManager.FIELD_PROMPTS.get(nf, {}).get(
+                                self.language, BookingStateManager.FIELD_PROMPTS.get(nf, {}).get('en'))
+                    except Exception:
+                        pending = None
+                    pending = pending or getattr(self, 'last_asked_question', None)
+                    error_msg = "Sorry, could you please say that again? " + (pending or "")
+                    await self._synthesize_and_send(error_msg.strip(), "booking_question")
                     return error_msg
             
             # 🔥 NOT IN BOOKING - Use LLM for natural conversation
