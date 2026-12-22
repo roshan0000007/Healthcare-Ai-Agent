@@ -1098,6 +1098,14 @@ TONE: Professional, warm. E.g., "Let me confirm your booking details..."
                         caller_response, language
                     )
                     
+                    # 🔥 FIX: spoken Hindi/Hinglish times ("चार बजे", "पांच बजे", "साढ़े चार",
+                    # "शाम पांच बजे", "char baje") had no digits → no time was extracted and the
+                    # slot was never saved. Parse number words + period words first.
+                    spoken_time = BookingContextManager.parse_spoken_time(caller_response)
+                    if spoken_time:
+                        logger.info(f"[BookingExtract] ✅ Extracted spoken time: {spoken_time} (from: '{caller_response}')")
+                        return spoken_time
+                    
                     if normalized['canonical_time']:
                         logger.info(f"[BookingExtract] Extracted time (via normalization): {normalized['canonical_time']}")
                         return normalized['canonical_time']
@@ -1231,6 +1239,141 @@ TONE: Professional, warm. E.g., "Let me confirm your booking details..."
                     digits += inner
                     pending_repeat = 1
         return digits
+    
+    # Hour words 1-12 (Hindi, Romanized Hindi, English, English-in-Devanagari, Bengali). Nukta-free keys.
+    _HOUR_WORDS = {
+        'एक': 1, 'दो': 2, 'तीन': 3, 'चार': 4, 'पांच': 5, 'पाँच': 5, 'पंच': 5, 'पाच': 5, 'छह': 6, 'छः': 6,
+        'छे': 6, 'छै': 6, 'छ': 6, 'सात': 7, 'आठ': 8, 'नौ': 9, 'दस': 10, 'ग्यारह': 11, 'ग्यारा': 11,
+        'बारह': 12, 'बारा': 12,
+        'ek': 1, 'do': 2, 'teen': 3, 'tin': 3, 'char': 4, 'chaar': 4, 'paanch': 5, 'panch': 5, 'pach': 5,
+        'paach': 5, 'chhe': 6, 'che': 6, 'chhah': 6, 'cheh': 6, 'saat': 7, 'sat': 7, 'aath': 8, 'ath': 8,
+        'nau': 9, 'das': 10, 'dus': 10, 'gyarah': 11, 'gyara': 11, 'barah': 12, 'bara': 12,
+        'one': 1, 'two': 2, 'three': 3, 'four': 4, 'five': 5, 'six': 6, 'seven': 7, 'eight': 8,
+        'nine': 9, 'ten': 10, 'eleven': 11, 'twelve': 12,
+        'वन': 1, 'टू': 2, 'थ्री': 3, 'फोर': 4, 'फॉर': 4, 'फाइव': 5, 'फाईव': 5, 'सिक्स': 6, 'सेवन': 7,
+        'एट': 8, 'नाइन': 9, 'नाईन': 9, 'टेन': 10, 'इलेवन': 11, 'ट्वेल्व': 12, 'ट्वेल्भ': 12,
+        'এক': 1, 'দুই': 2, 'তিন': 3, 'চার': 4, 'পাঁচ': 5, 'ছয়': 6, 'সাত': 7, 'আট': 8, 'নয়': 9,
+        'দশ': 10, 'এগারো': 11, 'বারো': 12,
+    }
+    _MINUTE_WORDS = {
+        'पंद्रह': 15, 'पन्द्रह': 15, 'बीस': 20, 'पच्चीस': 25, 'तीस': 30, 'पैंतीस': 35, 'चालीस': 40,
+        'पैंतालीस': 45, 'पचास': 50, 'पचपन': 55,
+        'pandrah': 15, 'bees': 20, 'tees': 30, 'chalis': 40, 'paintalis': 45, 'pachas': 50,
+        'fifteen': 15, 'twenty': 20, 'thirty': 30, 'forty': 40, 'fifty': 50,
+        'थर्टी': 30, 'फिफ्टीन': 15, 'फोर्टी': 40, 'फिफ्टी': 50,
+    }
+    # Fraction prefixes: साढ़े 4 = 4:30, सवा 4 = 4:15, पौने 5 = 4:45
+    _HALF_WORDS = ('साढे', 'साड़े', 'साडे', 'sadhe', 'saadhe', 'sade', 'saade', 'साढ़े', 'half past')
+    _QUARTER_PAST_WORDS = ('सवा', 'sawa', 'sava', 'quarter past')
+    _QUARTER_TO_WORDS = ('पौने', 'पोने', 'paune', 'pone', 'quarter to')
+    _TIME_MARKERS = ('बजे', 'बज', 'बजकर', 'बजेके', 'baje', 'bje', 'baj', 'bajkar', "o'clock", 'oclock',
+                     'clock', 'टाइम', 'বাজে')
+    
+    @staticmethod
+    def parse_spoken_time(text: str) -> Optional[str]:
+        """
+        Parse a spoken appointment time to HH:MM (24h).
+        
+        Handles "चार बजे" → 16:00, "सुबह दस बजे" → 10:00, "शाम पांच बजे" → 17:00,
+        "साढ़े चार" → 16:30, "सवा ग्यारह" → 11:15, "पौने पांच" → 16:45, "डेढ़ बजे" → 13:30,
+        "ढाई बजे" → 14:30, "4:30", "४ बजे", "char baje", "five pm", "चार बजकर तीस मिनट" → 16:30.
+        
+        Without sahayak words (सुबह/शाम/am/pm), hours 1-6 are taken as afternoon/evening
+        (clinic hours), 7-11 as morning, 12 as noon.
+        """
+        import re
+        if not text:
+            return None
+        trans = str.maketrans('०१२३४५६७८९০১২৩৪৫৬৭৮৯', '01234567890123456789')
+        t = text.translate(trans).lower().replace('\u093c', '')  # strip nukta (ढ़ → ढ)
+        t = re.sub(r"[,!?।\"]", ' ', t)
+        t = re.sub(r'(\d)\s*[.:]\s*(\d{2})', r'\1:\2', t)  # "4.30" / "4 : 30" → 4:30
+        padded = ' ' + re.sub(r'\s+', ' ', t).strip() + ' '
+        
+        def has(words):
+            return any(f" {w.replace(chr(0x93c), '')} " in padded or
+                       (not w.isascii() and w.replace(chr(0x93c), '') in padded) for w in words)
+        
+        period = None
+        if has(('सुबह', 'सवेरे', 'subah', 'subha', 'morning', 'am', 'a.m.', 'सकाल', 'সকাল')):
+            period = 'am'
+        elif has(('दोपहर', 'dopahar', 'dophar', 'afternoon', 'noon', 'দুপুর')):
+            period = 'noon'
+        elif has(('शाम', 'shaam', 'sham', 'evening', 'संध्या', 'pm', 'p.m.', 'সন্ধ্যা', 'বিকেল')):
+            period = 'pm'
+        elif has(('रात', 'raat', 'rat', 'night', 'রাত')):
+            period = 'night'
+        
+        hour = minute = None
+        tokens = padded.split()
+        hour_words = {k.replace('\u093c', ''): v for k, v in BookingContextManager._HOUR_WORDS.items()}
+        minute_words = {k.replace('\u093c', ''): v for k, v in BookingContextManager._MINUTE_WORDS.items()}
+        markers = BookingContextManager._TIME_MARKERS
+        
+        # 1) explicit digits "4:30" / "16:00" / "4"
+        m = re.search(r'(?<!\d)(\d{1,2}):(\d{2})(?!\d)', padded)
+        if m:
+            hour, minute = int(m.group(1)), int(m.group(2))
+        else:
+            # Hour = number (digit or word) right before a marker (बजे/baje), else the first number
+            def as_hour(tok):
+                if tok.isdigit():
+                    return int(tok)
+                return hour_words.get(tok)
+            for i, tok in enumerate(tokens):
+                if any(tok.startswith(mk.replace(chr(0x93c), '')) for mk in markers) and i > 0:
+                    h = as_hour(tokens[i - 1])
+                    if h is not None:
+                        hour = h
+                        # minutes after "बजकर": "बजकर तीस (मिनट)" / "bajkar 30"
+                        if i + 1 < len(tokens):
+                            nxt = tokens[i + 1]
+                            minute = int(nxt) if nxt.isdigit() else minute_words.get(nxt)
+                        break
+            if hour is None:
+                for i, tok in enumerate(tokens):
+                    h = as_hour(tok)
+                    if h is not None and 1 <= h <= 12:
+                        hour = h
+                        # "चार तीस" (4 30)
+                        if i + 1 < len(tokens):
+                            nxt = tokens[i + 1]
+                            mm = int(nxt) if nxt.isdigit() and len(nxt) == 2 else minute_words.get(nxt)
+                            if mm is not None:
+                                minute = mm
+                        break
+            # डेढ़ (1:30) / ढाई (2:30) need no number word
+            if hour is None and has(('डेढ', 'डेढ़', 'dedh', 'derh')):
+                hour, minute = 1, 30
+            elif hour is None and has(('ढाई', 'dhai', 'dhaai')):
+                hour, minute = 2, 30
+            if hour is not None and minute is None:
+                if has(BookingContextManager._HALF_WORDS):
+                    minute = 30
+                elif has(BookingContextManager._QUARTER_PAST_WORDS):
+                    minute = 15
+                elif has(BookingContextManager._QUARTER_TO_WORDS):
+                    hour, minute = (hour - 1) or 12, 45
+        
+        if hour is None or not (0 <= hour <= 23):
+            return None
+        minute = minute or 0
+        if not (0 <= minute <= 59):
+            minute = 0
+        
+        # 12h → 24h
+        if hour <= 12:
+            if period == 'am':
+                hour = 0 if hour == 12 else hour
+            elif period == 'noon':
+                hour = hour if hour == 12 else (hour + 12 if hour <= 6 else hour)
+            elif period in ('pm', 'night'):
+                hour = hour if hour == 12 else hour + 12
+            else:
+                # No period word: clinic hours → 1-6 = afternoon/evening, 7-11 = morning, 12 = noon
+                if 1 <= hour <= 6:
+                    hour += 12
+        return f"{hour:02d}:{minute:02d}"
     
     @staticmethod
     def parse_spoken_pin(text: str) -> Optional[str]:
