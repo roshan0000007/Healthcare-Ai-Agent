@@ -518,7 +518,14 @@ async def start_conversation_orchestrator(call_id: str, language: str = "en") ->
                     if session and session.call_session and session.call_session.conversation_history:
                         conversation_history = session.call_session.conversation_history
                     
-                    if use_unified_router:
+                    if getattr(receptionist, 'pending_patient_registration', False):
+                        # ⚡ Name/age/gender intake is handled by fixed prompts in ReceptionistFlow -
+                        # skip the routing LLM call (~2.5s per turn) whose result is not used here
+                        logger.info(f"[ConvOrch] ⚡ Patient registration in progress - skipping intent routing")
+                        workflow_type = "patient_registration"
+                        workflow_config = {"intent": "patient_registration", "confidence": 1.0}
+                        system_prompt = None
+                    elif use_unified_router:
                         logger.info(f"[ConvOrch] 🎯 ========== UNIFIED ROUTING DECISION ==========")
                         logger.info(f"[ConvOrch]    Input: '{stt_result[:60]}...'")
                         logger.info(f"[ConvOrch]    Language: {language}, Tenant: {tenant_id}")

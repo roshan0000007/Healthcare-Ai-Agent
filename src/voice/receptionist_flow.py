@@ -13,6 +13,7 @@ FEATURES:
 import asyncio
 import logging
 import random
+import re
 import time
 from datetime import datetime
 from typing import Dict, Any, Optional
@@ -305,7 +306,13 @@ class ReceptionistFlow:
             if self.pending_patient_registration:
                 logger.info(f"[ReceptionistFlow] 🆕 MANDATORY PATIENT INTAKE: Step = {getattr(self, 'patient_registration_step', 'unknown')}")
                 
-                return await self._handle_patient_registration_step(response_text)
+                sends_before = getattr(self, '_tts_send_count', 0)
+                prompt = await self._handle_patient_registration_step(response_text)
+                # Retry / error branches only RETURN their prompt - speak it so the caller
+                # isn't left in silence (the orchestrator never plays returned text)
+                if prompt and getattr(self, '_tts_send_count', 0) == sends_before:
+                    await self._synthesize_and_send(prompt, "patient_registration")
+                return prompt
             
             # 🔥 PRIORITY 2: Existing patient or registration complete - proceed to booking/general flow
             # (Rest of the original logic follows...)
@@ -1052,6 +1059,163 @@ class ReceptionistFlow:
             self.context.full_conversation_text += f"Assistant: {fallback}\n"
             return fallback
     
+    # ------------------------------------------------------------------
+    # Patient registration: pull name / age / gender out of full sentences
+    # ------------------------------------------------------------------
+    MAX_PATIENT_AGE = 120
+
+    _NAME_LEADING_FILLERS = re.compile(
+        r"^(?:hi|hello|hey|ok|okay|yes|yeah|yup|so|well|sure|ji|haan|han|ha|accha|achha|"
+        r"हाँ|हां|जी|अच्छा|ठीक है)[\s,.!।]+",
+        re.IGNORECASE,
+    )
+    _NAME_PREFIXES = re.compile(
+        r"^(?:(?:my|mai|main)\s+(?:full\s+|good\s+|patient\s+)?name\s+(?:is\s+)?|my\s+name['’]s\s+|"
+        r"(?:the\s+|patient\s+)?name\s+is\s+|name\s*[:\-]\s*|i\s+am\s+|i['’]m\s+|im\s+|this\s+is\s+|"
+        r"it['’]s\s+|it\s+is\s+|call\s+me\s+|myself\s+|"
+        r"(?:mera|meraa|mere|meri)\s+(?:naam|nam|name)\s+(?:hai\s+|he\s+)?|"
+        r"(?:मेरा|मेरी)\s+नाम\s+(?:है\s+)?|नाम\s+|मैं\s+|"
+        r"আমার\s+নাম\s+|আমি\s+)",
+        re.IGNORECASE,
+    )
+    _NAME_SUFFIXES = re.compile(
+        r"(?:\s+(?:hai|he|hu|hun|hoon|hoo|here|speaking|ji|है|हूँ|हूं|हु|जी|বলছি))+$",
+        re.IGNORECASE,
+    )
+    # Where the name ends when the caller keeps talking ("Uday and I am 24")
+    _NAME_STOP = re.compile(
+        r"\s*(?:[,;।!?]|\.\s|\band\b|\baur\b|\bi\s+am\b|\bi['’]m\b|\bmy\s+age\b|\bage\b|\bumar\b|"
+        r"\bwant\b|\bwanted\b|\bwould\b|\bfrom\b|\bmeri\b|\bmy\b|\d|और|मेरी|उम्र|বয়স)",
+        re.IGNORECASE,
+    )
+    _NUMBER_WORDS = {
+        'one': 1, 'two': 2, 'three': 3, 'four': 4, 'five': 5, 'six': 6, 'seven': 7,
+        'eight': 8, 'nine': 9, 'ten': 10, 'eleven': 11, 'twelve': 12, 'thirteen': 13,
+        'fourteen': 14, 'fifteen': 15, 'sixteen': 16, 'seventeen': 17, 'eighteen': 18,
+        'nineteen': 19, 'twenty': 20, 'thirty': 30, 'forty': 40, 'fourty': 40, 'fifty': 50,
+        'sixty': 60, 'seventy': 70, 'eighty': 80, 'ninety': 90, 'hundred': 100,
+    }
+    _FEMALE_WORDS = {'female', 'woman', 'lady', 'girl', 'f', 'mahila', 'aurat', 'ladki', 'stri',
+                     'महिला', 'औरत', 'लड़की', 'स्त्री', 'নারী', 'মহিলা', 'মেয়ে'}
+    _MALE_WORDS = {'male', 'man', 'gent', 'gentleman', 'boy', 'm', 'purush', 'mard', 'ladka', 'aadmi',
+                   'पुरुष', 'आदमी', 'लड़का', 'मर्द', 'পুরুষ', 'ছেলে'}
+    _OTHER_GENDER_WORDS = {'other', 'others', 'transgender', 'anya', 'अन्य', 'অন্যান্য'}
+
+    def _extract_patient_name(self, text: str) -> Optional[str]:
+        """Return just the name from a caller sentence, or None if no usable name."""
+        from ..services.patient_lookup_service import PatientLookupService
+
+        if not text:
+            return None
+        cleaned = text.strip().strip('"\'')
+        # Leading fillers can repeat ("Okay, yes, my name is ...")
+        for _ in range(3):
+            stripped = self._NAME_LEADING_FILLERS.sub('', cleaned)
+            if stripped == cleaned:
+                break
+            cleaned = stripped
+        cleaned = self._NAME_PREFIXES.sub('', cleaned, count=1)
+        stop = self._NAME_STOP.search(cleaned)
+        if stop:
+            cleaned = cleaned[:stop.start()]
+        cleaned = self._NAME_SUFFIXES.sub('', cleaned.strip())
+        # Drop digits/punctuation only (\w would also strip Devanagari/Bengali vowel signs)
+        cleaned = re.sub(r"[0-9_.,!?;:\"()\[\]{}।|/\\*#@&+=<>~`]", ' ', cleaned)
+        cleaned = re.sub(r'\s+', ' ', cleaned).strip(" '-")
+
+        if len(cleaned) < 2 or len(cleaned.split()) > 4:
+            return None
+        if PatientLookupService._is_filler_word(cleaned, self.language) or \
+                PatientLookupService._is_filler_word(cleaned, 'en'):
+            return None
+        # Title-case Latin names; leave other scripts unchanged
+        return ' '.join(w[:1].upper() + w[1:].lower() if w.isascii() else w for w in cleaned.split())
+
+    def _extract_age(self, text: str) -> Optional[int]:
+        """Find an age in a sentence: '24', 'I am 24 years old', 'twenty four'."""
+        if not text:
+            return None
+        lowered = text.lower()
+        match = re.search(r'\b(\d{1,3})\b', lowered)
+        if match:
+            age = int(match.group(1))
+            return age if 1 <= age <= self.MAX_PATIENT_AGE else None
+        total, found = 0, False
+        for word in re.findall(r'[a-z]+', lowered.replace('-', ' ')):
+            value = self._NUMBER_WORDS.get(word)
+            if value is None:
+                if found:
+                    break  # number words ended
+                continue
+            found = True
+            total = total * 100 if value == 100 and total else total + value
+        if found and 1 <= total <= self.MAX_PATIENT_AGE:
+            return total
+        return None
+
+    def _extract_gender(self, text: str) -> Optional[str]:
+        """Whole-word gender match (M/F/O) so 'female' never reads as 'male'."""
+        if not text:
+            return None
+        # Split on spaces/punctuation (not \w, which breaks Devanagari words at vowel signs)
+        words = {w for w in re.split(r"[\s,.!?;:।\"'()\-]+", text.lower()) if w}
+        # Single letters only count when they are the whole answer ("M" / "F")
+        if len(words) > 1:
+            words -= {'m', 'f'}
+        if words & self._FEMALE_WORDS:
+            return 'F'
+        if words & self._MALE_WORDS:
+            return 'M'
+        if words & self._OTHER_GENDER_WORDS:
+            return 'O'
+        return None
+
+    async def _accept_registration_name(self, name: str, customer_input: str) -> str:
+        """Store the name; if age/gender were said in the same sentence, skip those questions."""
+        self.patient_name = name
+        self.registration_retry_count = 0
+        logger.info(f"[ReceptionistFlow] ✅ Name accepted: {name} (from: '{customer_input}')")
+
+        age = self._extract_age(customer_input)
+        gender = self._extract_gender(customer_input)
+        if age:
+            self.patient_age = age
+            logger.info(f"[ReceptionistFlow] ⚡ Age also captured from same sentence: {age}")
+        if gender:
+            self._prefilled_gender = gender
+            logger.info(f"[ReceptionistFlow] ⚡ Gender also captured from same sentence: {gender}")
+
+        self.context.conversation_history.append(
+            {"turn": self.context.turn_count, "speaker": "customer", "text": customer_input})
+
+        if age and gender:
+            # Everything collected in one go → save patient right away
+            self.patient_registration_step = 'collect_gender'
+            return await self._handle_patient_registration_step(customer_input)
+
+        if age:
+            self.patient_registration_step = 'collect_gender'
+            if self.language == 'hi':
+                prompt = f"धन्यवाद {name}। कृपया अपना लिंग बताएं - पुरुष, महिला, या अन्य।"
+            elif self.language == 'bn':
+                prompt = f"ধন্যবাদ {name}। দয়া করে আপনার লিঙ্গ বলুন - পুরুষ, মহিলা বা অন্যান্য।"
+            else:
+                prompt = f"Thank you, {name}. What is your gender - male, female, or other?"
+        else:
+            self.patient_registration_step = 'collect_age'
+            if self.language == 'hi':
+                prompt = f"धन्यवाद {name}। अब कृपया अपनी उम्र बताएं।"
+            elif self.language == 'bn':
+                prompt = f"ধন্যবাদ {name}। এখন আপনার বয়স বলুন।"
+            else:
+                prompt = f"Thank you, {name}. How old are you?"
+
+        self.context.conversation_history.append(
+            {"turn": self.context.turn_count, "speaker": "assistant", "text": prompt})
+        self.context.full_conversation_text += f"Customer: {customer_input}\nAssistant: {prompt}\n"
+        await self._synthesize_and_send(prompt, "patient_registration")
+        return prompt
+
     async def _handle_patient_registration_step(self, customer_input: str) -> str:
         """🔥 MANDATORY ONE-BY-ONE PATIENT REGISTRATION WITH RETRY LOGIC
         
@@ -1080,6 +1244,11 @@ class ReceptionistFlow:
             if step == 'collect_name':
                 # ===== STEP 1: Collect Patient Name =====
                 logger.info(f"[ReceptionistFlow] 📝 Collecting patient name (attempt {retry_count + 1}/{MAX_RETRIES})")
+                
+                # Pull just the name out of a sentence ("My name is Uday" -> "Uday")
+                extracted_name = self._extract_patient_name(customer_input)
+                if extracted_name:
+                    return await self._accept_registration_name(extracted_name, customer_input)
                 
                 # Reject filler words (ok, yes, hello, etc.)
                 if PatientLookupService._is_filler_word(customer_input, self.language):
@@ -1186,6 +1355,18 @@ class ReceptionistFlow:
                 # Capitalize first letter of each word (name format)
                 cleaned_name = ' '.join(word.capitalize() for word in cleaned_name.split())
                 
+                # A long sentence is not a name - ask again instead of saving the whole sentence
+                if len(cleaned_name.split()) > 4:
+                    logger.warning(f"[ReceptionistFlow] ⚠️  Input looks like a sentence, not a name: '{cleaned_name}'")
+                    self.registration_retry_count = retry_count + 1
+                    if self.registration_retry_count < MAX_RETRIES:
+                        if self.language == 'hi':
+                            return "कृपया सिर्फ़ अपना नाम बताएं।"
+                        elif self.language == 'bn':
+                            return "দয়া করে শুধু আপনার নামটি বলুন।"
+                        return "Please tell me just your name."
+                    cleaned_name = "Guest Patient"
+                
                 self.patient_name = cleaned_name
                 self.patient_registration_step = 'collect_age'
                 self.registration_retry_count = 0  # Reset retry counter
@@ -1224,6 +1405,12 @@ class ReceptionistFlow:
                 # Parse and validate age
                 age = PatientLookupService.validate_age(customer_input)
                 
+                if age is None:
+                    # Sentences like "I am 24 years old" / "twenty four"
+                    age = self._extract_age(customer_input)
+                elif age > self.MAX_PATIENT_AGE:
+                    age = None  # e.g. STT "124" - ask again
+                
                 logger.info(f"[ReceptionistFlow] 🔍 Age parsing result: {age}")
                 
                 if age is None:
@@ -1246,11 +1433,11 @@ class ReceptionistFlow:
                             prompt = "What is your gender - male, female, or other?"
                     else:
                         if self.language == 'hi':
-                            prompt = "कृपया सही उम्र बताएं (1 से 150 के बीच)।"
+                            prompt = "कृपया अपनी सही उम्र बताएं।"
                         elif self.language == 'bn':
-                            prompt = "দয়া করে সঠিক বয়স বলুন (1 থেকে 150 এর মধ্যে)।"
+                            prompt = "দয়া করে আপনার সঠিক বয়স বলুন।"
                         else:
-                            prompt = "Please tell me your age between 1 and 150."
+                            prompt = "Please tell me your age in years."
                     
                     return prompt
                 
@@ -1258,6 +1445,10 @@ class ReceptionistFlow:
                 self.patient_age = age
                 self.patient_registration_step = 'collect_gender'
                 self.registration_retry_count = 0  # Reset retry counter
+                
+                # Gender already given earlier (or in this sentence) → save now, skip the question
+                if getattr(self, '_prefilled_gender', None) or self._extract_gender(customer_input):
+                    return await self._handle_patient_registration_step(customer_input)
                 
                 logger.info(f"[ReceptionistFlow] ✅ Age accepted: {self.patient_age}")
                 logger.info(f"[ReceptionistFlow] 🔄 Moving to next step: collect_gender")
@@ -1290,6 +1481,10 @@ class ReceptionistFlow:
                 
                 # Normalize gender
                 gender = PatientLookupService.normalize_gender(customer_input, self.language)
+                
+                # Word-level match first ("I am female" must not match "male")
+                gender = self._extract_gender(customer_input) or getattr(self, '_prefilled_gender', None) or gender
+                self._prefilled_gender = None
                 
                 # Even normalize_gender returns 'O' as default, so we accept it
                 # (though we could add retry logic if needed)
@@ -1527,11 +1722,11 @@ class ReceptionistFlow:
                     logger.warning(f"[ReceptionistFlow] ⚠️  Invalid age: '{customer_input}'")
                     
                     if self.language == 'hi':
-                        prompt = "कृपया सही उम्र बताएं (1 से 150 के बीच)।"
+                        prompt = "कृपया अपनी सही उम्र बताएं।"
                     elif self.language == 'bn':
-                        prompt = "দয়া করে সঠিক বয়স বলুন (1 থেকে 150 এর মধ্যে)।"
+                        prompt = "দয়া করে আপনার সঠিক বয়স বলুন।"
                     else:
-                        prompt = "Please tell me your age between 1 and 150."
+                        prompt = "Please tell me your age in years."
                     
                     return prompt
                 
@@ -2516,6 +2711,8 @@ Use real data provided above. Never make up information."""
         🔥 FIX #5: Add TTS latency tracking for TTFB (time to first RTP byte)
         🔥 CRITICAL: Strip SSML tags before TTS (Sarvam API does not support SSML markup)
         """
+        # Counts spoken replies so callers can detect a prompt that was returned but never spoken
+        self._tts_send_count = getattr(self, '_tts_send_count', 0) + 1
         import re
         import uuid
         import time
