@@ -521,6 +521,29 @@ Generate the question NOW. Only the question, nothing else."""
         self.state.last_updated = datetime.now()
         logger.info(f"[BookingStateManager] Phase transition: {old_phase.value} → {new_phase.value}")
     
+    # Placeholder service names set by keyword capture (not a real service choice)
+    _PLACEHOLDER_SERVICE_NAMES = {'generic_test', 'clarification_requested', 'N/A', ''}
+    
+    def has_booking_data(self) -> bool:
+        """
+        True only if the caller actually gave booking details in this call's booking flow.
+        
+        Used to decide whether a call is saved to the bookings table / Google Sheet.
+        Data pre-filled from patient lookup (name/age/gender of an existing patient)
+        does NOT count - a general enquiry call must not create a booking row.
+        """
+        s = self.state
+        if s.phase == BookingPhase.BOOKING_COMPLETE or s.booking_ref:
+            return True
+        if s.selected_service_id:
+            return True
+        if s.selected_service_name and s.selected_service_name not in self._PLACEHOLDER_SERVICE_NAMES:
+            return True
+        if s.preferred_date or s.preferred_time:
+            return True
+        # Any field the caller answered inside the booking flow (collect_response)
+        return bool(s.collected_details)
+    
     def mark_complete(self) -> bool:
         """
         Mark booking as ready for confirmation

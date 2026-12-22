@@ -499,35 +499,10 @@ class ReceptionistFlow:
                             logger.info(f"[ReceptionistFlow]    ├─ Slot ID: {details.get('slot_id')}")
                             logger.info(f"[ReceptionistFlow]    └─ 📊 Database saved: patient, booking, booking_items, slot, call_log")
                             
-                            # 🔥 Export booking to Google Sheets (8 required columns only)
-                            logger.info(f"[ReceptionistFlow] 📊 Exporting booking to Google Sheets (8 columns)...")
-                            try:
-                                from ..services.google_sheets_booking_exporter import GoogleSheetsBookingExporter
-                                
-                                # Prepare booking data for Google Sheets - 8 REQUIRED COLUMNS ONLY
-                                sheets_data = {
-                                    'booking_ref': booking_ref,
-                                    'patient_name': self.booking_manager.state.patient_name,
-                                    'service_name': self.booking_manager.state.selected_service_name,
-                                    'total_amount': details.get('total_amount', 0),
-                                    'appointment_date': self.booking_manager.state.preferred_date,
-                                    'appointment_time': self.booking_manager.state.preferred_time,
-                                    'collection_mode': self.booking_manager.state.collection_mode,
-                                    'collection_address': self.booking_manager.state.collection_address or 'N/A',
-                                }
-                                
-                                logger.info(f"[ReceptionistFlow]    ├─ 📋 Columns to export: 8 (Ref, Patient, Service, Amount, Date, Time, Mode, Address)")
-                                
-                                # Export to Google Sheets
-                                exporter = GoogleSheetsBookingExporter()
-                                sheets_success = await exporter.export_booking(sheets_data)
-                                
-                                if sheets_success:
-                                    logger.info(f"[ReceptionistFlow] ✅ Google Sheets export successful (8 columns)")
-                                else:
-                                    logger.warning(f"[ReceptionistFlow] ⚠️  Google Sheets export failed (booking still saved in DB)")
-                            except Exception as sheets_error:
-                                logger.warning(f"[ReceptionistFlow] ⚠️  Could not export to Google Sheets: {sheets_error}")
+                            # 🔥 FIX: Google Sheets row is written ONCE by confirm_and_persist_booking()
+                            # (background export, step 6). Exporting again here added a duplicate row
+                            # for every confirmed booking.
+                            logger.info(f"[ReceptionistFlow] 📊 Google Sheets export queued by confirm_and_persist_booking (single row)")
                             
                             # Generate confirmation message (multilingual)
                             confirmation = BookingWorkflowOrchestrator.generate_confirmation_message(
@@ -1732,7 +1707,11 @@ class ReceptionistFlow:
             
             # Look back through conversation to see if booking was already initiated
             is_booking_in_progress = False
-            if conversation_history and len(conversation_history) > 0:
+            # 🔥 FIX: Only trust history when a booking flow actually exists for this call.
+            # Answering a general enquiry ("OPD का समय सुबह 9 बजे है") contains 'समय'/'time',
+            # which previously marked the NEXT enquiry as booking and opened a booking
+            # session → general enquiry calls were saved to bookings table + Sheet.
+            if conversation_history and len(conversation_history) > 0 and getattr(self, 'booking_manager', None):
                 # Check last 5 turns for booking context
                 recent_turns = conversation_history[-10:] if len(conversation_history) > 10 else conversation_history
                 

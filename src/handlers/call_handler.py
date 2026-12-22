@@ -1086,7 +1086,20 @@ class CallHandler:
                             from ..voice.receptionist_flow import get_receptionist_flow
                             receptionist = get_receptionist_flow(call_id)
                             
-                            if receptionist and receptionist.booking_manager:
+                            booking_has_data = bool(
+                                receptionist and receptionist.booking_manager
+                                and receptionist.booking_manager.has_booking_data()
+                            )
+                            
+                            if receptionist and receptionist.booking_manager and not booking_has_data:
+                                # Booking flow was opened (e.g. "OPD timing?" misread as booking) but the
+                                # caller gave no booking details → general enquiry: no booking row, no Sheet row
+                                _bs = receptionist.booking_manager.state
+                                log.info(f"[CallHandler] ℹ️ Booking flow opened but NO booking details given "
+                                         f"(phase={_bs.phase.value}, service=None, date/time=None) - "
+                                         f"treating as general enquiry: skipping bookings table + Google Sheet save")
+                            
+                            if booking_has_data:
                                 log.info(f"[CallHandler] 💾 BOOKING FLOW WAS ACTIVE - Attempting to persist partial booking...")
                                 
                                 booking_state = receptionist.booking_manager.state

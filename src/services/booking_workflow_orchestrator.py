@@ -1481,6 +1481,13 @@ Thank you for choosing Apollo Healthcare!
         import threading
         from .google_sheets_booking_exporter import GoogleSheetsBookingExporter
         
+        # Guard: never write a Sheet / bookings row for a call where the caller gave
+        # no booking details (general enquiry), whoever calls this method
+        if not manager.has_booking_data():
+            logger.info(f"[BookingOrch] ℹ️ No booking details collected for call {call_id} - "
+                        f"skipping partial Google Sheets + MySQL save (general enquiry)")
+            return
+        
         def export_partial_in_background():
             """Background export function for partial data - direct gspread (no webhook)"""
             try:
