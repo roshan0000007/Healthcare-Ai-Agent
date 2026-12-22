@@ -1064,30 +1064,6 @@ class ReceptionistFlow:
     # ------------------------------------------------------------------
     MAX_PATIENT_AGE = 120
 
-    _NAME_LEADING_FILLERS = re.compile(
-        r"^(?:hi|hello|hey|ok|okay|yes|yeah|yup|so|well|sure|ji|haan|han|ha|accha|achha|"
-        r"हाँ|हां|जी|अच्छा|ठीक है)[\s,.!।]+",
-        re.IGNORECASE,
-    )
-    _NAME_PREFIXES = re.compile(
-        r"^(?:(?:my|mai|main)\s+(?:full\s+|good\s+|patient\s+)?name\s+(?:is\s+)?|my\s+name['’]s\s+|"
-        r"(?:the\s+|patient\s+)?name\s+is\s+|name\s*[:\-]\s*|i\s+am\s+|i['’]m\s+|im\s+|this\s+is\s+|"
-        r"it['’]s\s+|it\s+is\s+|call\s+me\s+|myself\s+|"
-        r"(?:mera|meraa|mere|meri)\s+(?:naam|nam|name)\s+(?:hai\s+|he\s+)?|"
-        r"(?:मेरा|मेरी)\s+नाम\s+(?:है\s+)?|नाम\s+|मैं\s+|"
-        r"আমার\s+নাম\s+|আমি\s+)",
-        re.IGNORECASE,
-    )
-    _NAME_SUFFIXES = re.compile(
-        r"(?:\s+(?:hai|he|hu|hun|hoon|hoo|here|speaking|ji|है|हूँ|हूं|हु|जी|বলছি))+$",
-        re.IGNORECASE,
-    )
-    # Where the name ends when the caller keeps talking ("Uday and I am 24")
-    _NAME_STOP = re.compile(
-        r"\s*(?:[,;।!?]|\.\s|\band\b|\baur\b|\bi\s+am\b|\bi['’]m\b|\bmy\s+age\b|\bage\b|\bumar\b|"
-        r"\bwant\b|\bwanted\b|\bwould\b|\bfrom\b|\bmeri\b|\bmy\b|\d|और|मेरी|उम्र|বয়স)",
-        re.IGNORECASE,
-    )
     _NUMBER_WORDS = {
         'one': 1, 'two': 2, 'three': 3, 'four': 4, 'five': 5, 'six': 6, 'seven': 7,
         'eight': 8, 'nine': 9, 'ten': 10, 'eleven': 11, 'twelve': 12, 'thirteen': 13,
@@ -1102,34 +1078,12 @@ class ReceptionistFlow:
     _OTHER_GENDER_WORDS = {'other', 'others', 'transgender', 'anya', 'अन्य', 'অন্যান্য'}
 
     def _extract_patient_name(self, text: str) -> Optional[str]:
-        """Return just the name from a caller sentence, or None if no usable name."""
-        from ..services.patient_lookup_service import PatientLookupService
-
-        if not text:
-            return None
-        cleaned = text.strip().strip('"\'')
-        # Leading fillers can repeat ("Okay, yes, my name is ...")
-        for _ in range(3):
-            stripped = self._NAME_LEADING_FILLERS.sub('', cleaned)
-            if stripped == cleaned:
-                break
-            cleaned = stripped
-        cleaned = self._NAME_PREFIXES.sub('', cleaned, count=1)
-        stop = self._NAME_STOP.search(cleaned)
-        if stop:
-            cleaned = cleaned[:stop.start()]
-        cleaned = self._NAME_SUFFIXES.sub('', cleaned.strip())
-        # Drop digits/punctuation only (\w would also strip Devanagari/Bengali vowel signs)
-        cleaned = re.sub(r"[0-9_.,!?;:\"()\[\]{}।|/\\*#@&+=<>~`]", ' ', cleaned)
-        cleaned = re.sub(r'\s+', ' ', cleaned).strip(" '-")
-
-        if len(cleaned) < 2 or len(cleaned.split()) > 4:
-            return None
-        if PatientLookupService._is_filler_word(cleaned, self.language) or \
-                PatientLookupService._is_filler_word(cleaned, 'en'):
-            return None
-        # Title-case Latin names; leave other scripts unchanged
-        return ' '.join(w[:1].upper() + w[1:].lower() if w.isascii() else w for w in cleaned.split())
+        """Return just the name (Latin script) from a caller sentence, or None if no usable name.
+        
+        "कि मेरा नाम अजय" → "Ajay", "My Name Is Uday." → "Uday"
+        """
+        from ..services.patient_lookup_service import clean_patient_name
+        return clean_patient_name(text, self.language)
 
     def _extract_age(self, text: str) -> Optional[int]:
         """Find an age in a sentence: '24', 'I am 24 years old', 'twenty four'."""
@@ -1355,8 +1309,8 @@ class ReceptionistFlow:
                 # Capitalize first letter of each word (name format)
                 cleaned_name = ' '.join(word.capitalize() for word in cleaned_name.split())
                 
-                # A long sentence is not a name - ask again instead of saving the whole sentence
-                if len(cleaned_name.split()) > 4:
+                # No name could be pulled out of what was said - ask again, never save the sentence
+                if not self._extract_patient_name(cleaned_name):
                     logger.warning(f"[ReceptionistFlow] ⚠️  Input looks like a sentence, not a name: '{cleaned_name}'")
                     self.registration_retry_count = retry_count + 1
                     if self.registration_retry_count < MAX_RETRIES:

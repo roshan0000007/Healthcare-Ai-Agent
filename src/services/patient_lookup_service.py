@@ -99,6 +99,181 @@ class PatientLookupResult:
         }
 
 
+# ============================================================
+# PATIENT NAME CLEANING ("कि मेरा नाम अजय" → "Ajay")
+# ============================================================
+# Phrases that introduce the name - the name is what comes AFTER them (searched anywhere)
+_NAME_INTRO_PHRASES = [
+    p.split() for p in (
+        'my full name is', 'my good name is', 'my name is', "my name's", 'the name is', 'name is',
+        'mera naam', 'mera nam', 'mera name', 'meraa naam', 'mere naam', 'meri naam', 'naam',
+        'मेरा नाम', 'मेरी नाम', 'मेरे नाम', 'नाम',
+        'আমার নাম', 'নাম',
+        'i am', "i'm", 'im', 'this is', 'myself', 'call me', "it's", 'it is',
+        'main', 'mai', 'मैं', 'मै', 'আমি',
+    )
+]
+_NAME_INTRO_PHRASES.sort(key=len, reverse=True)  # longest match first
+# Words skipped right after the intro phrase ("नाम है अजय", "name is is")
+_NAME_LINK_WORDS = {'है', 'hai', 'he', 'h', 'is', 'হল', 'হলো'}
+# Words dropped from the start ("कि", "हाँ जी", "okay so", ...)
+_NAME_LEADING_FILLERS = {
+    'ok', 'okay', 'yes', 'yeah', 'yup', 'yep', 'hello', 'hi', 'hey', 'so', 'well', 'sure', 'right',
+    'um', 'uh', 'umm', 'hmm', 'sir', 'madam', 'mam', "ma'am", 'ji', 'haan', 'han', 'ha', 'haa',
+    'accha', 'achha', 'acha', 'theek', 'ki', 'ke', 'to', 'toh', 'ji haan', 'that', "that's",
+    'कि', 'की', 'तो', 'जी', 'हाँ', 'हां', 'हा', 'अच्छा', 'ओके', 'ओक', 'हेलो', 'हैलो', 'हलो', 'ठीक',
+    'हम्म', 'वो', 'जैसे', 'हाँजी', 'হ্যাঁ', 'আচ্ছা', 'ঠিক', 'হ্যালো', 'তো',
+}
+# Where the name ends ("अजय है", "Uday and I am 24", "अजय बोल रहा हूँ")
+_NAME_STOP_WORDS = {
+    'and', 'i', 'my', 'me', 'age', 'aged', 'years', 'year', 'old', 'here', 'speaking', 'calling',
+    'from', 'want', 'wanted', 'would', 'is', 'am', 'are', 'was', 'please', 'sir', 'madam', 'the',
+    'hai', 'hain', 'hoon', 'hun', 'hu', 'hoo', 'bol', 'bolraha', 'raha', 'rahi', 'aur', 'ji', 'se',
+    'meri', 'mera', 'umar', 'umr', 'saal', 'sal', 'ka', 'ki', 'ke',
+    'है', 'हैं', 'हूँ', 'हूं', 'हु', 'हुँ', 'बोल', 'रहा', 'रही', 'और', 'जी', 'से', 'मेरी', 'मेरा',
+    'उम्र', 'साल', 'का', 'की', 'के', 'था', 'थी',
+    'বলছি', 'আর', 'এবং', 'আমার', 'বয়স', 'বয়স', 'বছর',
+}
+
+# Devanagari → Latin (Bengali is mapped onto the same table: Bengali = Devanagari + 0x80)
+_DEVA_VOWELS = {'अ': 'a', 'आ': 'a', 'इ': 'i', 'ई': 'i', 'उ': 'u', 'ऊ': 'u', 'ऋ': 'ri', 'ए': 'e',
+                'ऐ': 'ai', 'ओ': 'o', 'औ': 'au', 'ऍ': 'e', 'ऑ': 'o'}
+_DEVA_MATRAS = {'ा': 'a', 'ि': 'i', 'ी': 'i', 'ु': 'u', 'ू': 'u', 'ृ': 'ri', 'े': 'e', 'ै': 'ai',
+                'ो': 'o', 'ौ': 'au', 'ॅ': 'e', 'ॉ': 'o'}
+_DEVA_CONSONANTS = {
+    'क': 'k', 'ख': 'kh', 'ग': 'g', 'घ': 'gh', 'ङ': 'n', 'च': 'ch', 'छ': 'chh', 'ज': 'j', 'झ': 'jh',
+    'ञ': 'n', 'ट': 't', 'ठ': 'th', 'ड': 'd', 'ढ': 'dh', 'ण': 'n', 'त': 't', 'थ': 'th', 'द': 'd',
+    'ध': 'dh', 'न': 'n', 'प': 'p', 'फ': 'f', 'ब': 'b', 'भ': 'bh', 'म': 'm', 'य': 'y', 'र': 'r',
+    'ल': 'l', 'व': 'v', 'श': 'sh', 'ष': 'sh', 'स': 's', 'ह': 'h', 'ळ': 'l',
+    # Precomposed nukta letters (also what Bengali ড় ঢ় য় map onto) and Bengali ৎ
+    '\u0958': 'q', '\u0959': 'kh', '\u095a': 'g', '\u095b': 'z', '\u095c': 'r', '\u095d': 'rh',
+    '\u095e': 'f', '\u095f': 'y', '\u094e': 't',
+}
+_DEVA_NUKTA = {'क': 'q', 'ख': 'kh', 'ग': 'g', 'ज': 'z', 'ड': 'r', 'ढ': 'rh', 'फ': 'f'}
+
+
+def transliterate_name_to_latin(text: str) -> str:
+    """'अजय' → 'Ajay', 'राहुल शर्मा' → 'Rahul Sharma', 'আকাশ' → 'Akash'. Latin text is unchanged."""
+    if not text:
+        return text
+    words = []
+    for word in text.split():
+        if word.isascii():
+            words.append(word)
+            continue
+        # Bengali → Devanagari code points (same layout, offset 0x80)
+        chars = [chr(ord(c) - 0x80) if 0x0980 <= ord(c) <= 0x09FF else c for c in word]
+        chars = [c for c in chars if c not in ('\u200c', '\u200d')]
+        out, i, n = [], 0, len(chars)
+        last_inherent = None   # index in `out` of the last inherent 'a'
+        conjunct_before_last = False
+        while i < n:
+            c = chars[i]
+            if c in _DEVA_CONSONANTS:
+                nukta = i + 1 < n and chars[i + 1] == '\u093c'
+                out.append(_DEVA_NUKTA.get(c, _DEVA_CONSONANTS[c]) if nukta else _DEVA_CONSONANTS[c])
+                j = i + 2 if nukta else i + 1
+                nxt = chars[j] if j < n else ''
+                if nxt == '\u094d':  # virama → no vowel
+                    i = j + 1
+                    conjunct_before_last = True
+                    continue
+                if nxt in _DEVA_MATRAS:
+                    out.append(_DEVA_MATRAS[nxt])
+                    last_inherent = None
+                    i = j + 1
+                else:
+                    out.append('a')  # inherent vowel
+                    last_inherent = len(out) - 1
+                    i = j
+                if i >= n or chars[i] in ('ं', 'ँ', 'ः'):
+                    pass
+                else:
+                    conjunct_before_last = False
+                continue
+            if c in _DEVA_VOWELS:
+                out.append(_DEVA_VOWELS[c])
+                last_inherent = None
+            elif c in ('ं', 'ँ'):
+                nxt = chars[i + 1] if i + 1 < n else ''
+                out.append('m' if nxt in ('प', 'फ', 'ब', 'भ', 'म') else 'n')
+            elif c == 'ः':
+                out.append('h')
+            elif c.isalpha():
+                out.append(c)
+            i += 1
+        # Drop the word-final inherent 'a' (अजय → Ajay) unless it follows a conjunct (सत्य → Satya)
+        if last_inherent is not None and last_inherent == len(out) - 1 and len(out) > 2 \
+                and not conjunct_before_last:
+            out.pop()
+        latin = ''.join(out)
+        words.append(latin[:1].upper() + latin[1:] if latin.isascii() else word)
+    return ' '.join(words)
+
+
+def clean_patient_name(text: Optional[str], language: str = 'en') -> Optional[str]:
+    """
+    Return ONLY the patient's name (Latin script, title case) from what the caller said,
+    or None if no usable name is present.
+
+    "कि मेरा नाम अजय" → "Ajay", "My Name Is Uday." → "Uday", "mera naam Rohit Verma hai" → "Rohit Verma",
+    "मैं अजय बोल रहा हूँ" → "Ajay", "Rahul Sharma" → "Rahul Sharma" (already clean → unchanged)
+    """
+    import re
+    if not text or not str(text).strip():
+        return None
+    s = str(text).strip().strip('"\'')
+    s = s.replace('’', "'")
+    # Punctuation becomes a boundary token ("," / "।" end the name)
+    tokens = re.findall(r"[^\s,.!?।॥;:\"()\[\]]+|[,.!?।॥;:]", s)
+    lowered = [t.lower() for t in tokens]
+
+    # 1) Text after an intro phrase, searched anywhere ("कि मेरा नाम अजय")
+    start = None
+    for idx in range(len(lowered)):
+        for phrase in _NAME_INTRO_PHRASES:
+            if lowered[idx:idx + len(phrase)] == phrase:
+                start = idx + len(phrase)
+                break
+        if start is not None:
+            break
+    if start is None:
+        start = 0
+        while start < len(lowered) and (lowered[start] in _NAME_LEADING_FILLERS
+                                        or re.fullmatch(r'[,.!?।॥;:]', lowered[start])):
+            start += 1
+    while start < len(lowered) and (lowered[start] in _NAME_LINK_WORDS
+                                    or re.fullmatch(r'[,.!?।॥;:]', lowered[start])):
+        start += 1
+
+    # 2) Name runs until punctuation, a digit, or a stop word
+    name_tokens = []
+    for tok, low in zip(tokens[start:], lowered[start:]):
+        if re.fullmatch(r'[,.!?।॥;:]', tok) or any(ch.isdigit() for ch in tok) or low in _NAME_STOP_WORDS:
+            break
+        name_tokens.append(tok)
+    # Trailing fillers / honorifics ("अजय जी")
+    while name_tokens and name_tokens[-1].lower() in _NAME_LEADING_FILLERS:
+        name_tokens.pop()
+
+    name = ' '.join(name_tokens).strip(" '-")
+    if len(name) < 2 or len(name_tokens) > 4:
+        return None
+    for fillers in FILLER_WORDS.values():
+        if name.lower() in fillers:
+            return None
+
+    name = transliterate_name_to_latin(name)
+    return ' '.join(w[:1].upper() + w[1:].lower() if w.isascii() else w for w in name.split())
+
+
+def sanitize_stored_name(name: Optional[str], language: str = 'en') -> Optional[str]:
+    """Clean a name before saving/exporting; keeps the original if cleaning finds nothing."""
+    if not name:
+        return name
+    return clean_patient_name(name, language) or name
+
+
 class PatientLookupService:
     """
     Service for patient lookup and registration
@@ -272,6 +447,12 @@ class PatientLookupService:
                 
                 # 🔥 LOG: Confirm we're using the actual caller number, not placeholder
                 logger.info(f"[PatientRegistration] ✅ Using actual caller phone: {normalized_phone} (original: {caller_number_original})")
+                
+                # Save the name only, never the caller's sentence ("कि मेरा नाम अजय" → "Ajay")
+                cleaned = clean_patient_name(name)
+                if cleaned and cleaned != name:
+                    logger.info(f"[PatientRegistration] 🧹 Name cleaned: '{name}' → '{cleaned}'")
+                    name = cleaned
                 
                 # 🔥 FIX: Reject filler words for patient name
                 name_lower = name.lower().strip()

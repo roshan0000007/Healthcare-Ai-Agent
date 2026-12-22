@@ -92,7 +92,9 @@ class BookingWorkflowOrchestrator:
                 # Existing patient - populate info but still ask for service first
                 logger.info(f"[BookingOrch] ✅ Existing patient found: {patient_lookup.name}")
                 manager.state.patient_id = patient_lookup.patient_id
-                manager.state.patient_name = patient_lookup.name
+                # Older records may hold a whole sentence ("कि मेरा नाम अजय") → use the name only
+                from .patient_lookup_service import sanitize_stored_name
+                manager.state.patient_name = sanitize_stored_name(patient_lookup.name)
                 manager.state.patient_phone = patient_lookup.phone
                 manager.state.patient_age = patient_lookup.age
                 manager.state.patient_gender = patient_lookup.gender

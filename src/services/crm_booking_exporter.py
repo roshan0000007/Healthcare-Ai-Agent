@@ -137,9 +137,10 @@ class CRMBookingExporter:
             or (details.get('details') or {}).get('booking_ref')
             or state.booking_ref
         )
+        from .patient_lookup_service import sanitize_stored_name
         return {
             'booking_ref': booking_ref,
-            'patient_name': state.patient_name,
+            'patient_name': sanitize_stored_name(state.patient_name),
             'patient_email': getattr(state, 'patient_email', None),
             'patient_phone': state.patient_phone or state.caller_number,
             'service_name': state.selected_service_name,

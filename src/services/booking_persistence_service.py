@@ -410,6 +410,8 @@ class BookingPersistenceService:
                 # 🔥 Names stored on the booking row (same values exported to Google Sheets)
                 booking_patient_name = (patient_name if patient_name and patient_name != "Unknown" else None) \
                     or (patient.name if patient is not None and getattr(patient, 'name', None) else None)
+                from .patient_lookup_service import sanitize_stored_name
+                booking_patient_name = sanitize_stored_name(booking_patient_name)
                 booking_service_name = service_name
                 if not booking_service_name and requested_items:
                     booking_service_name = ", ".join(i.get('name') for i in requested_items if i.get('name')) or None
@@ -858,6 +860,8 @@ class BookingPersistenceService:
                 # 🔥 Names stored on the booking row (same values exported to Google Sheets)
                 partial_patient_name = manager.state.patient_name or (
                     patient.name if patient is not None and getattr(patient, 'name', None) else None)
+                from .patient_lookup_service import sanitize_stored_name
+                partial_patient_name = sanitize_stored_name(partial_patient_name)
                 partial_service_name = manager.state.selected_service_name
                 if not partial_service_name and manager.state.requested_items:
                     partial_service_name = ", ".join(

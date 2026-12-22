@@ -667,6 +667,13 @@ TONE: Professional, warm. E.g., "Let me confirm your booking details..."
                     
                     import re
                     
+                    # Name only, Latin script: "कि मेरा नाम अजय" → "Ajay", "My name is Uday" → "Uday"
+                    from .patient_lookup_service import clean_patient_name
+                    clean_name = clean_patient_name(caller_response, language)
+                    if clean_name:
+                        logger.info(f"[BookingExtract] ✅ Extracted name: '{clean_name}' (from: '{caller_response}')")
+                        return clean_name
+                    
                     name = caller_response.strip()
                     
                     # 🔥 CRITICAL: Strip Devanagari punctuation (।, ॥, etc.)

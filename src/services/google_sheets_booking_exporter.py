@@ -444,10 +444,11 @@ class GoogleSheetsBookingExporter:
         Returns:
             Dictionary with only 8 required columns for Google Sheets export
         """
+        from .patient_lookup_service import sanitize_stored_name
         export_data = {
             # 8 REQUIRED COLUMNS ONLY
             'booking_ref': booking_details.get('booking_ref'),
-            'patient_name': manager.state.patient_name,
+            'patient_name': sanitize_stored_name(manager.state.patient_name),
             'service_name': manager.state.selected_service_name,
             # Doctor/OPD and some services have no fixed price → 0 instead of None
             # (None made the required-field check reject the whole row)
@@ -484,11 +485,13 @@ class GoogleSheetsBookingExporter:
         # Generate booking ref from call ID if not available
         booking_ref = manager.state.booking_ref or f"PARTIAL-{hashlib.md5(call_id.encode()).hexdigest()[:8].upper()}"
         
+        from .patient_lookup_service import sanitize_stored_name
+        
         # Collect whatever data is available
         export_data = {
             # 8 COLUMNS - use empty string for missing
             'booking_ref': booking_ref,
-            'patient_name': manager.state.patient_name or '',
+            'patient_name': sanitize_stored_name(manager.state.patient_name) or '',
             'service_name': manager.state.selected_service_name or '',
             'total_amount': manager.state.selected_service_price or '',
             'appointment_date': manager.state.preferred_date or '',
