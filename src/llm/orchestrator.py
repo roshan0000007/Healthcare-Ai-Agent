@@ -1701,11 +1701,41 @@ Please provide a natural, helpful response based on these results. Do NOT call a
                 english_ratio = english_chars / max(total_chars, 1)
                 
                 if english_ratio > 0.1:  # More than 10% English
-                    logger.warning(f"[ConversationManager] ⚠️ Language violation detected: {english_ratio:.1%} English in {language} response")
-                    logger.warning(f"[ConversationManager]    Original: '{original_response_text[:80]}...'")
+                    logger.warning(f"[ConversationManager] ⚠️ CRITICAL: Language violation detected: {english_ratio:.1%} English in {language} response")
+                    logger.warning(f"[ConversationManager]    Original: '{original_response_text[:100]}...'")
                     
-                    # Trigger translation in TTS (will be handled there)
-                    logger.info(f"[ConversationManager]    └─ Flagging for TTS translation")
+                    # 🔥 AGGRESSIVE FIX: Call LLM again with STRICT mandate to fix language
+                    logger.info(f"[ConversationManager] 🔄 Re-prompting LLM with strict language mandate...")
+                    
+                    try:
+                        retranslate_messages = [
+                            {
+                                "role": "system",
+                                "content": f"You MUST translate this response to 100% {language.upper()}. ZERO English words. Use ONLY native script. Respond with ONLY the translated text, nothing else."
+                            },
+                            {
+                                "role": "user",
+                                "content": f"Translate to {language}: {original_response_text}"
+                            }
+                        ]
+                        
+                        retranslate_response = llm_client.chat.completions.create(
+                            model=OPENAI_MODEL,
+                            messages=retranslate_messages,
+                            temperature=0.1,
+                            max_completion_tokens=200,
+                            reasoning_effort="none",
+                        )
+                        
+                        translated_text = retranslate_response.choices[0].message.content.strip()
+                        if translated_text and len(translated_text) > 0:
+                            final_tts_text = translated_text
+                            logger.info(f"[ConversationManager] ✅ Re-translation successful: '{final_tts_text[:80]}...'")
+                        else:
+                            logger.warning(f"[ConversationManager] ⚠️ Re-translation returned empty, using flagged version")
+                    except Exception as retranslate_error:
+                        logger.error(f"[ConversationManager] ❌ Re-translation failed: {retranslate_error}")
+                        logger.info(f"[ConversationManager]    └─ Will use TTS translation fallback")
                 else:
                     logger.info(f"[ConversationManager] ✅ Language check passed: {language} response is {100-english_ratio*100:.0f}% native script")
             

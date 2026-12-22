@@ -472,54 +472,29 @@ class NoiseCancellationPipeline:
             audio = self._apply_energy_gate(audio)
             
             # Stage 4: VAD with pre-roll buffer (working @ 8kHz)
+            # 🔥 CRITICAL FIX: Don't remove frames - preserve ALL audio for STT
+            # Only use VAD for detecting speech activity, not filtering
             # Process in 20ms frames (160 samples @ 8kHz)
             frame_size = 160
-            output_audio = []
+            vad_frames = []  # Track VAD results, not actual audio
+            overall_vad_confidence = 0.0
+            speech_frame_count = 0
             
-            # 🔥 FIX: Process all frames including partial last frame
-            i = 0
-            while i < len(audio):
+            for i in range(0, len(audio), frame_size):
                 # Get frame (last frame may be smaller)
                 frame = audio[i:min(i+frame_size, len(audio))]
-                remaining = len(frame)
                 
                 # Detect speech
                 is_speech, vad_confidence = self._detect_speech(frame, sample_rate)
+                vad_frames.append((is_speech, vad_confidence))
                 
-                # Pre-roll buffer management
                 if is_speech:
-                    # Speech detected: flush pre-roll buffer first
-                    if self.pre_roll_buffer and not self.in_speech:
-                        output_audio.extend(self.pre_roll_buffer)
-                        self.pre_roll_buffer = []
-                    
-                    output_audio.extend(frame)
-                    self.in_speech = True
-                    self.hang_over_frames = 0
-                
-                elif self.in_speech:
-                    # In speech or hang-over: continue outputting
-                    output_audio.extend(frame)
-                    self.hang_over_frames += 1
-                    
-                    if self.hang_over_frames >= self.hang_over_duration_frames:
-                        self.in_speech = False
-                
-                else:
-                    # Silence: buffer for pre-roll
-                    self.pre_roll_buffer.extend(frame)
-                    
-                    # Keep only recent pre-roll frames
-                    if len(self.pre_roll_buffer) > self.pre_roll_frames * frame_size:
-                        self.pre_roll_buffer = self.pre_roll_buffer[-(self.pre_roll_frames * frame_size):]
-                
-                i += remaining
+                    speech_frame_count += 1
+                    overall_vad_confidence = max(overall_vad_confidence, vad_confidence)
             
-            # Convert back to numpy array (still @ 8kHz)
-            if output_audio:
-                output_array = np.array(output_audio, dtype=np.float32)
-            else:
-                output_array = audio  # Fallback if VAD removed everything
+            # 🔥 FIX: Use ORIGINAL audio (after filtering), not VAD-filtered
+            # VAD is only for detecting activity, not removing frames
+            output_array = audio  # Keep all audio samples
             
             # 🔥 FIX: NO RESAMPLING HERE - removed _resample_8khz_to_16khz() call
             # Resampling happens at STT boundary in stt_processor.py
@@ -527,12 +502,18 @@ class NoiseCancellationPipeline:
             # Stage 5: RMS normalization (@ 8kHz, same sample count)
             normalized = self._normalize_rms(output_array, target_dbfs=self.target_dbfs)
             
-            # 🔥 VERIFY: Output sample count equals input
+            # 🔥 VERIFY: Output sample count MUST equal input (no filtering)
             output_samples = len(normalized)
             if output_samples != input_frames:
                 logger.warning(f"[NoiseCancellation] ⚠️ Output sample count mismatch!")
                 logger.warning(f"[NoiseCancellation]    ├─ Input: {input_frames} samples @ 8kHz")
-                logger.warning(f"[NoiseCancellation]    └─ Output: {output_samples} samples (expected same)")
+                logger.warning(f"[NoiseCancellation]    ├─ Output: {output_samples} samples")
+                logger.warning(f"[NoiseCancellation]    └─ CRITICAL: Samples must be preserved for STT")
+                # Force to match input if mismatch (pad or truncate)
+                if output_samples < input_frames:
+                    normalized = np.pad(normalized, (0, input_frames - output_samples), mode='constant')
+                else:
+                    normalized = normalized[:input_frames]
             
             # Convert back to 16-bit PCM bytes (@ 8kHz)
             output_int16 = np.clip(normalized * 32768, -32768, 32767).astype(np.int16)
@@ -541,13 +522,13 @@ class NoiseCancellationPipeline:
             # Compute stats
             output_frames = len(output_int16)
             output_rms = self._compute_rms(normalized)
-            compression_ratio = input_frames / max(1, output_frames)
-            has_speech = len(output_audio) > 0
+            compression_ratio = input_frames / max(1, output_frames) if output_frames > 0 else 1.0
+            has_speech = overall_vad_confidence > 0.3
             processing_time_ms = (time.time() - start_time) * 1000
             
             stats = {
                 'has_speech': has_speech,
-                'vad_confidence': 0.85,  # Average confidence
+                'vad_confidence': overall_vad_confidence,
                 'rms_energy': output_rms,
                 'rms_dbfs': self._rms_to_dbfs(output_rms),
                 'compression_ratio': compression_ratio,
@@ -559,7 +540,7 @@ class NoiseCancellationPipeline:
             logger.info(f"[NoiseCancellation] ✅ Preprocessing complete:")
             logger.info(f"[NoiseCancellation]    Input:  {input_frames} samples → Output: {output_frames} samples (ratio: {compression_ratio:.2f}x)")
             logger.info(f"[NoiseCancellation]    RMS: {output_rms:.4f} ({self._rms_to_dbfs(output_rms):.1f} dBFS)")
-            logger.info(f"[NoiseCancellation]    Has speech: {has_speech}, Processing: {processing_time_ms:.1f}ms")
+            logger.info(f"[NoiseCancellation]    Has speech: {has_speech}, VAD confidence: {overall_vad_confidence:.2f}, Processing: {processing_time_ms:.1f}ms")
             
             return output_bytes, stats
         

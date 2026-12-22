@@ -255,8 +255,16 @@ async def start_conversation_orchestrator(call_id: str, language: str = "en") ->
                     logger.warning(f"[ConvOrch]    ├─ Audio size: {len(utterance_audio)} bytes")
                     logger.warning(f"[ConvOrch]    └─ Likely causes: Too short (<300ms), low confidence (<0.75), or background noise")
                     
+                    # 🔥 FIX: Use language-specific repeat prompt
+                    if receptionist.language == 'hi':
+                        repeat_text = "मुझे समझ नहीं आया। कृपया थोड़ा जोर से बोलें या दोहराएं?"
+                    elif receptionist.language == 'bn':
+                        repeat_text = "আমি বুঝতে পারিনি। দয়া করে আরও জোরে বলুন বা পুনরাবৃত্তি করুন?"
+                    else:
+                        repeat_text = "I didn't catch that. Could you please speak a bit louder or repeat?"
+                    
                     await receptionist._synthesize_and_send(
-                        "I didn't catch that. Could you please speak a bit louder or repeat?",
+                        repeat_text,
                         purpose="repeat_prompt"
                     )
                     
@@ -277,8 +285,16 @@ async def start_conversation_orchestrator(call_id: str, language: str = "en") ->
                     logger.warning(f"[ConvOrch]    ├─ Possible causes: VAD too aggressive, speech too quiet, or no actual speech")
                     logger.warning(f"[ConvOrch]    └─ Asking caller to repeat or speak up...")
                     
+                    # 🔥 FIX: Use language-specific repeat prompt
+                    if receptionist.language == 'hi':
+                        repeat_text = "मुझे समझ नहीं आया। कृपया थोड़ा जोर से बोलें या दोहराएं?"
+                    elif receptionist.language == 'bn':
+                        repeat_text = "আমি বুঝতে পারিনি। দয়া করে আরও জোরে বলুন বা পুনরাবৃত্তি করুন?"
+                    else:
+                        repeat_text = "I didn't catch that. Could you please speak a bit louder or repeat?"
+                    
                     await receptionist._synthesize_and_send(
-                        "I didn't catch that. Could you please speak a bit louder or repeat?",
+                        repeat_text,
                         purpose="repeat_prompt"
                     )
                     
@@ -317,8 +333,16 @@ async def start_conversation_orchestrator(call_id: str, language: str = "en") ->
                     logger.warning(f"[ConvOrch]    ├─ Likely gibberish: {is_likely_noise}")
                     logger.warning(f"[ConvOrch]    └─ Asking caller to repeat...")
                     
+                    # 🔥 FIX: Use language-specific prompt for background noise
+                    if receptionist.language == 'hi':
+                        noise_text = "पृष्ठभूमि में शोर है। कृपया स्पष्ट बोलें?"
+                    elif receptionist.language == 'bn':
+                        noise_text = "পটভূমিতে শব্দ আছে। দয়া করে স্পষ্টভাবে কথা বলুন?"
+                    else:
+                        noise_text = "I think there's background noise. Can you please speak clearly?"
+                    
                     await receptionist._synthesize_and_send(
-                        "I think there's background noise. Can you please speak clearly?",
+                        noise_text,
                         purpose="repeat_prompt"
                     )
                     
@@ -592,8 +616,17 @@ async def start_conversation_orchestrator(call_id: str, language: str = "en") ->
                 
                 elif guardrail_decision.restriction == ResponseRestriction.REPEAT:
                     logger.info(f"[ConvOrch] 🔄 Asking caller to repeat: {guardrail_decision.reason}")
+                    
+                    # 🔥 FIX: Use language-specific repeat prompt
+                    if receptionist.language == 'hi':
+                        repeat_text = "मुझे समझ नहीं आया। कृपया दोहराएं?"
+                    elif receptionist.language == 'bn':
+                        repeat_text = "আমি বুঝতে পারিনি। দয়া করে পুনরাবৃত্তি করুন?"
+                    else:
+                        repeat_text = "I didn't understand that. Could you please repeat?"
+                    
                     await receptionist._synthesize_and_send(
-                        "I didn't understand that. Could you please repeat?",
+                        repeat_text,
                         purpose="repeat_prompt"
                     )
                     

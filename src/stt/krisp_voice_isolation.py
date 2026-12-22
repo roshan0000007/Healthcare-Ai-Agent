@@ -324,7 +324,8 @@ class KrispVoiceIsolator:
                     f"noise_level={self.noise_level}, voice_removal={self.voice_removal_level}"
                 )
             
-            # Call Krisp API with timeout
+            # 🔥 FIX: Use timeout parameter directly (must be inside async context)
+            # aiohttp.ClientTimeout context manager is ONLY for use inside async functions
             timeout = aiohttp.ClientTimeout(total=self.timeout_ms / 1000.0)
             async with self.session.post(
                 self.ws_url,
@@ -357,9 +358,9 @@ class KrispVoiceIsolator:
         
         except asyncio.TimeoutError:
             logger.warning(
-                f"[Krisp] ⏱️ API request timed out (>{self.timeout_ms}ms)"
+                f"[Krisp] ⏱️ API request timed out (>{self.timeout_ms}ms), falling back to original audio"
             )
-            raise
+            return None  # Return None instead of raising (will use original audio as fallback)
         
         except Exception as e:
             logger.error(f"[Krisp] ❌ WebSocket request failed: {e}", exc_info=True)
