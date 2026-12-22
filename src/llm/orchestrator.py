@@ -1454,7 +1454,7 @@ You can provide general healthcare information and guidance:
                 tools=LLMTools.get_tools_definition(),
                 tool_choice="auto",
                 temperature=0.3,
-                max_completion_tokens=500,
+                max_tokens=500,
             )
             
             # Process response
@@ -1530,7 +1530,7 @@ Please provide a natural, helpful response based on these results. Do NOT call a
                             messages=simplified_messages,
                             # 🔥 CRITICAL: NO tools parameter, NO tool_choice - just text response
                             temperature=0.3,
-                            max_completion_tokens=500,
+                            max_tokens=500,
                         )
                         
                         # 🔥 Get the follow-up response
