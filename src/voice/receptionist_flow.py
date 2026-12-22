@@ -294,6 +294,9 @@ class ReceptionistFlow:
         
         try:
             self.context.turn_count += 1
+            # ⏱️ turn start (caller text received) → used for "first RTP frame" stage timing
+            self._turn_start_ms = stage_timers['turn_start_ms']
+            self._last_llm_timings = None
             logger.info(f"[ReceptionistFlow] ============ TURN {self.context.turn_count} ============")
             logger.info(f"[ReceptionistFlow] Session: {self.call_id}")
             logger.info(f"[ReceptionistFlow] 👤 Customer input: {response_text}")
@@ -2459,46 +2462,40 @@ Use real data provided above. Never make up information."""
                 # Build conversation history from context
                 conversation_history = []
                 
-                # 🔥 FIX #5: Stage timing - initialize stage_timers dictionary
-                stage_timers = {}
-                
-                # 🔥 FIX #5: Stage timing - RAG/LLM start
-                stage_timers['rag_start_ms'] = int(time.time() * 1000)
-                
-                # 🔥 CALL LLM TO GENERATE RESPONSE
-                # (RAG happens inside ConversationManager.process_message via ChromaDB parallel retrieval)
-                stage_timers['llm_start_ms'] = int(time.time() * 1000)
-                
-                result = ConversationManager.process_message(
-                    call_id=self.call_id,
-                    tenant_id=tenant_id,
-                    language=self.language,
-                    caller_text=customer_input,
-                    conversation_history=conversation_history
-                )
-                
-                # 🔥 FIX #5: Stage timing - LLM complete, calculate latencies
-                stage_timers['llm_end_ms'] = int(time.time() * 1000)
-                stage_timers['rag_end_ms'] = stage_timers['llm_start_ms']  # RAG happens before LLM
-                
-                # 🔥 FIX: Handle new dictionary return format
-                if isinstance(result, dict):
-                    ai_response = result.get('tts_text') or result.get('display_text', '')
-                    conversation_history = result.get('conversation_history', conversation_history)
-                else:
-                    # Fallback for old tuple format
-                    ai_response, conversation_history = result
-                
-                logger.info(f"[ReceptionistFlow] 🤖 LLM Response: '{ai_response[:60]}...'")
-                
-                # 🔥 FIX #5: Log stage latencies for analysis
-                rag_ms = stage_timers['rag_end_ms'] - stage_timers['rag_start_ms']
-                llm_ms = stage_timers['llm_end_ms'] - stage_timers['llm_start_ms']
-                logger.info(f"[ReceptionistFlow] ⏱️  LATENCY BREAKDOWN:")
-                logger.info(f"[ReceptionistFlow]    ├─ RAG (ChromaDB): {rag_ms}ms")
-                logger.info(f"[ReceptionistFlow]    └─ LLM (OpenAI GPT-4o): {llm_ms}ms")
-                
-                return ai_response
+            # 🔥 LATENCY/SMOOTHNESS: process_message is synchronous (blocking OpenAI HTTP calls).
+            # Running it on the event loop froze RTP/STT for every call during the LLM time.
+            # Run it in a worker thread with its own Flask app context.
+            def _run_llm():
+                with app.app_context():
+                    return ConversationManager.process_message(
+                        call_id=self.call_id,
+                        tenant_id=tenant_id,
+                        language=self.language,
+                        caller_text=customer_input,
+                        conversation_history=conversation_history
+                    )
+            
+            llm_start = time.perf_counter()
+            result = await asyncio.to_thread(_run_llm)
+            llm_wall_ms = int((time.perf_counter() - llm_start) * 1000)
+            
+            # 🔥 FIX: Handle new dictionary return format
+            if isinstance(result, dict):
+                ai_response = result.get('tts_text') or result.get('display_text', '')
+                timings = result.get('timings') or {}
+            else:
+                # Fallback for old tuple format
+                ai_response, _ = result
+                timings = {}
+            timings.setdefault('llm_wall_ms', llm_wall_ms)
+            self._last_llm_timings = timings
+            
+            logger.info(f"[ReceptionistFlow] 🤖 LLM Response: '{(ai_response or '')[:60]}...'")
+            logger.info(f"[ReceptionistFlow] ⏱️  LATENCY BREAKDOWN: RAG={timings.get('rag_ms', 0)}ms | "
+                        f"LLM1={timings.get('llm1_ms', 0)}ms | tool={timings.get('tool_ms', 0)}ms | "
+                        f"LLM2={timings.get('llm2_ms', 0)}ms | wall={llm_wall_ms}ms")
+            
+            return ai_response
         
         except Exception as e:
             logger.error(f"[ReceptionistFlow] ❌ LLM processing error: {e}", exc_info=True)
@@ -2574,84 +2571,97 @@ Use real data provided above. Never make up information."""
                 logger.info(f"[ReceptionistFlow]    ├─ Language: {self.language}")
                 logger.info(f"[ReceptionistFlow]    └─ Text: {text[:60]}...")
                 
-                # ========== TTS SYNTHESIS ==========
-                logger.info(f"[ReceptionistFlow] 📝 Calling TTS service...")
-                result = await self.tts_service.convert_response_to_speech(
-                    call_id=self.call_id,
-                    text=text,
-                    language=self.language,
-                    voice=self.voice_config['voice'],
-                    timeout_seconds=15
-                )
+                # ========== TTS SYNTHESIS (sentence-chunked, pipelined with RTP) ==========
+                # 🔥 LATENCY: instead of waiting for one big WAV (e.g. 514KB / 11.6s) before frame 0,
+                # the reply is prepared once, split into sentences, all chunks are requested from
+                # Sarvam in parallel, and chunk 1 starts playing as soon as it arrives while the
+                # rest finish in the background. Chunks play back-to-back on the same 20ms clock.
+                from ..services.media_service import get_media_service
                 
-                # 🔥 FIX #5: TTS timing complete
+                media_service = get_media_service()
+                media_session = await media_service.get_session(self.call_id) if media_service else None
+                if not media_session:
+                    logger.error(f"[ReceptionistFlow] ❌ Media session not found for {self.call_id}")
+                    response_metadata.mark_failed("Media session not found")
+                    return
+                
+                # Length cap only for free-form LLM / info replies; booking prompts, confirmations
+                # (reference number, date, time) and registration prompts are spoken in full.
+                max_chars = 260 if purpose in ("contextual", "healthcare_data", "contextual_service_info") else None
+                prepared_text, _ = self.tts_service.prepare_tts_text(
+                    text, self.language,
+                    skip_aggressive_processing=max_chars is None,  # scripted prompts: no compression
+                    max_chars=max_chars)
+                chunks = self._split_tts_chunks(prepared_text)
+                voice = self.voice_config['voice']
+                logger.info(f"[ReceptionistFlow] 📝 TTS: {len(chunks)} chunk(s) for {len(prepared_text)} chars")
+                
+                synth_tasks = [
+                    asyncio.create_task(self.tts_service.convert_response_to_speech(
+                        call_id=self.call_id, text=chunk, language=self.language, voice=voice,
+                        timeout_seconds=15, preprocessed=True))
+                    for chunk in chunks
+                ]
+                
+                result = await synth_tasks[0]
                 tts_end_ms = int(time.time() * 1000)
-                tts_latency_ms = tts_end_ms - tts_start_ms
+                tts_latency_ms = tts_end_ms - tts_start_ms  # time to FIRST chunk audio
                 
-                logger.info(f"[ReceptionistFlow] 📊 TTS result: {result.get('success', False)}")
-                logger.info(f"[ReceptionistFlow]    ├─ Audio size: {len(result.get('audio_data', b''))} bytes")
-                logger.info(f"[ReceptionistFlow]    ├─ Duration: {result.get('duration_ms', 0)}ms")
-                logger.info(f"[ReceptionistFlow]    ├─ TTS latency: {tts_latency_ms}ms")
-                logger.info(f"[ReceptionistFlow]    └─ Error: {result.get('error', 'none')}")
+                logger.info(f"[ReceptionistFlow] 📊 TTS first chunk: success={result.get('success', False)}, "
+                            f"{len(result.get('audio_data', b'') or b'')} bytes, "
+                            f"{result.get('duration_ms', 0):.0f}ms audio, latency {tts_latency_ms}ms, "
+                            f"error={result.get('error', 'none')}")
                 
                 if not result.get('success'):
-                    # Handle TTS failure
+                    for t in synth_tasks[1:]:
+                        t.cancel()
                     error_msg = result.get('error', 'unknown error')
                     logger.error(f"[ReceptionistFlow] ❌ TTS failed: {error_msg}")
                     response_metadata.mark_failed(error_msg)
                     return
                 
-                # Mark synthesis complete
                 audio_data = result.get('audio_data')
-                audio_duration_ms = result.get('duration_ms', len(text) * 15)
                 response_metadata.mark_synthesis_complete(audio_data)
-                
-                logger.info(f"[ReceptionistFlow] ✅ Synthesis complete: {response_id}")
-                logger.info(f"[ReceptionistFlow]    ├─ Audio size: {len(audio_data)} bytes")
-                logger.info(f"[ReceptionistFlow]    └─ Duration: {audio_duration_ms}ms")
                 
                 # ========== RTP TRANSMISSION ==========
                 response_metadata.mark_sending()
-                
-                logger.info(f"[ReceptionistFlow] 📡 Preparing RTP transmission...")
-                
-                # Mark phase transition in audio gater
                 audio_gater.mark_synthesis_started(response_id)
                 audio_gater.mark_synthesis_complete(response_id)
                 audio_gater.mark_playback_started(response_id)
                 
-                # 🔥 FIX #5: TTFB (Time To First RTP Byte) marker
-                ttfb_rtp_ms = int(time.time() * 1000)
-                
+                first_rtp_ms = None
+                audio_duration_ms = 0
+                total_bytes = 0
                 try:
-                    from ..services.media_service import get_media_service
-                    
-                    media_service = get_media_service()
-                    if not media_service:
-                        logger.error(f"[ReceptionistFlow] ❌ Media service not available")
-                        response_metadata.mark_failed("Media service not available")
-                        return
-                    
-                    media_session = await media_service.get_session(self.call_id)
-                    if not media_session:
-                        logger.error(f"[ReceptionistFlow] ❌ Media session not found for {self.call_id}")
-                        response_metadata.mark_failed("Media session not found")
-                        return
-                    
-                    logger.info(f"[ReceptionistFlow] 📤 Sending audio via RTP...")
-                    await media_session.send_audio_response(audio_data)
+                    for idx, task in enumerate(synth_tasks):
+                        chunk_result = result if idx == 0 else await task
+                        if not chunk_result.get('success'):
+                            logger.warning(f"[ReceptionistFlow] ⚠️ TTS chunk {idx + 1}/{len(chunks)} failed: "
+                                           f"{chunk_result.get('error')} - stopping playback here")
+                            for t in synth_tasks[idx + 1:]:
+                                t.cancel()
+                            break
+                        chunk_audio = chunk_result.get('audio_data')
+                        is_last = idx == len(synth_tasks) - 1
+                        # No post-wait between chunks → continuous audio
+                        await media_session.send_audio_response(chunk_audio, post_wait_ms=50 if is_last else 0)
+                        if idx == 0:
+                            ts = getattr(media_session, 'last_first_frame_ts', None)
+                            first_rtp_ms = int(ts * 1000) if ts else int(time.time() * 1000)
+                        audio_duration_ms += chunk_result.get('duration_ms', 0) or 0
+                        total_bytes += len(chunk_audio or b'')
                     response_metadata.mark_sent()
-                    
-                    logger.info(f"[ReceptionistFlow] ✅ Audio transmitted")
-                    logger.info(f"[ReceptionistFlow]    ├─ Response ID: {response_id}")
-                    logger.info(f"[ReceptionistFlow]    ├─ Size: {len(audio_data)} bytes")
-                    logger.info(f"[ReceptionistFlow]    ├─ Duration: {audio_duration_ms}ms")
-                    logger.info(f"[ReceptionistFlow]    └─ Next: Waiting for playback")
-                    
+                    logger.info(f"[ReceptionistFlow] ✅ Audio transmitted: {response_id}, {total_bytes} bytes, "
+                                f"{audio_duration_ms:.0f}ms, {len(chunks)} chunk(s)")
                 except Exception as rtp_error:
+                    for t in synth_tasks:
+                        t.cancel()
                     logger.error(f"[ReceptionistFlow] ❌ RTP transmission failed: {rtp_error}")
                     response_metadata.mark_failed(f"RTP transmission failed: {str(rtp_error)}")
                     raise
+                
+                # ⏱️ Per-turn stage report (RAG / LLM / tool / TTS / first RTP frame)
+                self._log_turn_stage_report(tts_latency_ms, first_rtp_ms, len(chunks), audio_duration_ms)
                 
                 # ========== LISTENING STRATEGY ==========
                 # 🔥 REAL-TIME LISTENING WITH INTELLIGENT BUFFERING
@@ -2663,37 +2673,15 @@ Use real data provided above. Never make up information."""
                 # - User perception (greeting should finish completely)
                 # - Real-time responsiveness (responses should enable listening immediately)
                 
-                # Determine if this is initial greeting or regular response based on purpose parameter
-                is_initial_greeting = purpose in ("greeting", "booking_confirmation", "booking_error")
-                is_opening_prompt = purpose == "opening_prompt"
-                
-                if is_initial_greeting:
-                    # GREETING/BOOKING_CONFIRMATION: Wait for full playback (don't interrupt)
-                    # Caller needs to hear the complete message before providing input
-                    listening_buffer_ms = audio_duration_ms + 200  # Full audio + 200ms buffer
-                    logger.info(f"[ReceptionistFlow] 🎤 FULL MESSAGE MODE ({purpose}): Waiting for full playback ({audio_duration_ms/1000:.2f}s)")
-                    logger.info(f"[ReceptionistFlow]    ├─ Full audio duration must complete")
-                    logger.info(f"[ReceptionistFlow]    ├─ Then system will be ready for caller input")
-                    logger.info(f"[ReceptionistFlow]    └─ Total wait: {listening_buffer_ms/1000:.2f}s")
-                elif is_opening_prompt:
-                    # 🔥 OPENING PROMPT: Fast listening mode (async playback)
-                    # Play intro in background while ready for caller input
-                    listening_buffer_ms = 300  # 300ms RTP setup + early listening
-                    logger.info(f"[ReceptionistFlow] ⚡ OPENING PROMPT: Fast async mode ({audio_duration_ms/1000:.2f}s audio)")
-                    logger.info(f"[ReceptionistFlow]    ├─ Audio duration: {audio_duration_ms/1000:.2f}s (async playback)")
-                    logger.info(f"[ReceptionistFlow]    ├─ Ready for caller in: {listening_buffer_ms}ms")
-                    logger.info(f"[ReceptionistFlow]    └─ SYSTEM READY FOR CALLER SPEECH NOW (concurrent playback)")
-                else:
-                    # REGULAR RESPONSES: Instant listening (100ms, concurrent)
-                    # Caller can speak while audio still playing (natural conversation)
-                    listening_buffer_ms = 100  # Only RTP socket setup time
-                    logger.info(f"[ReceptionistFlow] ⚡ INSTANT LISTENING MODE: Response playing in background")
-                    logger.info(f"[ReceptionistFlow]    ├─ Audio duration: {audio_duration_ms/1000:.2f}s (will play in background)")
-                    logger.info(f"[ReceptionistFlow]    ├─ Listening buffer: {listening_buffer_ms}ms")
-                    logger.info(f"[ReceptionistFlow]    ├─ SYSTEM READY FOR CALLER INPUT NOW")
-                    logger.info(f"[ReceptionistFlow]    └─ Caller can speak immediately while response plays")
-                
-                await asyncio.sleep(listening_buffer_ms / 1000.0)  # Convert ms to seconds
+                # 🔥 FIX: send_audio_response() paces frames in REAL TIME (20ms each), so when it
+                # returns the caller has already heard the whole message. The old "full message
+                # mode" then waited audio_duration + 200ms AGAIN (greeting / booking confirmation
+                # were gated for ~2x their length, swallowing the caller's "yes"/"ok").
+                # Only allow for Asterisk's jitter buffer to drain.
+                listening_buffer_ms = 120
+                logger.info(f"[ReceptionistFlow] 🎤 Playback paced in real time ({audio_duration_ms/1000:.2f}s, "
+                            f"purpose={purpose}) - re-enabling input after {listening_buffer_ms}ms jitter drain")
+                await asyncio.sleep(listening_buffer_ms / 1000.0)
                 
                 # Mark playback verified complete
                 audio_gater.mark_playback_verified_complete(response_id, playback_duration_ms=audio_duration_ms)
@@ -2705,13 +2693,12 @@ Use real data provided above. Never make up information."""
                 logger.info(f"[ReceptionistFlow]    ├─ Audio duration: {audio_duration_ms/1000:.2f}s")
                 logger.info(f"[ReceptionistFlow]    └─ System ready for caller input NOW")
                 
-                # 🔥 FIX #5: Final latency summary
+                # 🔥 FIX #5: Final latency summary (old TTFB formula was wrong)
                 total_ms = int(time.time() * 1000) - tts_start_ms
-                logger.info(f"[ReceptionistFlow] ⏱️  RESPONSE LATENCY SUMMARY:")
-                logger.info(f"[ReceptionistFlow]    ├─ TTS synthesis: {tts_latency_ms}ms")
-                logger.info(f"[ReceptionistFlow]    ├─ TTFB (RTP): {ttfb_rtp_ms - int(time.time() * 1000) + total_ms}ms")
-                logger.info(f"[ReceptionistFlow]    ├─ Total pipeline: {total_ms}ms")
-                logger.info(f"[ReceptionistFlow]    └─ Audio playback: {audio_duration_ms}ms")
+                ttfb_ms = (first_rtp_ms - tts_start_ms) if first_rtp_ms else -1
+                logger.info(f"[ReceptionistFlow] ⏱️  RESPONSE LATENCY SUMMARY: TTS first chunk={tts_latency_ms}ms | "
+                            f"text→first RTP frame={ttfb_ms}ms | total incl. playback={total_ms}ms | "
+                            f"audio={audio_duration_ms:.0f}ms")
                 
                 # Mark synthesis complete in guard (success path)
                 response_guard.finish_synthesis(response_id)
@@ -2730,6 +2717,57 @@ Use real data provided above. Never make up information."""
                     await audio_session.unlock_audio_input_atomic()
                 except Exception as unlock_error:
                     logger.warning(f"[ReceptionistFlow] ⚠️ Failed to unlock audio in exception handler: {unlock_error}")
+    
+    @staticmethod
+    def _split_tts_chunks(text: str, max_chunks: int = 4) -> list:
+        """
+        Split a reply into sentence chunks for pipelined TTS → RTP.
+        
+        - Short replies (< 90 chars) stay one chunk (one Sarvam request is fastest)
+        - Tiny sentences (< 40 chars, e.g. "Sure!") are merged with the next one
+        - The first chunk is kept short so frame 0 goes out as early as possible
+        """
+        import re
+        text = (text or '').strip()
+        if len(text) < 90:
+            return [text] if text else []
+        sentences = [s.strip() for s in re.split(r'(?<=[.!?।])\s+', text) if s.strip()]
+        chunks = []
+        buf = ''
+        for s in sentences:
+            buf = f"{buf} {s}".strip()
+            if len(buf) >= 40:
+                chunks.append(buf)
+                buf = ''
+        if buf:
+            if chunks:
+                chunks[-1] = f"{chunks[-1]} {buf}"
+            else:
+                chunks.append(buf)
+        if len(chunks) > max_chunks:
+            chunks = chunks[:max_chunks - 1] + [' '.join(chunks[max_chunks - 1:])]
+        return chunks or [text]
+    
+    def _log_turn_stage_report(self, tts_first_chunk_ms: int, first_rtp_ms: Optional[int],
+                               n_chunks: int, audio_ms: float) -> None:
+        """One-line per-turn latency report: RAG, LLM 1, tool, LLM 2, TTS, first RTP frame."""
+        try:
+            turn_start = getattr(self, '_turn_start_ms', None)
+            llm = getattr(self, '_last_llm_timings', None) or {}
+            first_rtp_from_turn = (first_rtp_ms - turn_start) if (first_rtp_ms and turn_start) else -1
+            logger.info(
+                f"[ReceptionistFlow] ⏱️ TURN STAGES (turn {self.context.turn_count}): "
+                f"RAG={llm.get('rag_ms', 0)}ms | LLM call 1={llm.get('llm1_ms', 0)}ms | "
+                f"tool={llm.get('tool_ms', 0)}ms ({llm.get('tool_calls', 0)} calls) | "
+                f"LLM call 2={llm.get('llm2_ms', 0)}ms | TTS(first chunk)={tts_first_chunk_ms}ms | "
+                f"first RTP frame=+{first_rtp_from_turn}ms after caller text | "
+                f"chunks={n_chunks} audio={audio_ms:.0f}ms"
+            )
+            # Timings belong to this turn only
+            self._last_llm_timings = None
+            self._turn_start_ms = None
+        except Exception as report_error:
+            logger.debug(f"[ReceptionistFlow] stage report failed: {report_error}")
     
     def get_context_snapshot(self) -> Dict[str, Any]:
         """Get current conversation context for logging/debugging"""

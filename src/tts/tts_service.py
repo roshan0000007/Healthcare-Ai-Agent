@@ -63,7 +63,7 @@ class TTSService:
                 'error': str(e)
             }
     
-    async def convert_response_to_speech(self, call_id: str, text: str, language: str = None, voice: str = None, timeout_seconds: int = 30, skip_aggressive_processing: bool = False) -> dict:
+    async def convert_response_to_speech(self, call_id: str, text: str, language: str = None, voice: str = None, timeout_seconds: int = 30, skip_aggressive_processing: bool = False, preprocessed: bool = False) -> dict:
         """Convert LLM response to speech with timeout and connection pooling
         
         🔥 PHASE 5 FIX: Apply aggressive response processing for natural speech
@@ -84,6 +84,73 @@ class TTSService:
             Status dictionary with audio
         """
         try:
+            if preprocessed:
+                # Text already went through prepare_tts_text() (chunked playback path)
+                processed_text, tts_params = text, {'speaking_rate': 1.0}
+            else:
+                processed_text, tts_params = self.prepare_tts_text(
+                    text, language, skip_aggressive_processing=skip_aggressive_processing)
+            
+            # 🔥 ADD TIMEOUT: Prevent hanging on Sarvam API calls
+            result = await asyncio.wait_for(
+                self.manager.synthesize_response(call_id, processed_text, language, voice),
+                timeout=timeout_seconds
+            )
+            
+            if result:
+                return {
+                    'success': True,
+                    'call_id': call_id,
+                    'original_text': text,
+                    'processed_text': processed_text,
+                    'text': result.text,
+                    'audio_data': result.audio_data,
+                    'audio_size_bytes': len(result.audio_data),
+                    'duration_ms': result.duration_ms,
+                    'processing_time_ms': result.processing_time_ms,
+                    'language': result.language,
+                    'voice': result.voice,
+                    'speaking_rate': tts_params.get('speaking_rate', 1.0),
+                    'compression_applied': not preprocessed,
+                }
+            return {'success': False, 'error': 'Failed to synthesize speech'}
+        
+        except asyncio.TimeoutError:
+            logger.error(f"[TTSService] ⏱️ Synthesis timeout after {timeout_seconds}s for {call_id}")
+            return {
+                'success': False,
+                'error': f'Synthesis timeout after {timeout_seconds}s',
+                'timed_out': True,
+                'fallback': True  # Use fallback handling in call handler
+            }
+        except Exception as e:
+            logger.error(f"[TTSService] Error converting response for {call_id}: {e}")
+            return {'success': False, 'error': str(e)}
+    
+    @staticmethod
+    def _trim_to_sentences(text: str, max_chars: int = 260) -> str:
+        """Keep whole sentences up to max_chars (never cut mid-word/mid-sentence)."""
+        import re
+        if len(text) <= max_chars:
+            return text
+        sentences = re.split(r'(?<=[.!?।])\s+', text.strip())
+        out = ''
+        for s in sentences:
+            if out and len(out) + 1 + len(s) > max_chars:
+                break
+            out = f"{out} {s}".strip()
+        if not out:  # single very long sentence → cut at a word boundary
+            out = text[:max_chars].rsplit(' ', 1)[0]
+        return out
+    
+    def prepare_tts_text(self, text: str, language: str = None,
+                         skip_aggressive_processing: bool = False,
+                         max_chars: Optional[int] = 260):
+        """
+        Language check + response cleanup, done ONCE per reply (before sentence chunking).
+        Returns (processed_text, tts_params).
+        """
+        if True:  # (keeps original block indentation)
             # 🔥 PHASE 15 FIX: Language violation recovery with automatic translation
             logger.info(f"[TTSService] 🌍 LANGUAGE RESTRICTION CHECK")
             logger.info(f"[TTSService]    ├─ Target language: {language}")
@@ -164,63 +231,15 @@ class TTSService:
                 skip_aggressive_processing=skip_aggressive_processing  # Skip for DTMF greetings
             )
             
-            # Trim to 160 chars max for voice (keeps synthesis <2.5s)
-            if len(processed_text) > 160 and response_type in ["package_info", "test_info", "general"]:
-                processed_text = processed_text[:157] + "..."
-                logger.info(f"[TTSService]    ├─ ✂️ Trimmed to 160 chars for voice delivery")
+            # 🔥 FIX: old code cut at 157 chars + "..." (mid-sentence, Sarvam read "dot dot dot").
+            # Keep whole sentences instead; the LLM prompt already limits length.
+            trimmed = self._trim_to_sentences(processed_text, max_chars=max_chars) if max_chars else processed_text
+            if trimmed != processed_text:
+                logger.info(f"[TTSService]    ├─ ✂️ Trimmed to {len(trimmed)} chars at sentence boundary")
+                processed_text = trimmed
             
-            logger.info(f"[TTSService]    ├─ Reduction: {100 * (len(text) - len(processed_text)) / max(1, len(text)):.0f}%")
-            logger.info(f"[TTSService]    ├─ Speaking Rate: {tts_params.get('speaking_rate', 1.0)}x")
-            logger.info(f"[TTSService]    ├─ Pitch: +{tts_params.get('pitch', 0):.0%}")
-            logger.info(f"[TTSService]    └─ Volume: {tts_params.get('volume', 1.0)}x")
-            
-            # Use processed text for TTS
-            tts_text = processed_text
-            
-            # 🔥 ADD TIMEOUT: Prevent hanging on Sarvam API calls
-            result = await asyncio.wait_for(
-                self.manager.synthesize_response(call_id, tts_text, language, voice),
-                timeout=timeout_seconds
-            )
-            
-            if result:
-                return {
-                    'success': True,
-                    'call_id': call_id,
-                    'original_text': text,
-                    'processed_text': processed_text,
-                    'text': result.text,
-                    'audio_data': result.audio_data,
-                    'audio_size_bytes': len(result.audio_data),
-                    'duration_ms': result.duration_ms,
-                    'processing_time_ms': result.processing_time_ms,
-                    'language': result.language,
-                    'voice': result.voice,
-                    'speaking_rate': tts_params.get('speaking_rate', 1.0),
-                    'compression_applied': True,
-                }
-            else:
-                return {
-                    'success': False,
-                    'error': 'Failed to synthesize speech'
-                }
-        
-        except asyncio.TimeoutError:
-            logger.error(f"[TTSService] ⏱️ Synthesis timeout after {timeout_seconds}s for {call_id}")
-            # Return fallback flag instead of blocking
-            return {
-                'success': False,
-                'error': f'Synthesis timeout after {timeout_seconds}s',
-                'timed_out': True,
-                'fallback': True  # Use fallback handling in call handler
-            }
-        
-        except Exception as e:
-            logger.error(f"[TTSService] Error converting response for {call_id}: {e}")
-            return {
-                'success': False,
-                'error': str(e)
-            }
+            logger.info(f"[TTSService]    └─ Reduction: {100 * (len(text) - len(processed_text)) / max(1, len(text)):.0f}%")
+            return processed_text, tts_params
     
     async def convert_responses_batch(self, call_id: str, texts: List[str], language: str = None, voice: str = None) -> dict:
         """Convert multiple responses to speech (batch)

@@ -366,14 +366,17 @@ class AggressiveResponseProcessor:
             # Step 1: Remove filler words
             response = AggressiveResponseProcessor.remove_filler_words(response, language)
             
-            # Step 2: Compress response
+            # Step 2: Compress response - only for genuinely long replies.
+            # 🔥 FIX: compressing short (already concise, prompt-limited) replies dropped whole
+            # sentences (e.g. 30% "reduction" removed the package price / follow-up question).
             style = AggressiveResponseProcessor.RESPONSE_STYLES.get(response_type, {})
-            compression = style.get('compression', 0.75)
-            response = AggressiveResponseProcessor.compress_response(response, compression)
+            if len(response) > 280:
+                compression = style.get('compression', 0.75)
+                response = AggressiveResponseProcessor.compress_response(response, compression)
             
-            # Step 3: Add aggressive tone
-            aggressive_level = style.get('aggressive_level', 'medium')
-            response = AggressiveResponseProcessor.add_aggressive_tone(response, aggressive_level)
+            # Step 3: (disabled) aggressive tone markers.
+            # 🔥 FIX: rewriting "available" → "available NOW", "ready" → "ready RIGHT NOW",
+            # "confirmed" → "CONFIRMED" made TTS stress odd words and lengthened the audio.
             
             # Step 4: Create SSML (store separately, don't mix with response text)
             if enable_ssml:
@@ -396,12 +399,11 @@ class AggressiveResponseProcessor:
             }
             
             # Log transformation
-            reduction = 100 * (len(original) - len(response)) / len(original)
+            reduction = 100 * (len(original) - len(response)) / max(1, len(original))
             logger.info(f"[AggressiveResponse] ✅ Response made aggressive")
             logger.info(f"[AggressiveResponse]    Original: {original[:60]}...")
             logger.info(f"[AggressiveResponse]    Processed: {response[:60]}...")
             logger.info(f"[AggressiveResponse]    Reduction: {reduction:.1f}%")
-            logger.info(f"[AggressiveResponse]    Rate: {speaking_rate}x, Pitch: +15%, Volume: 1.2")
             
             # 🔥 CRITICAL: Return clean response text (WITHOUT SSML tags) for display/logging
             return response, tts_params

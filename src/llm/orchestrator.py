@@ -4,6 +4,8 @@ LLM Orchestrator - Manages LLM interactions and tool calling with Semantic Searc
 
 import json
 import logging
+import os
+import time
 from typing import Dict, List, Optional, Tuple, Any
 from openai import OpenAI
 from src.agent_core import (
@@ -22,7 +24,10 @@ from decimal import Decimal
 
 logger = logging.getLogger(__name__)
 
-llm_client = OpenAI(api_key=OPENAI_API_KEY)
+# Voice turns: a spoken reply is 1-3 short sentences; fewer completion tokens = faster first turn
+VOICE_MAX_COMPLETION_TOKENS = int(os.getenv('VOICE_MAX_COMPLETION_TOKENS', 160))
+# Single OpenAI client, short timeout so a slow request can't stall the call for 10s+
+llm_client = OpenAI(api_key=OPENAI_API_KEY, timeout=float(os.getenv('LLM_TIMEOUT_SECONDS', 12)), max_retries=1)
 
 # 🔥 CHROMADB INITIALIZATION AT MODULE LOAD
 logger.info("[Orchestrator] 🔥 Initializing ChromaDB connection...")
@@ -1050,7 +1055,7 @@ Before responding to any customer query, USE semantic search tools to:
 3. Provide accurate pricing and preparation information
 4. Answer medical questions safely using our knowledge base
 
-CRITICAL: Always search Vector DB FIRST for customer queries. Use semantic search to ground responses in real healthcare data.
+CRITICAL: When a "KNOWLEDGE BASE CONTEXT" section is present in this prompt, answer DIRECTLY from it - do NOT call search tools for the same information. Only call a search tool when the context is missing or does not contain the answer.
 
 ✅ EXAMPLES OF VECTOR DB-GROUNDED RESPONSES:
 
@@ -1070,8 +1075,8 @@ Customer: Unclear input like "Big Blooded Liver" or partial speech
 ACTION: Don't guess - ask clarifying questions naturally
 RESPONSE: "I'm sorry, I didn't quite catch that. Are you asking about liver health or a specific test? Let me search our available tests for you."
 
-🛠️ REQUIRED TOOL USAGE PATTERN:
-For ANY customer health inquiry:
+🛠️ TOOL USAGE PATTERN (only when the KNOWLEDGE BASE CONTEXT below does not answer the question):
+For a health inquiry without context:
 1. FIRST: Use search_similar_tests() OR search_similar_packages() OR search_faq() based on query keywords
 2. THEN: Extract specific test names, prices, prep rules from Vector DB results
 3. FINALLY: Respond naturally, mentioning specific offerings
@@ -1097,7 +1102,7 @@ TONE & LANGUAGE:
 - Always confirm: "Is that helpful?" or "Would you like to proceed?"
 
 IMPORTANT RULES:
-1. Search Vector DB FIRST for every customer inquiry - use keywords from their input
+1. Use the provided KNOWLEDGE BASE CONTEXT first; search tools only if it lacks the answer
 2. Use tool results to provide specific, accurate information (test names, prices, prep)
 3. For medical advice questions, search FAQ first for safe, evidence-based answers
 4. Keep responses SHORT and conversational - no markdown, no bullet points, no lists
@@ -1126,8 +1131,45 @@ SAFETY & PROFESSIONALISM:
 - If uncertain, ask clarifying questions rather than guessing
 
 Remember: You are the voice of Apollo Healthcare. Every response should feel like talking to a caring, knowledgeable healthcare professional who truly wants to help. When unsure about unclear input, ask naturally instead of returning generic responses.
+
+📞 VOICE CALL LENGTH (MANDATORY): This reply is spoken on a phone call. Use at most 2-3 short sentences
+(about 45 words). Mention at most 3 items. No lists, no markdown, no "Is that helpful?" filler.
+End with one short question when a follow-up is natural.
 """
         return system_prompt
+    
+    @staticmethod
+    def _build_compact_rag_context(chromadb_retrieval: Dict) -> str:
+        """
+        Compact top-3 knowledge-base summary for the system prompt (voice turns).
+        Retrieval is already intent-scoped and distance-filtered in retrieve_from_chromadb.
+        """
+        data = (chromadb_retrieval or {}).get('retrieved_data', {}) or {}
+        lines: List[str] = []
+        
+        def _clip(text: str, n: int) -> str:
+            text = ' '.join((text or '').split())
+            return text if len(text) <= n else text[:n].rsplit(' ', 1)[0] + '…'
+        
+        for pkg in data.get('packages', [])[:3]:
+            md = pkg.get('metadata', {}) or {}
+            price = md.get('price')
+            price_txt = f" | ₹{price}" if price not in (None, '', 'N/A') else ''
+            lines.append(f"PACKAGE: {md.get('name', 'Package')}{price_txt} | {_clip(pkg.get('document', ''), 110)}")
+        for test in data.get('tests', [])[:3]:
+            md = test.get('metadata', {}) or {}
+            price = md.get('price')
+            price_txt = f" | ₹{price}" if price not in (None, '', 'N/A') else ''
+            lines.append(f"TEST: {md.get('name', 'Test')}{price_txt} | {_clip(test.get('document', ''), 110)}")
+        for svc in data.get('services', [])[:2]:
+            md = svc.get('metadata', {}) or {}
+            lines.append(f"SERVICE: {md.get('name', 'Service')} | {_clip(svc.get('document', ''), 90)}")
+        for faq in data.get('faq', [])[:2]:
+            lines.append(f"FAQ: {_clip(faq.get('document', ''), 160)}")
+        
+        if not lines:
+            return ""
+        return "KNOWLEDGE BASE CONTEXT (answer from this, do not call search tools):\n" + "\n".join(lines)
     
     @staticmethod
     def process_message(
@@ -1253,12 +1295,19 @@ Remember: You are the voice of Apollo Healthcare. Every response should feel lik
         is_healthcare_query = any(keyword.lower() in caller_text.lower() for keyword in healthcare_keywords)
         logger.info(f"[ConversationManager]    └─ Healthcare query detected: {is_healthcare_query}")
         
-        # 🔥 DIRECT CHROMADB RETRIEVAL (New Direct Method)
+        # ⏱️ Per-stage timings for this turn (ms) - returned to caller and logged once
+        timings: Dict[str, Any] = {'rag_ms': 0, 'llm1_ms': 0, 'tool_ms': 0, 'llm2_ms': 0,
+                                   'retranslate_ms': 0, 'tool_calls': 0, 'tools_offered': False}
+        turn_t0 = time.perf_counter()
+        
+        # 🔥 DIRECT CHROMADB RETRIEVAL - only the collections this turn needs, top_k 2-3, filtered
         logger.info(f"[ConversationManager] 🔥 Performing DIRECT ChromaDB retrieval...")
+        _t = time.perf_counter()
         chromadb_retrieval = retrieve_from_chromadb(
             query=caller_text,
             language=language
         )
+        timings['rag_ms'] = int((time.perf_counter() - _t) * 1000)
         
         retrieval_results = {
             "tests": [],
@@ -1269,65 +1318,15 @@ Remember: You are the voice of Apollo Healthcare. Every response should feel lik
             "is_healthcare_query": is_healthcare_query
         }
         
-        # Build context from ChromaDB retrieval
+        # Build a COMPACT context (top-3 one-liners) from the already-filtered retrieval
         context_summary = ""
         try:
-            chromadb_data = chromadb_retrieval.get('retrieved_data', {})
-            
-            # Tests from ChromaDB
-            if chromadb_data.get('tests'):
-                context_summary += "\n📋 AVAILABLE TESTS (from ChromaDB):\n"
-                for test in chromadb_data['tests'][:3]:
-                    metadata = test.get('metadata', {})
-                    test_name = metadata.get('name', 'Test')
-                    doc = test.get('document', '')
-                    distance = test.get('distance', 0)
-                    match_score = int((1 - distance) * 100) if distance else 95
-                    
-                    context_summary += f"- {test_name} (Match: {match_score}%)\n"
-                    if doc and len(doc) > 0:
-                        context_summary += f"  Info: {doc[:150]}\n"
-            
-            # Packages from ChromaDB
-            if chromadb_data.get('packages'):
-                context_summary += "\n🏥 AVAILABLE PACKAGES (from ChromaDB):\n"
-                for pkg in chromadb_data['packages'][:3]:
-                    metadata = pkg.get('metadata', {})
-                    pkg_name = metadata.get('name', 'Package')
-                    doc = pkg.get('document', '')
-                    distance = pkg.get('distance', 0)
-                    match_score = int((1 - distance) * 100) if distance else 95
-                    price = metadata.get('price', 'N/A')
-                    
-                    context_summary += f"- {pkg_name} (₹{price}) (Match: {match_score}%)\n"
-                    if doc and len(doc) > 0:
-                        context_summary += f"  Info: {doc[:150]}\n"
-            
-            # FAQ from ChromaDB
-            if chromadb_data.get('faq'):
-                context_summary += "\n❓ RELEVANT FAQ ANSWERS:\n"
-                for faq in chromadb_data['faq'][:2]:
-                    doc = faq.get('document', '')
-                    distance = faq.get('distance', 0)
-                    match_score = int((1 - distance) * 100) if distance else 95
-                    
-                    if doc and len(doc) > 0:
-                        context_summary += f"- {doc[:150]}... (Match: {match_score}%)\n"
-            
-            # Services from ChromaDB
-            if chromadb_data.get('services'):
-                context_summary += "\n🏥 HEALTHCARE SERVICES:\n"
-                for service in chromadb_data['services'][:2]:
-                    metadata = service.get('metadata', {})
-                    service_name = metadata.get('name', 'Service')
-                    
-                    context_summary += f"- {service_name}\n"
-            
+            context_summary = ConversationManager._build_compact_rag_context(chromadb_retrieval)
             retrieval_results["summary"] = context_summary
-            total_docs = sum(len(chromadb_data.get(key, [])) for key in ['tests', 'packages', 'faq', 'services'])
-            logger.info(f"[ConversationManager] ✅ ChromaDB retrieval complete: {total_docs} documents found")
-            logger.info(f"[ConversationManager] 📊 Context Summary:\n{context_summary}")
-            
+            logger.info(f"[ConversationManager] ✅ ChromaDB retrieval complete: "
+                        f"{chromadb_retrieval.get('total_documents', 0)} relevant documents in {timings['rag_ms']}ms "
+                        f"(context {len(context_summary)} chars)")
+            logger.debug(f"[ConversationManager] 📊 Context Summary:\n{context_summary}")
         except Exception as chromadb_error:
             logger.warning(f"[ConversationManager] ⚠️ Error processing ChromaDB results: {chromadb_error}")
         
@@ -1407,7 +1406,7 @@ You have access to real data from our ChromaDB knowledge base. Follow these rule
    - Use multilingual support as needed
    - NEVER make up data - only reference what's in the ChromaDB context below
 """
-                system_prompt += healthcare_instruction + "\n\n" + "="*80 + "\n" + "🔥 CHROMADB REAL-TIME CONTEXT:\n" + "="*80 + "\n" + retrieval_results['summary'] + "\n" + "="*80
+                system_prompt += healthcare_instruction + "\n\n" + retrieval_results['summary']
             else:
                 system_prompt += f"""
 
@@ -1459,19 +1458,33 @@ You can provide general healthcare information and guidance:
         else:
             logger.info(f"[ConversationManager] 📚 This is first message in conversation (no history)")
         
-        # Call LLM with tools
+        # 🔥 LATENCY: Offer tools ONLY when direct RAG found nothing relevant.
+        # Information queries ("Tell me your package") already have the top results in the
+        # prompt; offering tools made the model call search_similar_packages and then a second
+        # LLM round-trip (~13s + ~2s). Booking/availability turns keep tools.
+        has_rag_context = bool(retrieval_results.get("summary"))
+        needs_tools = (not has_rag_context) or keyword_analysis.get('intent_type') == 'booking_inquiry'
+        timings['tools_offered'] = needs_tools
+        
+        llm_kwargs = dict(
+            model=OPENAI_MODEL,
+            messages=messages,
+            # 🔥 FIX: Removed temperature=0.3 - model uses default temperature only
+            max_completion_tokens=VOICE_MAX_COMPLETION_TOKENS,
+            reasoning_effort="none",  # Minimal reasoning for low-latency voice turns
+        )
+        if needs_tools:
+            llm_kwargs['tools'] = LLMTools.get_tools_definition()
+            llm_kwargs['tool_choice'] = "auto"
+        
+        # Call LLM (single call when RAG context is present)
         try:
-            logger.info(f"[ConversationManager] 🤖 Calling LLM with {len(messages)} messages (system + history + current)")
-            response = llm_client.chat.completions.create(
-                model=OPENAI_MODEL,
-                messages=messages,
-                # 🔥 NOTE: OpenAI supports system parameter
-                tools=LLMTools.get_tools_definition(),
-                tool_choice="auto",
-                # 🔥 FIX: Removed temperature=0.3 - gpt-6-luna uses default temperature only
-                max_completion_tokens=500,
-                reasoning_effort="none",  # 🔥 CRITICAL: Disable reasoning when using tools (OpenAI 3.74.1 requirement)
-            )
+            logger.info(f"[ConversationManager] 🤖 Calling LLM with {len(messages)} messages "
+                        f"(tools={'on' if needs_tools else 'off - RAG context present'}, "
+                        f"max_tokens={VOICE_MAX_COMPLETION_TOKENS}, prompt={len(system_prompt)} chars)")
+            _t = time.perf_counter()
+            response = llm_client.chat.completions.create(**llm_kwargs)
+            timings['llm1_ms'] = int((time.perf_counter() - _t) * 1000)
             
             # Process response
             agent_message = response.choices[0].message
@@ -1505,10 +1518,20 @@ You can provide general healthcare information and guidance:
                     
                     filtered_tool_calls.append(tool_call)
                 
+                _t = time.perf_counter()
+                timings['tool_calls'] = len(filtered_tool_calls)
                 for tool_call in filtered_tool_calls:
+                    try:
+                        tool_args = json.loads(tool_call.function.arguments or '{}')
+                    except (ValueError, TypeError):
+                        tool_args = {}
+                    # 🔥 FIX: tool schemas don't always expose tenant_id → tools returned
+                    # "tenant_id required" (no data, but still cost a 2nd LLM round-trip)
+                    tool_args.setdefault('tenant_id', tenant_id)
+                    tool_args.setdefault('language', language)
                     success, result = LLMTools.execute_tool(
                         tool_call.function.name,
-                        json.loads(tool_call.function.arguments)
+                        tool_args
                     )
                     logger.info(f"[ConversationManager] 🔧 Tool {tool_call.function.name}: {result}")
                     tool_results.append({
@@ -1516,7 +1539,8 @@ You can provide general healthcare information and guidance:
                         "success": success,
                         "result": result
                     })
-                    tool_results_summary += f"\n- {tool_call.function.name}: {result}"
+                    tool_results_summary += f"\n- {tool_call.function.name}: {str(result)[:600]}"
+                timings['tool_ms'] = int((time.perf_counter() - _t) * 1000)
                 
                 # 🔥 FIX: If no content response from first call, make a SECOND call with tool results
                 if not response_text:
@@ -1541,15 +1565,15 @@ Please provide a natural, helpful response based on these results. Do NOT call a
                     logger.info(f"[ConversationManager] 🤖 Follow-up LLM call with tool results (NO TOOLS, SIMPLIFIED)")
                     
                     try:
+                        _t = time.perf_counter()
                         followup_response = llm_client.chat.completions.create(
                             model=OPENAI_MODEL,
                             messages=simplified_messages,
                             # 🔥 CRITICAL: NO tools parameter, NO tool_choice - just text response
-                            # 🔥 FIX: Removed temperature parameter (conflicts with reasoning_effort on tool turns)
-                            # 🔥 FIX: Explicitly set reasoning_effort="none" to match first call and avoid 400 Bad Request
-                            max_completion_tokens=500,
+                            max_completion_tokens=VOICE_MAX_COMPLETION_TOKENS,
                             reasoning_effort="none",  # Consistent with initial call
                         )
+                        timings['llm2_ms'] = int((time.perf_counter() - _t) * 1000)
                         
                         # 🔥 Get the follow-up response
                         followup_message = followup_response.choices[0].message
@@ -1721,6 +1745,7 @@ Please provide a natural, helpful response based on these results. Do NOT call a
                             }
                         ]
                         
+                        _t = time.perf_counter()
                         retranslate_response = llm_client.chat.completions.create(
                             model=OPENAI_MODEL,
                             messages=retranslate_messages,
@@ -1730,6 +1755,7 @@ Please provide a natural, helpful response based on these results. Do NOT call a
                             reasoning_effort="none",  # Consistent with all other LLM calls
                         )
                         
+                        timings['retranslate_ms'] = int((time.perf_counter() - _t) * 1000)
                         translated_text = retranslate_response.choices[0].message.content.strip()
                         if translated_text and len(translated_text) > 0:
                             final_tts_text = translated_text
@@ -1742,12 +1768,20 @@ Please provide a natural, helpful response based on these results. Do NOT call a
                 else:
                     logger.info(f"[ConversationManager] ✅ Language check passed: {language} response is {100-english_ratio*100:.0f}% native script")
             
+            timings['total_ms'] = int((time.perf_counter() - turn_t0) * 1000)
+            logger.info(f"[ConversationManager] ⏱️ LLM TURN TIMING: RAG={timings['rag_ms']}ms | "
+                        f"LLM call 1={timings['llm1_ms']}ms | tool={timings['tool_ms']}ms "
+                        f"({timings['tool_calls']} calls, tools_offered={timings['tools_offered']}) | "
+                        f"LLM call 2={timings['llm2_ms']}ms | retranslate={timings['retranslate_ms']}ms | "
+                        f"total={timings['total_ms']}ms")
+            
             # 🔥 PHASE 13 FIX: Return both original (for TTS) and processed (for display)
             return {
                 'tts_text': final_tts_text,  # Play this via TTS (may trigger translation if needed)
                 'display_text': response_text,       # Show this in logs/UI
                 'tts_params': tts_params,            # TTS parameters
-                'conversation_history': conversation_history
+                'conversation_history': conversation_history,
+                'timings': timings,
             }
         
         except Exception as e:

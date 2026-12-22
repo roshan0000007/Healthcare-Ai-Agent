@@ -213,7 +213,11 @@ class TTSProcessor:
                 "pace": pace_val,
                 "loudness": loudness_val,
                 "model": "bulbul:v3",  # Explicitly specify model
-                "output_audio_codec": "wav"
+                "output_audio_codec": "wav",
+                # 🔥 LATENCY: ask Sarvam for telephony-rate audio (8 kHz). Default is 24 kHz →
+                # ~3x larger base64 payload + resample on the event loop before RTP.
+                # Supported: 8000/16000/22050/24000 (docs.sarvam.ai "Set the sample rate").
+                "speech_sample_rate": self._telephony_sample_rate(),
             }
             
             logger.debug(f"[TTSProcessor] Calling Sarvam API: text_len={len(text)}, language={language}, voice={voice}, pitch={pitch_val}, pace={pace_val}, loudness={loudness_val}")
@@ -351,6 +355,16 @@ class TTSProcessor:
         """
         logger.info("[TTSProcessor] Azure TTS not yet implemented")
         return None
+    
+    @staticmethod
+    def _telephony_sample_rate() -> int:
+        """Sarvam output rate (SARVAM_TTS_SAMPLE_RATE, default 8000 for µ-law 8 kHz RTP)."""
+        import os
+        try:
+            rate = int(os.getenv('SARVAM_TTS_SAMPLE_RATE', 8000))
+        except ValueError:
+            rate = 8000
+        return rate if rate in (8000, 16000, 22050, 24000) else 8000
     
     @staticmethod
     def _map_language_code(language: str) -> str:

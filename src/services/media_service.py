@@ -449,7 +449,7 @@ class MediaSession:
         logger.error(f"[RTP-ENDPOINT-WAIT]    Cannot send audio - Asterisk not responding")
         return False
     
-    async def send_audio_response(self, audio_data: bytes) -> bool:
+    async def send_audio_response(self, audio_data: bytes, post_wait_ms: int = 50) -> bool:
         """
         Send TTS audio response to caller via RTP
         
@@ -621,7 +621,9 @@ class MediaSession:
                 
                 # Minimal wait: just ensure RTP transmission is done + small buffer for Asterisk to queue audio
                 # 50ms is enough for Asterisk to receive and start streaming
-                min_wait_ms = 50  # Absolute minimum for Asterisk to start streaming
+                # post_wait_ms=0 for intermediate sentence chunks → next chunk starts on the
+                # very next 20ms slot (no audible gap between sentences)
+                min_wait_ms = max(0, int(post_wait_ms))
                 
                 logger.info(f"[RTP-TX] ⏱️ CONVERSATION FLOW OPTIMIZATION:")
                 logger.info(f"[RTP-TX]    ├─ Transmitted frames: {transmitted_frames}")
@@ -634,7 +636,8 @@ class MediaSession:
                 # This creates natural conversation feel (like talking to real person)
                 logger.info(f"[RTP-TX] ⏳ Minimal wait {min_wait_ms}ms for transmission acknowledgment...")
                 import asyncio
-                await asyncio.sleep(min_wait_ms / 1000.0)
+                if min_wait_ms:
+                    await asyncio.sleep(min_wait_ms / 1000.0)
                 
                 logger.info(f"[RTP-TX] ✅ Transmission complete - listening gate released immediately (fluent conversation)")
                 logger.info(f"[RTP-TX] ℹ️  TTS audio continues streaming in background while caller speaks (natural overlap)")
@@ -698,7 +701,14 @@ class MediaSession:
             logger.info(f"[RTP-TX] [VOICE-DEBUG]  - first_frame_size: {len(rtp_frames[0]) if rtp_frames else 0}")
             logger.info(f"[RTP-TX] [VOICE-DEBUG]  - destination: {self.remote_ip}:{self.remote_port}")
             
-            frame_start_time = time.monotonic()
+            # Steady 20ms pacing across back-to-back chunks: if this transmission starts right
+            # after the previous one, continue on the same frame clock instead of restarting it
+            now_mono = time.monotonic()
+            next_due = getattr(self, '_next_frame_due', None)
+            if next_due is not None and 0 <= (next_due - now_mono) <= 0.1:
+                frame_start_time = next_due
+            else:
+                frame_start_time = now_mono
             bytes_transmitted = 0
             
             for idx, frame_payload in enumerate(rtp_frames):
@@ -738,6 +748,9 @@ class MediaSession:
                     # 🔥 CRITICAL: Send via UDP socket
                     try:
                         bytes_sent = self._udp_socket.sendto(packet, (self.remote_ip, self.remote_port))
+                        if idx == 0:
+                            # ⏱️ wall-clock time of frame 0 (used for per-turn latency report)
+                            self.last_first_frame_ts = time.time()
                         if bytes_sent == len(packet):
                             sent += 1
                             bytes_transmitted += bytes_sent
@@ -760,6 +773,7 @@ class MediaSession:
                     continue  # Try next frame
             
             # Update state for next transmission
+            self._next_frame_due = frame_start_time + len(rtp_frames) * 0.020
             self.rtp_sequence = (seq + len(rtp_frames)) & 0xFFFF
             self.rtp_timestamp = (ts + len(rtp_frames) * 160) & 0xFFFFFFFF
             

@@ -225,6 +225,17 @@ class HealthcareIntentMatcher:
         },
     }
     
+    # Generic words that appear in many intents / everyday speech → weak evidence only
+    WEAK_KEYWORDS = {
+        'when', 'time', 'which', 'better', 'get', 'receive', 'available', 'now', 'help', 'come',
+        'visit', 'old', 'young', 'function', 'fat', 'change', 'before', 'prior', 'ready', 'eat',
+        'drink', 'food', 'water', 'empty', 'amount', 'how much', 'open', 'place', 'where', 'city',
+        'safety', 'offer', 'count', 'hair', 'mood', 'weight', 'hormone', 'sample', 'pick', 'home',
+        'clean', 'hands', 'kid', 'difference', 'compare', 'result',
+        'कब', 'समय', 'पहले', 'कितना', 'उपलब्ध', 'अभी', 'सहायता', 'आना', 'पानी', 'खाना', 'कमी',
+        'কখন', 'সময়', 'আগে', 'কত', 'উপলব্ধ', 'এখনই', 'সাহায্য', 'পানি', 'খাবার',
+    }
+    
     @staticmethod
     def match_intent(query: str, language: str = 'en', active_state: Optional[str] = None, min_confidence_threshold: float = 0.45) -> IntentMatch:
         """
@@ -278,8 +289,18 @@ class HealthcareIntentMatcher:
                             matched_keywords.append(keyword)
                 
                 # Calculate confidence
+                # 🔥 FIX: the old ratio (matched / list length) gave "Tell me your package" 1/6 = 0.17
+                # → MISSING_INFO, although "package" is an unambiguous keyword. Score by keyword
+                # strength instead: a specific keyword is strong evidence (0.55 alone, above the
+                # 0.45 gate); generic words ("when", "time", "which", "get") are weak (0.15) and
+                # cannot reach the gate on their own.
                 if matched_keywords:
-                    confidence = min(1.0, len(matched_keywords) / max(1, len(keywords)))
+                    score = sum(
+                        0.15 if kw in HealthcareIntentMatcher.WEAK_KEYWORDS else 0.55
+                        for kw in matched_keywords
+                    )
+                    ratio = len(matched_keywords) / max(1, len(keywords))
+                    confidence = min(1.0, max(score, ratio))
                     matched_intents.append((intent_tag, confidence, matched_keywords))
             
             # Sort by confidence (highest first)

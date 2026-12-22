@@ -151,6 +151,7 @@ class ChromaDBLLMRetriever:
     
     # Thread pool for parallel queries (bounded to 4 concurrent queries)
     _thread_pool = ThreadPoolExecutor(max_workers=4)
+    _collection_cache: Dict = {}
     
     @staticmethod
     def _query_single_collection(
@@ -165,7 +166,12 @@ class ChromaDBLLMRetriever:
         Returns (collection_name, results)
         """
         try:
-            collection = client.get_collection(name=collection_name)
+            # Cache collection handles (get_collection hits SQLite on every call)
+            cache_key = (id(client), collection_name)
+            collection = ChromaDBLLMRetriever._collection_cache.get(cache_key)
+            if collection is None:
+                collection = client.get_collection(name=collection_name)
+                ChromaDBLLMRetriever._collection_cache[cache_key] = collection
             
             # Query the collection
             query_results = collection.query(
@@ -426,13 +432,117 @@ def initialize_chromadb() -> bool:
     return ChromaDBManager.initialize_chromadb(use_persistent=True)
 
 
-def retrieve_from_chromadb(query: str, language: str = 'en') -> Dict:
-    """Retrieve documents from ChromaDB for a query"""
-    return ChromaDBLLMRetriever.retrieve_by_query(
+# ------------------------------------------------------------
+# Intent → collections (voice latency: query only what the turn needs)
+# ------------------------------------------------------------
+_PACKAGE_WORDS = ('package', 'packages', 'checkup', 'check-up', 'check up', 'full body', 'combo',
+                  'health check', 'पैकेज', 'चेकअप', 'हेल्थ चेक', 'প্যাকেজ', 'চেকআপ')
+_FAQ_WORDS = ('fasting', 'fast', 'empty stomach', 'timing', 'open', 'close', 'hours', 'report',
+              'home collection', 'home', 'sample', 'address', 'location', 'where', 'parking',
+              'payment', 'insurance', 'prescription', 'prepare', 'preparation',
+              'उपवास', 'खाली पेट', 'समय', 'रिपोर्ट', 'घर', 'पता', 'कहां', 'कहाँ', 'तैयारी',
+              'উপবাস', 'সময়', 'রিপোর্ট', 'বাড়ি', 'ঠিকানা')
+_SERVICE_WORDS = ('doctor', 'opd', 'consult', 'specialist', 'ultrasound', 'usg', 'sonography',
+                  'x-ray', 'xray', 'ct', 'mri', 'scan', 'ecg', 'echo', 'admission', 'ipd',
+                  'डॉक्टर', 'ओपीडी', 'अल्ट्रासाउंड', 'एक्स-रे', 'एक्सरे', 'स्कैन', 'एमआरआई',
+                  'ডাক্তার', 'আল্ট্রাসাউন্ড', 'এক্স-রে', 'স্ক্যান')
+_TEST_WORDS = ('test', 'blood', 'cbc', 'sugar', 'thyroid', 'tsh', 'lipid', 'cholesterol', 'lft',
+               'kft', 'liver', 'kidney', 'vitamin', 'hba1c', 'urine', 'dengue', 'malaria',
+               'टेस्ट', 'जांच', 'जाँच', 'ब्लड', 'रक्त', 'शुगर', 'थायराइड', 'विटामिन', 'किडनी', 'लीवर',
+               'টেস্ট', 'পরীক্ষা', 'রক্ত', 'থাইরয়েড')
+
+# Cosine distance (collections use hnsw:space=cosine): 0 = identical, 1 = unrelated, >1 = opposite.
+# all-MiniLM-L6-v2 is English-centric, so Hindi/Bengali distances run higher → looser cut-off.
+RAG_MAX_DISTANCE_EN = float(os.getenv('RAG_MAX_DISTANCE_EN', 0.75))
+RAG_MAX_DISTANCE_INDIC = float(os.getenv('RAG_MAX_DISTANCE_INDIC', 0.95))
+
+
+def _has_word(text: str, words) -> bool:
+    import re
+    for w in words:
+        if w.isascii():
+            if re.search(rf"(?<![a-z]){re.escape(w)}(?![a-z])", text):
+                return True
+        elif w in text:
+            return True
+    return False
+
+
+def select_collections_for_query(query: str) -> Tuple[List[str], str]:
+    """
+    Pick the ChromaDB collections a voice turn actually needs.
+    
+    Returns (collections, primary_collection). The first entry is the primary
+    collection: its top hit is always kept so a vague query like
+    "Tell me your package" still gets the package list.
+    """
+    text = (query or '').lower()
+    picked: List[str] = []
+    if _has_word(text, _PACKAGE_WORDS):
+        picked.append('packages')
+    if _has_word(text, _SERVICE_WORDS):
+        picked.append('services')
+    if _has_word(text, _TEST_WORDS) and 'packages' not in picked:
+        picked.append('tests')
+    if _has_word(text, _FAQ_WORDS):
+        picked.append('faq')
+    if not picked:
+        # Unknown intent: broad but shallow
+        return ['packages', 'tests', 'faq'], ''
+    return picked[:2], picked[0]
+
+
+def filter_retrieval_by_distance(results: Dict, language: str, primary: str = '',
+                                 max_per_collection: int = 3) -> Dict:
+    """Drop low/negative matches; keep the primary collection's best hit regardless."""
+    max_dist = RAG_MAX_DISTANCE_EN if language == 'en' else RAG_MAX_DISTANCE_INDIC
+    data = results.get('retrieved_data', {}) or {}
+    total = 0
+    dropped = 0
+    for name, docs in list(data.items()):
+        docs = sorted(docs or [], key=lambda d: d.get('distance', 1.0))
+        kept = [d for d in docs if d.get('distance', 1.0) <= max_dist]
+        if not kept and name == primary and docs:
+            kept = docs[:min(max_per_collection, len(docs))]
+        kept = kept[:max_per_collection]
+        dropped += len(docs) - len(kept)
+        data[name] = kept
+        total += len(kept)
+    results['retrieved_data'] = data
+    results['total_documents'] = total
+    results['filtered_out'] = dropped
+    results['max_distance'] = max_dist
+    return results
+
+
+def retrieve_from_chromadb(query: str, language: str = 'en',
+                           collection_names: Optional[List[str]] = None,
+                           n_results: Optional[int] = None) -> Dict:
+    """
+    Retrieve documents from ChromaDB for a voice turn.
+    
+    - Only the collections the query needs (see select_collections_for_query)
+    - top_k 3 for targeted queries, 2 for broad ones (was 5 × 4 collections = 20 docs)
+    - Low-similarity documents filtered out before prompt building
+    """
+    primary = ''
+    if collection_names is None:
+        collection_names, primary = select_collections_for_query(query)
+    if n_results is None:
+        n_results = 3 if primary else 2
+    results = ChromaDBLLMRetriever.retrieve_by_query(
         query=query,
         language=language,
-        n_results=5
+        collection_names=collection_names,
+        n_results=n_results,
     )
+    results = filter_retrieval_by_distance(results, language, primary, max_per_collection=n_results)
+    results['primary_collection'] = primary
+    results['collections'] = collection_names
+    logger.info(f"[ChromaDB-LLM] 🎯 Collections={collection_names} primary={primary or '-'} "
+                f"top_k={n_results} kept={results['total_documents']} "
+                f"filtered_out={results.get('filtered_out', 0)} (max_dist={results.get('max_distance')})")
+    return results
 
 
 def get_chromadb_context_for_llm(query: str, language: str = 'en', system_prompt: str = "") -> Tuple[str, Dict]:
