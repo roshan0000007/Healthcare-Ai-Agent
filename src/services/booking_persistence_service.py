@@ -781,6 +781,228 @@ class BookingPersistenceService:
             return None
 
 
+    @staticmethod
+    def persist_partial_booking(
+        call_id: str,
+        manager,  # BookingStateManager
+    ) -> bool:
+        """
+        Persist partial/incomplete booking data to MySQL on call hangup.
+        
+        Called when call ends during booking flow, regardless of completion status.
+        Saves whatever data was collected with status='partial' or 'incomplete'.
+        
+        🔥 PARTIAL BOOKING FLOW:
+        ├─ Patient: Create or use existing (from name + phone)
+        ├─ Booking: Create with status='partial'
+        ├─ Items: Add collected service (if available)
+        ├─ Slot: DO NOT reserve (no slot_id means incomplete)
+        └─ CallLog: Link to booking for follow-up
+        
+        Args:
+            call_id: Call ID
+            manager: BookingStateManager with partially collected data
+        
+        Returns:
+            bool: True if persisted successfully, False otherwise
+        """
+        from ..models import db, Patient, Booking, BookingItem, Test, Package, CallLog
+        from ..app import app as flask_app
+        from .patient_lookup_service import PatientLookupService
+        
+        transaction_id = f"PARTIAL_{call_id}_{datetime.now().timestamp()}"
+        logger.info(f"[BookingPartial] 💾 Starting partial booking save: {transaction_id}")
+        logger.info(f"[BookingPartial]    Call ID: {call_id}")
+        logger.info(f"[BookingPartial]    Patient: {manager.state.patient_name or 'N/A'}")
+        logger.info(f"[BookingPartial]    Service: {manager.state.selected_service_name or 'N/A'}")
+        
+        with flask_app.app_context():
+            try:
+                # ========== IDEMPOTENCY CHECK ==========
+                # Check if partial booking already exists for this call
+                logger.info(f"[BookingPartial] 🔄 IDEMPOTENCY CHECK: Checking for existing partial bookings")
+                
+                existing_booking = Booking.query.filter_by(
+                    call_id=call_id,
+                    tenant_id=manager.state.tenant_id,
+                ).first()
+                
+                if existing_booking:
+                    logger.info(f"[BookingPartial] ⚠️  IDEMPOTENT: Partial booking already exists for {call_id}")
+                    logger.info(f"[BookingPartial]    Existing ID: {existing_booking.id}")
+                    logger.info(f"[BookingPartial]    Existing Status: {existing_booking.status}")
+                    return True  # Already saved, don't duplicate
+                
+                logger.info(f"[BookingPartial] ✅ No existing partial booking - proceeding")
+                
+                # ========== STEP 1: Patient Record ==========
+                # For partial booking, we need at least phone number
+                if not manager.state.patient_phone:
+                    logger.warning(f"[BookingPartial] ⚠️  No patient phone available - cannot save partial booking")
+                    return False
+                
+                logger.info(f"[BookingPartial] 👤 STEP 1: Patient record")
+                
+                # Try to get or create patient
+                patient_id = None
+                patient = None
+                
+                # First try to use existing patient_id if available
+                if manager.state.patient_id:
+                    patient = Patient.query.get(manager.state.patient_id)
+                    if patient:
+                        patient_id = patient.id
+                        logger.info(f"[BookingPartial]    ✅ Using existing patient: {patient_id}")
+                
+                # If not found, try lookup by phone
+                if not patient:
+                    logger.info(f"[BookingPartial]    🔍 Looking up patient by phone: {manager.state.patient_phone}")
+                    existing = PatientLookupService.lookup_by_phone(manager.state.patient_phone, manager.state.tenant_id)
+                    
+                    if existing.found:
+                        patient_id = existing.patient_id
+                        patient = Patient.query.get(patient_id)
+                        logger.info(f"[BookingPartial]    ✅ Patient already exists: {patient_id}")
+                    else:
+                        # Try to create new patient (if we have name)
+                        if manager.state.patient_name:
+                            logger.info(f"[BookingPartial]    🆕 Creating new patient")
+                            success, new_patient_id, error = PatientLookupService.create_new_patient(
+                                tenant_id=manager.state.tenant_id,
+                                caller_number=manager.state.patient_phone,
+                                name=manager.state.patient_name,
+                                age=manager.state.patient_age,
+                                gender=manager.state.patient_gender,
+                            )
+                            
+                            if success:
+                                patient_id = new_patient_id
+                                patient = Patient.query.get(patient_id)
+                                logger.info(f"[BookingPartial]    ✅ Patient created: {patient_id}")
+                            else:
+                                logger.warning(f"[BookingPartial]    ⚠️  Patient creation failed: {error}")
+                                # Continue anyway - we can still create partial booking with just phone
+                        else:
+                            logger.warning(f"[BookingPartial]    ⚠️  No patient name available")
+                
+                # ========== STEP 2: Create Partial Booking Record ==========
+                logger.info(f"[BookingPartial] 📝 STEP 2: Create partial booking record")
+                
+                # Generate booking reference for partial booking
+                booking_ref = f"PARTIAL-{uuid.uuid4().hex[:8].upper()}"
+                
+                # Collect available data
+                total_amount = manager.state.selected_service_price or 0
+                slot_id = manager.state.slot_id  # Will be None for partial bookings
+                
+                booking = Booking(
+                    booking_ref=booking_ref,
+                    tenant_id=manager.state.tenant_id,
+                    patient_id=patient_id,  # May be None if patient creation failed
+                    call_id=call_id,
+                    mode=manager.state.collection_mode or 'center',
+                    address=manager.state.collection_address or '',
+                    pin=manager.state.collection_pin or '',
+                    slot_id=slot_id,  # May be None for incomplete bookings
+                    total=total_amount,
+                    status='partial',  # Mark as partial (incomplete)
+                    created_at=datetime.utcnow(),
+                )
+                
+                db.session.add(booking)
+                db.session.flush()  # Get booking.id without committing
+                
+                logger.info(f"[BookingPartial]    ✅ Partial booking created: {booking_ref} (ID: {booking.id})")
+                
+                # ========== STEP 3: Create Booking Items (if service selected) ==========
+                logger.info(f"[BookingPartial] 📦 STEP 3: Create booking items")
+                
+                if manager.state.selected_service_type and manager.state.selected_service_id:
+                    if manager.state.selected_service_type == 'test':
+                        # Verify test exists
+                        test = Test.query.filter_by(
+                            id=manager.state.selected_service_id,
+                            tenant_id=manager.state.tenant_id
+                        ).first()
+                        if test:
+                            booking_item = BookingItem(
+                                booking_id=booking.id,
+                                test_id=manager.state.selected_service_id,
+                                package_id=None,
+                                price=manager.state.selected_service_price or 0,
+                                created_at=datetime.utcnow(),
+                            )
+                            db.session.add(booking_item)
+                            logger.info(f"[BookingPartial]    ✅ Test item added: {test.name_en} (₹{manager.state.selected_service_price})")
+                        else:
+                            logger.warning(f"[BookingPartial]    ⚠️  Test not found: {manager.state.selected_service_id}")
+                    
+                    elif manager.state.selected_service_type == 'package':
+                        # Verify package exists
+                        package = Package.query.filter_by(
+                            id=manager.state.selected_service_id,
+                            tenant_id=manager.state.tenant_id
+                        ).first()
+                        if package:
+                            booking_item = BookingItem(
+                                booking_id=booking.id,
+                                test_id=None,
+                                package_id=manager.state.selected_service_id,
+                                price=manager.state.selected_service_price or 0,
+                                created_at=datetime.utcnow(),
+                            )
+                            db.session.add(booking_item)
+                            logger.info(f"[BookingPartial]    ✅ Package item added: {package.name_en} (₹{manager.state.selected_service_price})")
+                        else:
+                            logger.warning(f"[BookingPartial]    ⚠️  Package not found: {manager.state.selected_service_id}")
+                else:
+                    logger.info(f"[BookingPartial]    ℹ️  No service selected yet (expected for mid-flow hangup)")
+                
+                # ========== STEP 4: Update Call Log ==========
+                logger.info(f"[BookingPartial] 📞 STEP 4: Update call log")
+                
+                call_log = CallLog.query.filter_by(call_id=call_id).first()
+                if call_log:
+                    call_log.booking_id = booking.id
+                    if patient_id:
+                        call_log.patient_id = patient_id
+                    logger.info(f"[BookingPartial]    ✅ Call log linked to partial booking")
+                else:
+                    logger.warning(f"[BookingPartial]    ⚠️  Call log not found: {call_id}")
+                
+                # ========== STEP 5: Commit Transaction ==========
+                logger.info(f"[BookingPartial] 💾 STEP 5: Commit transaction (ATOMIC)")
+                
+                db.session.commit()
+                
+                logger.info(f"[BookingPartial] ✅✅✅ PARTIAL BOOKING SAVED SUCCESSFULLY")
+                logger.info(f"[BookingPartial]    ├─ Booking ID: {booking.id}")
+                logger.info(f"[BookingPartial]    ├─ Reference: {booking_ref}")
+                logger.info(f"[BookingPartial]    ├─ Status: partial")
+                logger.info(f"[BookingPartial]    ├─ Patient: {patient_id or 'N/A'}")
+                logger.info(f"[BookingPartial]    ├─ Service: {manager.state.selected_service_name or 'N/A'}")
+                logger.info(f"[BookingPartial]    └─ Total: ₹{total_amount}")
+                
+                return True
+            
+            except Exception as e:
+                # Rollback on any error
+                try:
+                    db.session.rollback()
+                except:
+                    pass
+                
+                error_msg = f"Partial booking persistence failed: {str(e)}"
+                logger.error(f"[BookingPartial] ❌ {error_msg}")
+                logger.error(f"[BookingPartial]    Transaction: {transaction_id}")
+                logger.error(f"[BookingPartial]    Exception type: {type(e).__name__}")
+                
+                import traceback
+                logger.error(f"[BookingPartial]    Traceback: {traceback.format_exc()}")
+                
+                return False
+
+
 def get_booking_persistence_service() -> BookingPersistenceService:
     """Get singleton instance"""
     return BookingPersistenceService()

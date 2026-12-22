@@ -1575,6 +1575,23 @@ Thank you for choosing Apollo Healthcare!
                         exporter.export_booking(export_data, allow_partial=True)
                     )
                     
+                    # 🔥 NEW: ALWAYS save to MySQL (not just fallback)
+                    # Save partial booking to database with status='partial'
+                    logger.info(f"[BookingOrch] 💾 Saving partial booking to MySQL database...")
+                    try:
+                        from .booking_persistence_service import BookingPersistenceService
+                        mysql_success = BookingPersistenceService.persist_partial_booking(
+                            call_id=call_id,
+                            manager=manager
+                        )
+                        if mysql_success:
+                            logger.info(f"[BookingOrch] ✅ Partial booking saved to MySQL (status='partial')")
+                        else:
+                            logger.warning(f"[BookingOrch] ⚠️  Failed to save partial booking to MySQL")
+                    except Exception as db_e:
+                        logger.error(f"[BookingOrch] ❌ Error saving partial booking to MySQL: {str(db_e)}")
+                    
+                    # Google Sheets export status
                     if success:
                         logger.info(f"[BookingOrch] ✅ Partial Google Sheets export completed (call end)")
                         logger.info(f"[BookingOrch]    Call ID: {call_id}")
@@ -1585,20 +1602,6 @@ Thank you for choosing Apollo Healthcare!
                         logger.warning(f"[BookingOrch] ⚠️  Partial Google Sheets export failed (call end)")
                         logger.warning(f"[BookingOrch]    Call ID: {call_id}")
                         logger.warning(f"[BookingOrch]    Booking Ref: {export_data.get('booking_ref')}")
-                        # 🔥 FIX: If gspread export fails, try MySQL fallback
-                        logger.info(f"[BookingOrch] 💾 Attempting MySQL fallback for partial booking...")
-                        try:
-                            from .booking_persistence_service import BookingPersistenceService
-                            mysql_success = BookingPersistenceService.persist_partial_booking(
-                                call_id=call_id,
-                                manager=manager
-                            )
-                            if mysql_success:
-                                logger.info(f"[BookingOrch] ✅ Partial booking saved to MySQL (status='partial')")
-                            else:
-                                logger.warning(f"[BookingOrch] ⚠️  MySQL fallback also failed")
-                        except Exception as db_e:
-                            logger.error(f"[BookingOrch] ❌ MySQL fallback error: {str(db_e)}")
                 
                 finally:
                     loop.run_until_complete(exporter.close())
