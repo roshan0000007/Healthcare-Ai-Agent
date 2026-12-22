@@ -179,6 +179,62 @@ class SlotQueryService:
             return None
     
     @staticmethod
+    def ensure_slots_for_date(tenant_id: int, slot_date, modes=('center', 'home')) -> int:
+        """
+        🔥 Create the day's real slot rows from clinic operating hours if none exist yet.
+        
+        The slots table was empty, so no time the caller picked could be stored against a
+        real slot. Slots are generated per date on first request (idempotent), e.g.
+        center 07:00–21:00 and home 07:00–20:00 in 60-min slots, capacity 10 each.
+        Configure via .env: SLOT_START_HOUR, SLOT_CENTER_END_HOUR, SLOT_HOME_END_HOUR,
+        SLOT_DURATION_MIN, SLOT_DEFAULT_CAPACITY. Must run inside app context.
+        
+        Returns number of slot rows created.
+        """
+        import os
+        from datetime import time as _time, date as _date
+        if isinstance(slot_date, str):
+            slot_date = datetime.strptime(slot_date, '%Y-%m-%d').date()
+        if slot_date < _date.today():
+            return 0
+        
+        start_hour = int(os.getenv('SLOT_START_HOUR', '7'))
+        end_hours = {'center': int(os.getenv('SLOT_CENTER_END_HOUR', '21')),
+                     'home': int(os.getenv('SLOT_HOME_END_HOUR', '20'))}
+        duration = max(15, int(os.getenv('SLOT_DURATION_MIN', '60')))
+        capacity = max(1, int(os.getenv('SLOT_DEFAULT_CAPACITY', '10')))
+        
+        created = 0
+        try:
+            for mode in modes:
+                exists = Slot.query.filter(
+                    Slot.tenant_id == tenant_id, Slot.date == slot_date,
+                    Slot.mode == mode, Slot.capacity > 0,   # placeholders (capacity 0) don't count
+                ).first()
+                if exists:
+                    continue
+                minute = start_hour * 60
+                end_minute = end_hours.get(mode, 20) * 60
+                while minute + duration <= end_minute:
+                    s = _time(minute // 60, minute % 60)
+                    e_min = minute + duration
+                    e = _time(e_min // 60, e_min % 60) if e_min < 24 * 60 else _time(23, 59)
+                    db.session.add(Slot(tenant_id=tenant_id, date=slot_date, start=s, end=e,
+                                        mode=mode, capacity=capacity, booked=0,
+                                        created_at=datetime.utcnow()))
+                    created += 1
+                    minute += duration
+            if created:
+                db.session.commit()
+                logger.info(f"[SlotQuery] 🗓️ Generated {created} slots for {slot_date} (tenant {tenant_id}, "
+                            f"{start_hour}:00 start, {duration}min, capacity {capacity})")
+        except Exception as e:
+            db.session.rollback()
+            logger.error(f"[SlotQuery] ❌ Slot generation failed for {slot_date}: {e}")
+            return 0
+        return created
+    
+    @staticmethod
     def get_available_slots(
         tenant_id: int,
         date: str,
@@ -216,11 +272,20 @@ class SlotQueryService:
             
             logger.info(f"[SlotQuery] Querying slots for {date}, tenant={tenant_id}")
             
-            # Query slots
+            # 🔥 Make sure the day's real slots exist before querying
+            SlotQueryService.ensure_slots_for_date(tenant_id, parsed_date)
+            
+            # Query slots (capacity 0 = placeholder rows, never offered)
             query = Slot.query.filter(
                 Slot.tenant_id == tenant_id,
                 Slot.date == parsed_date,
+                Slot.capacity > 0,
             )
+            
+            # Today: don't offer slots that have already started (+30 min buffer)
+            if parsed_date == today:
+                cutoff = (datetime.now() + timedelta(minutes=30)).time()
+                query = query.filter(Slot.start >= cutoff)
             
             # Filter by collection mode if specified
             if collection_mode:

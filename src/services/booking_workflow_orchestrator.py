@@ -658,9 +658,19 @@ class BookingWorkflowOrchestrator:
                         'message': f"Sorry, no slots available on {date_str}. Please choose another date."
                     }
                 
+                # 🔥 FIX: one entry per distinct time (center+home rows share times) and a
+                # spread across the day instead of only the first 3 morning slots
+                unique = {}
+                for slot in slots:
+                    unique.setdefault(slot.time, slot)
+                distinct = list(unique.values())
+                if len(distinct) > 4:
+                    step = (len(distinct) - 1) / 3
+                    distinct = [distinct[round(i * step)] for i in range(4)]
+                
                 # Format slots naturally
                 formatted_slots = []
-                for slot in slots[:3]:  # Show top 3
+                for slot in distinct:
                     slot_text = SlotQueryService.format_slot_naturally(
                         slot, manager.state.language
                     )

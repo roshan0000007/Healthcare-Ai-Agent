@@ -122,6 +122,13 @@ class BookingPersistenceService:
             return None
         wanted = BookingPersistenceService._parse_time(time_str)
         
+        # 🔥 Ensure real slot rows exist for this date (generated from operating hours)
+        try:
+            from .slot_query_service import SlotQueryService
+            SlotQueryService.ensure_slots_for_date(tenant_id, slot_date)
+        except Exception as gen_err:
+            logger.warning(f"[BookingPersist] ⚠️ Could not generate slots for {slot_date}: {gen_err}")
+        
         query = Slot.query.filter(Slot.tenant_id == tenant_id, Slot.date == slot_date)
         if mode in ('center', 'home'):
             query = query.filter(Slot.mode == mode)
