@@ -1470,6 +1470,7 @@ You can provide general healthcare information and guidance:
                 tool_choice="auto",
                 temperature=0.3,
                 max_completion_tokens=500,
+                reasoning_effort="none",  # 🔥 CRITICAL: Disable reasoning when using tools (OpenAI 3.74.1 requirement)
             )
             
             # Process response
