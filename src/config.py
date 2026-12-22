@@ -762,13 +762,13 @@ class SilenceDetectionConfig:
     }
     
     # Minimum speech duration before considering end-of-utterance
-    # OPTIMIZED FOR NOISE FILTERING (FIX 3: Increased to filter out background noise):
+    # OPTIMIZED FOR NOISE FILTERING (FIX: Reduced to filter out short bursts):
     # - Increased to 300ms to filter out short bursts and background audio
     # - Only valid speech (300+ ms) is processed, not noise spikes
     MIN_SPEECH_DURATION_MS = {
-        'en': 300,      # English: 300ms (increased from 150ms to filter noise)
-        'hi': 300,      # Hindi: 300ms (increased from 200ms)
-        'bn': 300,      # Bengali: 300ms (increased from 200ms)
+        'en': 300,      # English: 300ms (minimum for natural speech)
+        'hi': 300,      # Hindi: 300ms
+        'bn': 300,      # Bengali: 300ms
         'default': 300
     }
     
@@ -782,16 +782,24 @@ class SilenceDetectionConfig:
     }
     
     # STT Confidence threshold (reject low-confidence transcriptions)
-    # FIX: Reduced from 0.75 to 0.65 for English (too many valid transcriptions rejected)
-    # Set higher to be more strict about background noise
-    # Set lower to accept more partial/uncertain matches
+    # FIX: Reduced from 0.75 to 0.50 for better healthcare domain support
     STT_MIN_CONFIDENCE = {
-        'en': 0.65,     # English: 65% confidence minimum (was 0.75 - too strict)
-                        # At 0.75, valid transcriptions in noisy environments rejected
-                        # At 0.65, still reliable but allows marginal valid speech
-        'hi': 0.60,     # Hindi: 60% (was 0.70 - more lenient for complexity)
-        'bn': 0.60,     # Bengali: 60% (was 0.70 - more lenient)
-        'default': 0.65 # Default: 65%
+        'en': 0.50,     # English: 50% confidence (was 0.75 - too strict)
+        'hi': 0.50,     # Hindi: 50% (was 0.70)
+        'bn': 0.50,     # Bengali: 50% (was 0.70)
+        'default': 0.50
+    }
+    
+    # 🔥 NEW: VAD confidence threshold for utterance acceptance
+    # CRITICAL FIX: Reduced from 0.60 to 0.30 to avoid rejecting natural speech
+    # 0.60 = too strict, rejects many legitimate utterances
+    # 0.30 = permissive, accepts speech with pauses but filters pure noise
+    # This is the MINIMUM confidence needed to consider audio as "speech"
+    MIN_VAD_CONFIDENCE_FOR_UTTERANCE = {
+        'en': 0.30,     # 30% VAD confidence (was 0.60 - rejected normal speech)
+        'hi': 0.30,     # 30% VAD confidence
+        'bn': 0.30,     # 30% VAD confidence
+        'default': 0.30
     }
     
     @staticmethod

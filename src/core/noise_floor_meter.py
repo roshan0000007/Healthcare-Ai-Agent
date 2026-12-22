@@ -43,7 +43,7 @@ class NoiseFloorState:
     baseline_rms: float = 0.0
     baseline_percentile_10: float = 0.0  # Lowest 10% = true background
     speaker_threshold: float = 0.0  # baseline * 3.0
-    vad_threshold: float = 0.60  # Strict VAD gate
+    vad_threshold: float = 0.30  # 🔥 FIX: Reduced from 0.60 to 0.30 to avoid rejecting natural speech
     measurement_complete: bool = False
     noise_floor_valid: bool = False
     measurements_taken: int = 0

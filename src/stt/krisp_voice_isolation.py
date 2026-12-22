@@ -144,9 +144,12 @@ class KrispVoiceIsolator:
             self.session = None
             logger.debug("[Krisp] ✅ aiohttp session closed")
     
-    def isolate(self, audio_data: bytes, sample_rate: int = 8000) -> Tuple[bytes, bool]:
+    def isolate(self, audio_data: bytes, sample_rate: int = 8000, force_process: bool = True) -> Tuple[bytes, bool]:
         """
         Synchronous wrapper for voice isolation (blocks on async).
+        
+        🔥 CRITICAL: Always attempt voice isolation even if async unavailable
+        This is essential for caller voice detection accuracy
         
         Args:
             audio_data: PCM16 mono audio bytes

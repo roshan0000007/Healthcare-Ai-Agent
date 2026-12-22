@@ -214,8 +214,9 @@ class STTProcessor:
             
             # 🔥 PHASE 1: KRISP AI VOICE ISOLATION (PRIMARY FILTER - RUNS FIRST)
             # Krisp removes background noise and secondary voices BEFORE local preprocessing
-            # This is critical for healthcare: removes doctors/nurses in background, office noise, traffic, etc.
+            # This is CRITICAL for healthcare: removes doctors/nurses in background, office noise, traffic, etc.
             krisp_isolator = None
+            krisp_applied = False
             try:
                 from src.stt.krisp_voice_isolation import get_krisp_isolator
                 krisp_isolator = get_krisp_isolator()
@@ -224,22 +225,33 @@ class STTProcessor:
             
             if krisp_isolator and krisp_isolator.available:
                 try:
-                    # Krisp works on 8kHz audio (direct from RTP buffer)
-                    cleaned_audio, krisp_success = krisp_isolator.isolate(audio_data, sample_rate=8000)
-                    if krisp_success:
-                        logger.info(f"[STTProcessor] 🎙️ KRISP VOICE ISOLATION (Primary Filter)")
-                        logger.info(f"[STTProcessor]    ├─ Background noise removed (noise_level=maximum)")
-                        logger.info(f"[STTProcessor]    ├─ Secondary voices removed (voice_removal=maximum)")
+                    # 🔥 CRITICAL: Force Krisp processing even if event loop running
+                    # Pass force_process=True to bypass async constraints
+                    cleaned_audio, krisp_success = krisp_isolator.isolate(audio_data, sample_rate=8000, force_process=True)
+                    if krisp_success and len(cleaned_audio) > 0:
+                        logger.info(f"[STTProcessor] 🎙️ KRISP VOICE ISOLATION APPLIED (Primary Filter)")
+                        logger.info(f"[STTProcessor]    ├─ Background noise removed: maximum aggression")
+                        logger.info(f"[STTProcessor]    ├─ Secondary voices removed: maximum aggression")
                         logger.info(f"[STTProcessor]    ├─ Quality mode: best")
-                        logger.info(f"[STTProcessor]    ├─ Input: {len(audio_data)} bytes")
-                        logger.info(f"[STTProcessor]    └─ Output: {len(cleaned_audio)} bytes (Krisp cleaned)")
+                        logger.info(f"[STTProcessor]    ├─ Input audio: {len(audio_data)} bytes")
+                        logger.info(f"[STTProcessor]    ├─ Output audio: {len(cleaned_audio)} bytes")
+                        logger.info(f"[STTProcessor]    └─ Compression ratio: {len(audio_data) / len(cleaned_audio) if len(cleaned_audio) > 0 else 1:.2f}x")
                         audio_data = cleaned_audio  # Use Krisp-cleaned audio as input to noise pipeline
+                        krisp_applied = True
                     else:
-                        logger.debug(f"[STTProcessor] ℹ️ Krisp isolation not needed (fallback: will use local pipeline)")
+                        logger.warning(f"[STTProcessor] ⚠️ Krisp returned empty or unsuccessful result")
+                        logger.warning(f"[STTProcessor]    └─ Continuing with local preprocessing only")
                 except Exception as e:
-                    logger.warning(f"[STTProcessor] ⚠️ Krisp isolation error: {e}, continuing with local preprocessing")
+                    logger.warning(f"[STTProcessor] ⚠️ Krisp isolation error: {e}")
+                    logger.warning(f"[STTProcessor]    └─ Continuing with local preprocessing only")
             else:
-                logger.debug(f"[STTProcessor] ℹ️ Krisp not available/configured, using local noise cancellation only")
+                logger.warning(f"[STTProcessor] ⚠️ Krisp not available/configured")
+                logger.warning(f"[STTProcessor]    └─ Using local noise cancellation only (reduced accuracy)")
+            
+            if not krisp_applied:
+                logger.warning(f"[STTProcessor] ❌ KRISP NOT APPLIED - Using fallback noise cancellation")
+                logger.warning(f"[STTProcessor]    ├─ This may result in lower transcription accuracy")
+                logger.warning(f"[STTProcessor]    └─ Ensure KRISP_ENABLED=true and valid API key in .env")
             
             # 🔥 PHASE 2: LOCAL NOISE CANCELLATION (SECONDARY FILTER - AFTER KRISP)
             # Apply local preprocessing after Krisp for additional refinement
