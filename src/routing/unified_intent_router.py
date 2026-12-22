@@ -227,11 +227,11 @@ Respond with ONLY a JSON object (no markdown, no quotes around JSON, no explanat
                 
                 try:
                     completion = llm_client.chat.completions.create(
-                        model=OPENAI_MODEL or "gpt-4o",
+                        model=OPENAI_MODEL or "gpt-6-luna",
                         messages=[
                             {"role": "user", "content": complete_prompt}
                         ],
-                        temperature=0.3,
+                        # 🔥 FIX: Removed temperature=0.3 - gpt-6-luna uses default temperature only
                         max_completion_tokens=200,
                         timeout=5,
                     )

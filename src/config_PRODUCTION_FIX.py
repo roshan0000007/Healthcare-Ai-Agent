@@ -223,9 +223,9 @@ VAD_FRAME_SIZE = int(os.getenv('VAD_FRAME_SIZE', 512))
 # ============================================================
 LLM_PROVIDER = os.getenv('LLM_PROVIDER', 'openai')
 OPENAI_API_KEY = os.getenv('OPENAI_API_KEY', '')
-OPENAI_MODEL = os.getenv('OPENAI_MODEL', 'gpt-4o')
+OPENAI_MODEL = os.getenv('OPENAI_MODEL', 'gpt-6-luna')
 LLM_API_KEY = os.getenv('LLM_API_KEY', OPENAI_API_KEY)
-LLM_TEMPERATURE = float(os.getenv('LLM_TEMPERATURE', 0.3))
+LLM_TEMPERATURE = float(os.getenv('LLM_TEMPERATURE', 1.0))  # gpt-6-luna uses default temperature
 LLM_MAX_TOKENS = int(os.getenv('LLM_MAX_TOKENS', 256))
 
 # ============================================================

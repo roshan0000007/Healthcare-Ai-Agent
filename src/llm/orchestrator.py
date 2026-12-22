@@ -1468,7 +1468,7 @@ You can provide general healthcare information and guidance:
                 # 🔥 NOTE: OpenAI supports system parameter
                 tools=LLMTools.get_tools_definition(),
                 tool_choice="auto",
-                temperature=0.3,
+                # 🔥 FIX: Removed temperature=0.3 - gpt-6-luna uses default temperature only
                 max_completion_tokens=500,
                 reasoning_effort="none",  # 🔥 CRITICAL: Disable reasoning when using tools (OpenAI 3.74.1 requirement)
             )
@@ -1545,7 +1545,7 @@ Please provide a natural, helpful response based on these results. Do NOT call a
                             model=OPENAI_MODEL,
                             messages=simplified_messages,
                             # 🔥 CRITICAL: NO tools parameter, NO tool_choice - just text response
-                            temperature=0.3,
+                            # 🔥 FIX: Removed temperature=0.3 - gpt-6-luna uses default temperature only
                             max_completion_tokens=500,
                         )
                         
@@ -1722,7 +1722,7 @@ Please provide a natural, helpful response based on these results. Do NOT call a
                         retranslate_response = llm_client.chat.completions.create(
                             model=OPENAI_MODEL,
                             messages=retranslate_messages,
-                            temperature=0.1,
+                            # 🔥 FIX: Removed temperature=0.1 - gpt-6-luna uses default temperature only
                             max_completion_tokens=200,
                             reasoning_effort="none",
                         )

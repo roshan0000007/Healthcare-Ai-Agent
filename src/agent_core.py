@@ -173,7 +173,7 @@ Respond with JSON: {{"query_type": "...", "confidence": 0.0-1.0}}
             response = llm_client.chat.completions.create(
                 model=OPENAI_MODEL,
                 messages=[{"role": "user", "content": classification_prompt}],
-                temperature=0.3,
+                # 🔥 FIX: Removed temperature=0.3 - gpt-6-luna uses default temperature only
                 max_completion_tokens=200,
             )
             
