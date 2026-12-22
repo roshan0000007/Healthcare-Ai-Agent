@@ -405,13 +405,17 @@ class STTProcessor:
             
             logger.info(f"[STTProcessor] 📤 Calling Sarvam API: model={self.config.model}, language={language_code}")
             logger.info(f"[STTProcessor]    ├─ Audio: {len(audio_data_16khz)} bytes @ 16kHz")
+            logger.info(f"[STTProcessor]    ├─ WAV wrapper: {len(wav_bytes)} bytes")
+            logger.info(f"[STTProcessor]    ├─ Audio RMS energy: {np.sqrt(np.mean((np.frombuffer(audio_data_16khz, dtype=np.int16).astype(np.float32) / 32768.0) ** 2)):.4f}")
             logger.info(f"[STTProcessor]    └─ Using multipart/form-data with 'file' field")
             
             # Make request
             async with self.session.post(url, data=data, headers=headers, timeout=aiohttp.ClientTimeout(self.config.timeout_seconds)) as response:
                 if response.status != 200:
                     error_text = await response.text()
-                    logger.error(f"[STTProcessor] Sarvam error: {response.status} - {error_text}")
+                    logger.error(f"[STTProcessor] ❌ Sarvam HTTP error: {response.status}")
+                    logger.error(f"[STTProcessor]    ├─ Response: {error_text[:300]}")
+                    logger.error(f"[STTProcessor]    └─ Returning None to trigger fallback")
                     return None
                 
                 data_resp = await response.json()
@@ -438,7 +442,10 @@ class STTProcessor:
                 if not text or not text.strip():
                     logger.warning(f"[STTProcessor] ❌ Sarvam returned EMPTY transcription")
                     logger.warning(f"[STTProcessor]    Audio stats:")
-                    logger.warning(f"[STTProcessor]    ├─ Duration: {len(audio_data_16khz) / STT_SAMPLE_RATE / 2:.0f}ms (16kHz PCM)")
+                    # 🔥 FIX: Duration formula: bytes / (sample_rate * channels * bytes_per_sample) * 1000
+                    # For 16-bit PCM: duration_ms = (bytes / (16000 * 1 * 2)) * 1000 = (bytes * 1000) / 32000
+                    duration_ms = (len(audio_data_16khz) * 1000) / (STT_SAMPLE_RATE * 2)
+                    logger.warning(f"[STTProcessor]    ├─ Duration: {duration_ms:.0f}ms (16kHz PCM)")
                     logger.warning(f"[STTProcessor]    ├─ Bytes: {len(audio_data_16khz)}")
                     
                     # Calculate RMS energy

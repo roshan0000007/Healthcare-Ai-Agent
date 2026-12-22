@@ -164,47 +164,43 @@ class KrispVoiceIsolator:
             return audio_data, False
         
         try:
-            # 🔥 FIX: Check if event loop exists and is running
+            # 🔥 CRITICAL FIX: Never use aiohttp timeout context manager outside task context
+            # Solution: Use asyncio.timeout() wrapper which is task-aware OR
+            # pass timeout directly to session.post() (already done in _isolate_websocket)
+            # Problem: Session was created in one loop, can't be used in another
+            # Solution: Keep session in main loop, use run_coroutine_threadsafe OR simple asyncio.run
+            
             try:
                 loop = asyncio.get_event_loop()
             except RuntimeError:
-                # No event loop in current thread - create new one
-                logger.debug("[Krisp] 🔄 No event loop in thread, creating new one")
+                # No event loop in current thread
+                logger.debug("[Krisp] 🔄 No event loop in thread, creating temporary one")
                 return asyncio.run(self.isolate_async(audio_data, sample_rate))
             
             if loop.is_running():
-                # 🔥 FIX: Use thread pool to avoid event loop closed error
-                # Problem: Closing loop in thread causes "Event loop is closed" error
-                # Solution: Run in thread pool, don't close the loop (let it be GC'd naturally)
+                # 🔥 FIX: Run in thread pool WITHOUT creating new loop
+                # The session was created in this thread, so just execute the async func directly
+                # using thread's own context (simple blocking call)
                 import concurrent.futures
-                import threading
                 
-                logger.debug("[Krisp] 🔄 Event loop running, using thread pool executor")
+                logger.debug("[Krisp] 🔄 Event loop running, delegating to thread pool")
                 
-                # Create a new event loop in the thread for Krisp processing
-                # DON'T close the loop - let it be garbage collected naturally
-                def run_in_thread():
+                def run_isolation():
+                    # This runs in a separate thread with no active event loop
+                    # So asyncio.run() will create a fresh loop just for this call
                     try:
-                        new_loop = asyncio.new_event_loop()
-                        asyncio.set_event_loop(new_loop)
-                        try:
-                            result = new_loop.run_until_complete(
-                                self.isolate_async(audio_data, sample_rate)
-                            )
-                            return result
-                        except Exception as e:
-                            logger.debug(f"[Krisp] ⚠️ Async isolation failed in thread: {e}")
-                            return audio_data, False
-                        # NOTE: Don't close loop here - aiohttp session may still use it
+                        result = asyncio.run(self.isolate_async(audio_data, sample_rate))
+                        return result
                     except Exception as e:
-                        logger.warning(f"[Krisp] ⚠️ Thread execution failed: {e}")
+                        logger.error(f"[Krisp] ❌ Thread isolation failed: {type(e).__name__}: {e}")
+                        logger.error(f"[Krisp]    └─ Traceback:", exc_info=True)
                         return audio_data, False
                 
                 # Run with timeout
                 with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-                    future = executor.submit(run_in_thread)
+                    future = executor.submit(run_isolation)
                     try:
-                        cleaned_audio, success = future.result(timeout=1.0)  # 1000ms timeout
+                        cleaned_audio, success = future.result(timeout=1.5)  # 1500ms timeout for full isolation
                         if success:
                             logger.info(f"[Krisp] ✅ Isolation completed in thread pool")
                             logger.info(f"[Krisp]    ├─ Input: {len(audio_data)} bytes")
@@ -215,14 +211,15 @@ class KrispVoiceIsolator:
                             logger.warning("[Krisp] ⚠️ Isolation failed but returned original audio")
                         return cleaned_audio, success
                     except concurrent.futures.TimeoutError:
-                        logger.warning("[Krisp] ⏱️ Thread pool isolation timed out (>1000ms)")
+                        logger.warning("[Krisp] ⏱️ Thread pool isolation timed out (>1500ms)")
                         logger.warning(f"[Krisp]    ├─ Input size: {len(audio_data)} bytes")
                         logger.warning(f"[Krisp]    ├─ Sample rate: {sample_rate}Hz")
                         logger.warning(f"[Krisp]    └─ Fallback: Using original audio")
                         return audio_data, False
                         
             else:
-                # No event loop running, can use asyncio.run() directly
+                # Event loop exists but not running - use asyncio.run() safely
+                logger.debug("[Krisp] 🔄 Event loop exists but not running, using asyncio.run()")
                 return asyncio.run(self.isolate_async(audio_data, sample_rate))
         except Exception as e:
             logger.error(f"[Krisp] ❌ Isolation failed: {e}")
