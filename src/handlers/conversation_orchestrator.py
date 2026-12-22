@@ -751,45 +751,107 @@ async def _wait_for_complete_utterance(call_id: str, stt_manager, min_speech_ms:
         logger.info(f"[ConvOrch]    ├─ Post-VAD validation: Reject if VAD confidence < 0.5 (noise/silence)")
         logger.info(f"[ConvOrch]    └─ Strategy: VAD-driven silence detection + voice activity validation")
         
+        # 🔥 FIX: Energy-based end-of-utterance detection.
+        # RTP queues a frame every 20ms (speech AND silence), so "no new frames" never
+        # means silence. The old check only fired because the buffer capped at 100
+        # frames (2s), which cut callers off mid-sentence and sent only the tail to STT.
+        # Now: classify each new 20ms frame as voiced/unvoiced by RMS against an
+        # adaptive noise floor, and end the utterance after `silence_timeout_ms` of
+        # unvoiced frames following at least `min_speech_ms` of voiced frames.
+        import numpy as np
+        from itertools import islice
+        
+        PRE_ROLL_FRAMES = 15          # 300ms @ 20ms frames kept before speech onset
+        MIN_VOICE_RMS = 0.01          # absolute floor for voiced frame
+        NOISE_FLOOR_MULT = 3.0        # voiced if rms > noise_floor * mult
+        noise_floor = 0.005
+        voiced_ms = 0.0
+        trailing_silence_ms = 0.0
+        speech_start_abs = None       # absolute frame index of first voiced frame
+        processed_abs = 0             # absolute frames already analysed
+        silence_duration_ms = 0.0
+        speech_onset_time = time.time()
+        
         while True:
             await asyncio.sleep(0.1)  # Poll every 100ms
             
-            frame_count = stt_session.audio_buffer.get_frame_count()
-            duration_ms = stt_session.audio_buffer.get_total_duration_ms(sample_rate=8000)
+            buf = stt_session.audio_buffer
             elapsed_since_start = (time.time() - utterance_start) * 1000
             
-            # 🔥 CRITICAL: Track when NEW frames arrive
-            if frame_count > last_frame_count:
-                # New frames received - this is active speech
-                last_frame_time = time.time()
-                last_frame_count = frame_count
-                logger.debug(f"[ConvOrch] 📈 Frames received: {last_frame_count} ({duration_ms:.0f}ms)")
+            # Safety: buffer cleared externally (e.g. gater) -> restart analysis state
+            if processed_abs > buf.frame_counter:
+                processed_abs = 0
+                speech_start_abs = None
+                voiced_ms = 0.0
+                trailing_silence_ms = 0.0
             
-            # Check if we have minimum speech accumulated
-            if duration_ms < min_speech_ms:
-                # Not enough speech yet - keep listening
-                logger.debug(f"[ConvOrch] 🎤 Accumulating speech: {duration_ms:.0f}ms/{min_speech_ms}ms")
-                continue
+            total_abs = buf.frame_counter              # frames added since last clear
+            new_count = total_abs - processed_abs
+            if new_count > 0:
+                frames_now = buf.frames
+                start = max(0, len(frames_now) - new_count)
+                for f in islice(frames_now, start, None):
+                    pcm = np.frombuffer(f.audio_data, dtype=np.int16)
+                    if pcm.size == 0:
+                        continue
+                    rms = float(np.sqrt(np.mean((pcm.astype(np.float32) / 32768.0) ** 2)))
+                    frame_ms = (len(f.audio_data) * 1000) / (8000 * 2)
+                    threshold = max(MIN_VOICE_RMS, noise_floor * NOISE_FLOOR_MULT)
+                    if rms > threshold:
+                        if speech_start_abs is None:
+                            speech_start_abs = processed_abs
+                            speech_onset_time = time.time()
+                            logger.info(f"[ConvOrch] 🗣️ Speech onset detected (rms={rms:.4f}, threshold={threshold:.4f})")
+                        voiced_ms += frame_ms
+                        trailing_silence_ms = 0.0
+                        last_frame_time = time.time()
+                    else:
+                        # Track background level only from unvoiced frames
+                        noise_floor = 0.95 * noise_floor + 0.05 * rms
+                        if speech_start_abs is not None:
+                            trailing_silence_ms += frame_ms
+                    processed_abs += 1
+                processed_abs = total_abs  # stay in sync even if oldest frames were dropped
+                last_frame_count = buf.get_frame_count()
             
-            # We have minimum speech. Now check for silence timeout.
-            if last_frame_time is None:
-                # No frames ever received yet
+            silence_duration_ms = trailing_silence_ms
+            
+            # No speech yet: drop leading silence so buffer only keeps pre-roll
+            if speech_start_abs is None:
                 if elapsed_since_start >= max_utterance_ms:
-                    logger.warning(f"[ConvOrch] ⚠️ No audio received during {max_utterance_ms}ms")
+                    logger.warning(f"[ConvOrch] ⚠️ No speech detected during {max_utterance_ms}ms")
+                    buf.clear()
                     return None
                 continue
             
-            # 🔥 ROBUST SILENCE DETECTION: How long since last frame?
-            silence_duration_ms = (time.time() - last_frame_time) * 1000
+            # Not enough voiced audio yet - keep listening
+            if voiced_ms < min_speech_ms:
+                # Short blip (cough/click) followed by long silence -> reset onset
+                if trailing_silence_ms >= silence_timeout_ms:
+                    logger.debug(f"[ConvOrch] 🔇 Ignoring short blip ({voiced_ms:.0f}ms voiced)")
+                    speech_start_abs = None
+                    voiced_ms = 0.0
+                    trailing_silence_ms = 0.0
+                if speech_start_abs is None or (time.time() - speech_onset_time) * 1000 < max_utterance_ms:
+                    continue
             
-            # Log status every 500ms of silence
-            if silence_duration_ms > 0 and int(silence_duration_ms / 500) > 0:
-                logger.debug(f"[ConvOrch] ⏱️ Silence: {silence_duration_ms:.0f}ms (need {silence_timeout_ms}ms)")
+            end_of_utterance = trailing_silence_ms >= silence_timeout_ms
+            # Max duration counts from speech onset, so a caller who pauses before speaking isn't cut off
+            hard_timeout = (time.time() - speech_onset_time) * 1000 >= max_utterance_ms
             
-            if silence_duration_ms >= silence_timeout_ms:
-                # 🔥 END OF UTTERANCE DETECTED
-                # We have speech + prolonged silence = caller finished speaking
-                audio = stt_session.audio_buffer.get_buffer_data()
+            if end_of_utterance or hard_timeout:
+                if hard_timeout and not end_of_utterance:
+                    logger.warning(f"[ConvOrch] ⚠️ Max utterance duration reached ({max_utterance_ms}ms) - using captured speech")
+                
+                # 🔥 END OF UTTERANCE DETECTED: take frames from pre-roll before onset to now
+                frames_list = list(buf.frames)
+                first_abs_in_buffer = buf.frame_counter - len(frames_list)
+                start_idx = max(0, speech_start_abs - PRE_ROLL_FRAMES - first_abs_in_buffer)
+                audio = b''.join(f.audio_data for f in frames_list[start_idx:])
+                
+                logger.info(f"[ConvOrch] 🗣️ Speech segment: voiced={voiced_ms:.0f}ms, "
+                            f"trailing_silence={trailing_silence_ms:.0f}ms, noise_floor={noise_floor:.4f}, "
+                            f"frames={len(frames_list) - start_idx}")
                 
                 # 🔥 DEBUG HOOK: Dump buffer to WAV for verification
                 import os
@@ -799,8 +861,9 @@ async def _wait_for_complete_utterance(call_id: str, stt_manager, min_speech_ms:
                         logger.info(f"[ConvOrch] 🔍 DEBUG: Audio buffer dumped for analysis")
                 
                 # 🔥 ENHANCED: Detailed buffer state logging with correct calculations
-                frame_count = stt_session.audio_buffer.get_frame_count()
-                duration_ms = stt_session.audio_buffer.get_total_duration_ms(sample_rate=8000, channels=1)
+                frame_count = len(frames_list) - start_idx
+                last_frame_count = frame_count
+                duration_ms = (len(audio) * 1000) / (8000 * 1 * 2)  # duration of audio actually sent to STT
                 
                 logger.info(f"[ConvOrch] 📊 Audio buffer state - UTTERANCE CAPTURED:")
                 logger.info(f"[ConvOrch]    ├─ Total frames: {frame_count}")
@@ -854,6 +917,10 @@ async def _wait_for_complete_utterance(call_id: str, stt_manager, min_speech_ms:
                     last_frame_time = None
                     last_frame_count = 0
                     utterance_start = time.time()
+                    processed_abs = 0
+                    speech_start_abs = None
+                    voiced_ms = 0.0
+                    trailing_silence_ms = 0.0
                     
                     logger.info(f"[ConvOrch] 🔄 Resuming listening for actual speaker audio...")
                     continue  # Resume listening loop
@@ -895,6 +962,10 @@ async def _wait_for_complete_utterance(call_id: str, stt_manager, min_speech_ms:
                     last_frame_time = None
                     last_frame_count = 0
                     utterance_start = time.time()
+                    processed_abs = 0
+                    speech_start_abs = None
+                    voiced_ms = 0.0
+                    trailing_silence_ms = 0.0
                     
                     logger.info(f"[ConvOrch] 🔄 Resuming listening for longer utterances...")
                     continue  # Resume listening loop

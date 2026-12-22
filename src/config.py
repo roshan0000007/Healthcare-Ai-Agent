@@ -753,15 +753,17 @@ class SilenceDetectionConfig:
     # - 700ms = ~3-4 seconds to capture name (too slow for healthcare workflow)
     # - 500ms = ~1-2 seconds to capture name (fast, still allows natural speech pauses)
     LANGUAGE_SILENCE_TIMEOUTS = {
-        'en': 500,      # English: 500ms (reduced from 700ms for faster capture)
-        'hi': 600,      # Hindi: 600ms (reduced from 900ms, natural speech is slower)
-        'bn': 600,      # Bengali: 600ms (reduced from 900ms)
-        'ta': 550,      # Tamil: 550ms (reduced from 850ms)
-        'te': 550,      # Telugu: 550ms (reduced from 850ms)
-        'kn': 600,      # Kannada: 600ms (reduced from 900ms)
-        'mr': 550,      # Marathi: 550ms (reduced from 850ms)
-        'gu': 550,      # Gujarati: 550ms (reduced from 850ms)
-        'pa': 550,      # Punjabi: 550ms (reduced from 850ms)
+        # 🔥 FIX: Now measured as REAL trailing silence (energy-based), not "no new RTP frames".
+        # 500ms of true silence cut callers off at natural mid-sentence pauses.
+        'en': 700,      # English
+        'hi': 750,      # Hindi
+        'bn': 750,      # Bengali
+        'ta': 700,      # Tamil
+        'te': 700,      # Telugu
+        'kn': 750,      # Kannada
+        'mr': 700,      # Marathi
+        'gu': 700,      # Gujarati
+        'pa': 700,      # Punjabi
     }
     
     # Minimum speech duration before considering end-of-utterance

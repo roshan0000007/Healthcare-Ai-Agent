@@ -197,10 +197,14 @@ class KrispVoiceIsolator:
                         return audio_data, False
                 
                 # Run with timeout
-                with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-                    future = executor.submit(run_isolation)
+                # 🔥 FIX: don't use `with` - its exit waits for the worker, so the timeout
+                # never actually bounded latency. shutdown(wait=False) returns immediately.
+                executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+                future = executor.submit(run_isolation)
+                wait_s = max(0.3, self.timeout_ms / 1000.0 + 0.2)  # Krisp timeout + small margin
+                try:
                     try:
-                        cleaned_audio, success = future.result(timeout=1.5)  # 1500ms timeout for full isolation
+                        cleaned_audio, success = future.result(timeout=wait_s)
                         if success:
                             logger.info(f"[Krisp] ✅ Isolation completed in thread pool")
                             logger.info(f"[Krisp]    ├─ Input: {len(audio_data)} bytes")
@@ -211,11 +215,13 @@ class KrispVoiceIsolator:
                             logger.warning("[Krisp] ⚠️ Isolation failed but returned original audio")
                         return cleaned_audio, success
                     except concurrent.futures.TimeoutError:
-                        logger.warning("[Krisp] ⏱️ Thread pool isolation timed out (>1500ms)")
+                        logger.warning(f"[Krisp] ⏱️ Thread pool isolation timed out (>{wait_s * 1000:.0f}ms)")
                         logger.warning(f"[Krisp]    ├─ Input size: {len(audio_data)} bytes")
                         logger.warning(f"[Krisp]    ├─ Sample rate: {sample_rate}Hz")
                         logger.warning(f"[Krisp]    └─ Fallback: Using original audio")
                         return audio_data, False
+                finally:
+                    executor.shutdown(wait=False)
                         
             else:
                 # Event loop exists but not running - use asyncio.run() safely
@@ -251,14 +257,17 @@ class KrispVoiceIsolator:
         start_time = time.time()
         
         try:
-            # Initialize session if needed
-            await self.initialize_session()
-            
             # Create WAV from PCM audio
             wav_bytes = self._create_wav(audio_data, sample_rate)
             
             if self.mode == 'websocket':
-                cleaned = await self._isolate_websocket(wav_bytes, sample_rate)
+                # 🔥 FIX: aiohttp sessions are bound to the event loop they were created in.
+                # isolate() runs each call in a fresh loop (asyncio.run in a worker thread),
+                # so a cached self.session belongs to a dead/foreign loop and raises
+                # "Timeout context manager should be used inside a task".
+                # Create the session inside the current running loop and close it after.
+                async with aiohttp.ClientSession() as call_session:
+                    cleaned = await self._isolate_websocket(wav_bytes, sample_rate, session=call_session)
             else:
                 # Fallback: return original
                 cleaned = audio_data
@@ -291,7 +300,8 @@ class KrispVoiceIsolator:
             logger.error(f"[Krisp] ❌ Voice isolation failed: {e}", exc_info=True)
             return audio_data, False
     
-    async def _isolate_websocket(self, wav_bytes: bytes, sample_rate: int) -> Optional[bytes]:
+    async def _isolate_websocket(self, wav_bytes: bytes, sample_rate: int,
+                                 session: Optional[aiohttp.ClientSession] = None) -> Optional[bytes]:
         """
         Call Krisp API via WebSocket for voice isolation.
         
@@ -302,7 +312,8 @@ class KrispVoiceIsolator:
         Returns:
             Cleaned audio bytes or None on error
         """
-        if not self.session:
+        session = session or self.session
+        if not session:
             logger.error("[Krisp] ❌ No aiohttp session available")
             return None
         
@@ -333,7 +344,7 @@ class KrispVoiceIsolator:
             # 🔥 FIX: Use timeout parameter directly (must be inside async context)
             # aiohttp.ClientTimeout context manager is ONLY for use inside async functions
             timeout = aiohttp.ClientTimeout(total=self.timeout_ms / 1000.0)
-            async with self.session.post(
+            async with session.post(
                 self.ws_url,
                 json=payload,
                 headers=headers,

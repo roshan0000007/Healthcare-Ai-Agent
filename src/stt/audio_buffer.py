@@ -38,25 +38,33 @@ class AudioFrame:
 class AudioBuffer:
     """Circular audio buffer for streaming audio"""
     
+    # 🔥 FIX: Capacity must cover a full utterance (max 15s + pre-roll).
+    # Old default (32000 bytes / 100 frames = 2s @ 8kHz PCM16) silently dropped
+    # everything except the last ~2s, and the ring-buffer read returned only the
+    # bytes written after the last wrap -> STT received only the sentence tail
+    # ("Saturday", "Hello") or empty audio.
+    DEFAULT_CAPACITY_BYTES = 20 * 8000 * 2  # 20s @ 8kHz mono PCM16 = 320000 bytes
+
     def __init__(self, 
-                 buffer_size: int = 32000,
+                 buffer_size: int = DEFAULT_CAPACITY_BYTES,
                  frame_size: int = 640,
-                 max_frames: int = 100):
+                 max_frames: Optional[int] = None):
         """Initialize audio buffer
         
         Args:
-            buffer_size: Total buffer size in bytes
-            frame_size: Size of each frame in bytes
-            max_frames: Maximum number of frames to keep in memory
+            buffer_size: Maximum bytes retained (oldest frames dropped beyond this)
+            frame_size: Nominal size of each frame in bytes (informational)
+            max_frames: Optional frame-count cap (None = limited by bytes only)
         """
         self.buffer_size = buffer_size
         self.frame_size = frame_size
         self.max_frames = max_frames
         
-        self.buffer = bytearray(buffer_size)
-        self.write_pos = 0
+        # Frames deque is the single source of truth for buffered audio
+        self.frames: deque = deque()
+        self.buffered_bytes = 0
+        self.write_pos = 0   # kept for stats/log compatibility (= buffered_bytes)
         self.read_pos = 0
-        self.frames: deque = deque(maxlen=max_frames)
         self.total_bytes_written = 0
         self.frame_counter = 0
         
@@ -83,23 +91,27 @@ class AudioBuffer:
             sequence_id=sequence_id
         )
         
-        # Add to deque (automatically removes oldest if at max capacity)
-        self.frames.append(frame)
-        
-        # Write to circular buffer
         data_len = len(audio_data)
         
-        # Handle wrap-around
-        if self.write_pos + data_len >= self.buffer_size:
-            # Split write
-            remaining = self.buffer_size - self.write_pos
-            self.buffer[self.write_pos:] = audio_data[:remaining]
-            self.buffer[:data_len - remaining] = audio_data[remaining:]
-            self.write_pos = data_len - remaining
-        else:
-            self.buffer[self.write_pos:self.write_pos + data_len] = audio_data
-            self.write_pos += data_len
+        # Append frame in arrival order
+        self.frames.append(frame)
+        self.buffered_bytes += data_len
         
+        # Drop oldest frames only when exceeding capacity (bytes or optional frame cap)
+        dropped = 0
+        while self.frames and (
+            self.buffered_bytes > self.buffer_size
+            or (self.max_frames is not None and len(self.frames) > self.max_frames)
+        ):
+            old = self.frames.popleft()
+            self.buffered_bytes -= len(old.audio_data)
+            dropped += 1
+        if dropped:
+            logger.warning(
+                f"[AudioBuffer] ⚠️ Capacity reached ({self.buffer_size} bytes) - dropped {dropped} oldest frame(s)"
+            )
+        
+        self.write_pos = self.buffered_bytes
         self.total_bytes_written += data_len
         self.frame_counter += 1
         
@@ -122,11 +134,10 @@ class AudioBuffer:
         Returns:
             Complete audio buffer as bytes
         """
-        if self.write_pos >= self.read_pos:
-            return bytes(self.buffer[self.read_pos:self.write_pos])
-        else:
-            # Wrap-around case
-            return bytes(self.buffer[self.read_pos:] + self.buffer[:self.write_pos])
+        # 🔥 FIX: Return ALL buffered frames in arrival order (complete utterance).
+        # Previously returned buffer[read_pos:write_pos] of a ring that had wrapped,
+        # which yielded only the last fragment (e.g. 8320 of 32000 bytes).
+        return b''.join(f.audio_data for f in self.frames)
     
     def dump_to_wav(self, call_id: str, sample_rate: int = 8000) -> Optional[str]:
         """
@@ -255,7 +266,7 @@ class AudioBuffer:
         duration_ms = self.get_total_duration_ms(sample_rate=8000, channels=1)
         
         # Clear internal state
-        self.buffer = bytearray(self.buffer_size)
+        self.buffered_bytes = 0
         self.write_pos = 0
         self.read_pos = 0
         self.frames.clear()
@@ -288,7 +299,7 @@ class AudioStreamBuffer:
         logger.info(f"[AudioStreamBuffer] Initialized: max_buffers={max_buffers}")
     
     def create_buffer(self, call_id: str, 
-                     buffer_size: int = 32000,
+                     buffer_size: int = AudioBuffer.DEFAULT_CAPACITY_BYTES,
                      frame_size: int = 640) -> AudioBuffer:
         """Create audio buffer for call
         
