@@ -91,6 +91,9 @@ class ConversationContext:
     
     # 🔥 FIX #9: Add suggestion phase tracking to avoid false repetition detection
     suggestion_phase_active: bool = False  # Flag when in service suggestion phase
+    # After a booking is confirmed: None | 'confirmed' (confirmation played) |
+    # 'asked_more' ("anything else?" asked). Drives thank-you / follow-up handling.
+    post_booking_stage: Optional[str] = None
     suggestion_attempts: int = 0  # Count of suggestion attempts for current field
     
     def to_dict(self) -> Dict[str, Any]:
@@ -317,6 +320,19 @@ class ReceptionistFlow:
             })
             self.context.full_conversation_text += f"Customer: {response_text}\n"
             
+            # 🔥 POST-BOOKING FOLLOW-UP: after the confirmation message, "ok/yes/thank you"
+            # gets a thank-you + "anything else?"; "no/that's all" gets a goodbye.
+            # Any real new question falls through to normal processing.
+            if self.context.post_booking_stage and not self.booking_manager:
+                followup_reply = self._post_booking_followup_reply(response_text)
+                if followup_reply:
+                    self.last_asked_question = followup_reply
+                    self.context.conversation_history.append({
+                        "turn": self.context.turn_count, "speaker": "assistant", "text": followup_reply})
+                    self.context.full_conversation_text += f"Assistant: {followup_reply}\n"
+                    await self._synthesize_and_send(followup_reply, "post_booking_followup")
+                    return followup_reply
+            
             # 🔥 NEW: HEALTHCARE INTENT MATCHING - Check if query matches healthcare data
             # This ensures follow-up queries get correct data-driven responses
             # With graceful fallback if module not deployed yet
@@ -513,16 +529,20 @@ class ReceptionistFlow:
                             for line in confirmation.split('\n'):
                                 logger.info(f"[ReceptionistFlow]    {line}")
                             
-                            # Log to audit
-                            from ..services.call_audit_logger import CallAuditLogger
-                            CallAuditLogger.log_booking_confirmed(
-                                call_id=self.booking_manager.state.call_id,
-                                tenant_id=self.booking_manager.state.tenant_id,
-                                booking_ref=booking_ref,
-                                patient_name=self.booking_manager.state.patient_name,
-                                service_name=self.booking_manager.state.selected_service_name,
-                                booking_id=details.get('booking_id'),
-                            )
+                            # Log to audit (signature: call_id, tenant_id, booking_ref, booking_id).
+                            # 🔥 FIX: extra kwargs (patient_name/service_name) raised TypeError, so the
+                            # confirmation was never played and "Sorry, could you say that again?" was.
+                            # Audit logging must never break the call flow.
+                            try:
+                                from ..services.call_audit_logger import CallAuditLogger
+                                CallAuditLogger.log_booking_confirmed(
+                                    call_id=self.booking_manager.state.call_id,
+                                    tenant_id=self.booking_manager.state.tenant_id,
+                                    booking_ref=booking_ref,
+                                    booking_id=details.get('booking_id'),
+                                )
+                            except Exception as audit_error:
+                                logger.warning(f"[ReceptionistFlow] ⚠️  Audit log failed (non-critical): {audit_error}")
                             
                             # Add to conversation history
                             self.context.conversation_history.append({
@@ -534,6 +554,9 @@ class ReceptionistFlow:
                             
                             # Clear booking manager
                             self.booking_manager = None
+                            
+                            # Next caller reply ("ok", "yes", "thank you") → thank-you + "anything else?"
+                            self.context.post_booking_stage = 'confirmed'
                             
                             # Play confirmation
                             logger.info(f"[ReceptionistFlow] 🎙️ Playing booking confirmation (multilingual)")
@@ -1679,6 +1702,72 @@ class ReceptionistFlow:
             return False  # Indicate excessive repetition
         
         return True  # Allow this repetition
+    
+    def _post_booking_followup_reply(self, caller_text: str) -> Optional[str]:
+        """
+        Reply for the turn(s) right after a booking confirmation.
+        
+        - Acknowledgement ("ok", "yes", "thank you", "ठीक है", "हाँ", "धन्यवाद")
+            → thank-you + "Is there anything else I can help you with?"
+        - Decline ("no", "nothing", "that's all", "नहीं", "बस")
+            → goodbye
+        - Anything else (a real new query) → None, so the normal flow handles it
+        Updates self.context.post_booking_stage.
+        """
+        import re
+        stage = self.context.post_booking_stage
+        text = (caller_text or '').lower().strip()
+        padded = ' ' + re.sub(r"[^\w\s'\u0900-\u097F\u0980-\u09FF]", ' ', text) + ' '
+        words = padded.split()
+        
+        def has_any(phrases):
+            return any(f" {p} " in padded for p in phrases)
+        
+        decline = ['no', 'nope', 'nothing', 'nothing else', "that's all", 'thats all', 'that is all',
+                   'no thanks', 'no thank you', 'not now', 'bye', 'goodbye',
+                   'nahi', 'nahin', 'kuch nahi', 'bas', 'bas itna',
+                   'नहीं', 'नही', 'कुछ नहीं', 'बस', 'बस इतना', 'और कुछ नहीं', 'बाय',
+                   'না', 'কিছু না', 'আর কিছু না', 'বাই']
+        ack = ['yes', 'yeah', 'yep', 'ok', 'okay', 'okk', 'fine', 'sure', 'great', 'good', 'done',
+               'thanks', 'thank you', 'thankyou', 'got it', 'alright', 'perfect',
+               'haan', 'han', 'ha', 'ji', 'theek', 'thik', 'theek hai', 'accha', 'acha', 'shukriya', 'dhanyavad',
+               'हाँ', 'हां', 'हा', 'जी', 'जी हाँ', 'ठीक', 'ठीक है', 'अच्छा', 'धन्यवाद', 'शुक्रिया', 'ओके',
+               'হ্যাঁ', 'ঠিক আছে', 'ধন্যবাদ', 'আচ্ছা', 'ওকে']
+        
+        # Long sentences are real queries ("ok, and what is the fasting rule?")
+        is_short = len(words) <= 6
+        lang = self.language if self.language in ('en', 'hi', 'bn') else 'en'
+        
+        if is_short and has_any(decline):
+            self.context.post_booking_stage = None
+            logger.info(f"[ReceptionistFlow] 👋 Post-booking: caller has no further query → goodbye")
+            return {
+                'en': "Thank you for calling Apollo Healthcare. Take care, have a nice day!",
+                'hi': "अपोलो हेल्थकेयर को कॉल करने के लिए धन्यवाद। अपना ख्याल रखें, आपका दिन शुभ हो!",
+                'bn': "অ্যাপোলো হেলথকেয়ারে কল করার জন্য ধন্যবাদ। ভালো থাকবেন, আপনার দিন শুভ হোক!",
+            }[lang]
+        
+        if is_short and has_any(ack):
+            if stage == 'confirmed':
+                self.context.post_booking_stage = 'asked_more'
+                logger.info(f"[ReceptionistFlow] 🙏 Post-booking: acknowledgement → thank-you + follow-up question")
+                return {
+                    'en': "Thank you! Your booking is confirmed. Is there anything else I can help you with?",
+                    'hi': "धन्यवाद! आपकी बुकिंग कन्फर्म हो गई है। क्या मैं आपकी किसी और चीज़ में मदद कर सकता हूँ?",
+                    'bn': "ধন্যবাদ! আপনার বুকিং নিশ্চিত হয়েছে। আমি কি আপনাকে আর কিছুতে সাহায্য করতে পারি?",
+                }[lang]
+            # "yes" to "anything else?" → invite the next query
+            self.context.post_booking_stage = None
+            logger.info(f"[ReceptionistFlow] 💬 Post-booking: caller has another query → inviting it")
+            return {
+                'en': "Sure, please tell me how I can help you.",
+                'hi': "जी ज़रूर, बताइए मैं आपकी क्या मदद कर सकता हूँ?",
+                'bn': "অবশ্যই, বলুন আমি কীভাবে সাহায্য করতে পারি?",
+            }[lang]
+        
+        # A real new query (test info, another booking, ...) → normal flow
+        self.context.post_booking_stage = None
+        return None
     
     async def _detect_booking_intent(self, caller_text: str, conversation_history: list = None) -> bool:
         """Detect if caller wants to book

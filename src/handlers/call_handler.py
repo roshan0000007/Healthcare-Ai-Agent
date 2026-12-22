@@ -1148,13 +1148,24 @@ class CallHandler:
                                         log.info(f"[CallHandler]    ├─ Reference: {result.booking_ref}")
                                         log.info(f"[CallHandler]    └─ Details: {result.details}")
                                         
-                                        # 🔥 NEW: Trigger Google Sheets export for partial booking
-                                        try:
-                                            log.info(f"[CallHandler] 📊 Triggering Google Sheets export for complete booking...")
-                                            trigger_complete_export(result.details, receptionist.booking_manager)
-                                            log.info(f"[CallHandler] ✅ Complete booking export triggered")
-                                        except Exception as export_error:
-                                            log.warning(f"[CallHandler] ⚠️ Error triggering Google Sheets export: {export_error}")
+                                        # 🔥 FIX: booking already saved + exported during the call
+                                        # (idempotent return) → don't export again (it had booking_ref=None
+                                        # and would add a duplicate row)
+                                        already_saved = getattr(result, 'is_duplicate', False) or \
+                                            (result.details or {}).get('idempotent_return')
+                                        if already_saved:
+                                            log.info(f"[CallHandler] ℹ️ Booking {result.booking_ref} was already saved and exported during the call - skipping re-export")
+                                        else:
+                                            # Booking first saved at hangup → export it to Google Sheets
+                                            try:
+                                                receptionist.booking_manager.state.booking_ref = result.booking_ref
+                                                export_details = dict(result.details or {})
+                                                export_details['booking_ref'] = result.booking_ref
+                                                log.info(f"[CallHandler] 📊 Triggering Google Sheets export for complete booking...")
+                                                trigger_complete_export(export_details, receptionist.booking_manager)
+                                                log.info(f"[CallHandler] ✅ Complete booking export triggered")
+                                            except Exception as export_error:
+                                                log.warning(f"[CallHandler] ⚠️ Error triggering Google Sheets export: {export_error}")
                                     else:
                                         log.warning(f"[CallHandler] ⚠️ Partial booking persistence failed: {result.error}")
                                         log.warning(f"[CallHandler]    Details: {result.details}")
