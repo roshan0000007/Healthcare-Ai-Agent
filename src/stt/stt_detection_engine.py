@@ -51,9 +51,11 @@ class CallerVoiceIsolator:
     """
     
     # Confidence thresholds for voice detection
-    MIN_CONFIDENCE_FOR_PROCESSING = 0.75  # Only process if >75% confident it's real speech
+    # 🔥 FIX: Reduced from 0.75 to 0.50 for healthcare domain (medical terms have lower confidence)
+    MIN_CONFIDENCE_FOR_PROCESSING = 0.50  # Accept if >50% confident (was 0.75 - too strict)
     ENERGY_THRESHOLD_DB = -40             # Noise floor in dB (below this is ignored)
-    VAD_SPEECH_PROBABILITY_MIN = 0.5      # Minimum probability that frame contains speech
+    # 🔥 FIX: Reduced from 0.5 to 0.30 to avoid rejecting caller speech with natural pauses
+    VAD_SPEECH_PROBABILITY_MIN = 0.30     # Minimum probability for speech (was 0.5 - rejected "Hello" at 0.44)
     
     @staticmethod
     def filter_caller_voice_only(

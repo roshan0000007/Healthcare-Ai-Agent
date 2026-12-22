@@ -154,6 +154,7 @@ class KrispVoiceIsolator:
         Args:
             audio_data: PCM16 mono audio bytes
             sample_rate: Audio sample rate (8000 or 16000 Hz)
+            force_process: If True, run in thread pool even if event loop running
         
         Returns:
             Tuple of (cleaned_audio_bytes, success_bool)
@@ -164,15 +165,50 @@ class KrispVoiceIsolator:
         
         try:
             loop = asyncio.get_event_loop()
-            if loop.is_running():
-                # Can't use asyncio.run() if loop already running
-                # Fall back to returning original audio
-                logger.warning("[Krisp] ⚠️ Event loop already running, skipping voice isolation")
+            if loop.is_running() and force_process:
+                # 🔥 FIX: Run in thread pool to avoid blocking event loop
+                # This allows Krisp to run even during async STT processing
+                import concurrent.futures
+                import threading
+                
+                logger.debug("[Krisp] 🔄 Event loop running, using thread pool executor")
+                
+                # Create a new event loop in the thread for Krisp processing
+                def run_in_thread():
+                    try:
+                        new_loop = asyncio.new_event_loop()
+                        asyncio.set_event_loop(new_loop)
+                        try:
+                            result = new_loop.run_until_complete(
+                                self.isolate_async(audio_data, sample_rate)
+                            )
+                            return result
+                        finally:
+                            new_loop.close()
+                    except Exception as e:
+                        logger.warning(f"[Krisp] ⚠️ Thread pool isolation failed: {e}")
+                        return audio_data, False
+                
+                # Run with timeout
+                with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+                    future = executor.submit(run_in_thread)
+                    try:
+                        cleaned_audio, success = future.result(timeout=0.5)  # 500ms timeout
+                        if success:
+                            logger.info(f"[Krisp] ✅ Isolation completed in thread pool: {len(audio_data)} → {len(cleaned_audio)} bytes")
+                        return cleaned_audio, success
+                    except concurrent.futures.TimeoutError:
+                        logger.warning("[Krisp] ⚠️ Thread pool isolation timed out (>500ms), using original audio")
+                        return audio_data, False
+                        
+            elif loop.is_running() and not force_process:
+                logger.warning("[Krisp] ⚠️ Event loop running, skipping voice isolation (force_process=False)")
                 return audio_data, False
             else:
+                # No event loop running, can use asyncio.run() directly
                 return asyncio.run(self.isolate_async(audio_data, sample_rate))
         except Exception as e:
-            logger.error(f"[Krisp] ❌ Synchronous isolation failed: {e}")
+            logger.error(f"[Krisp] ❌ Isolation failed: {e}")
             self.error_count += 1
             return audio_data, False
     
