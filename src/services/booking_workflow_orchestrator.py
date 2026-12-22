@@ -950,6 +950,17 @@ class BookingWorkflowOrchestrator:
                     manager
                 )
                 
+                # ===== STEP 7: Push booking to Spark CRM (async, non-blocking) =====
+                logger.info(f"[BookingOrch] ✅ Step 7: Pushing booking to CRM (async)")
+                try:
+                    from .crm_booking_exporter import CRMBookingExporter
+                    CRMBookingExporter.push_booking_async(
+                        result.to_dict() if hasattr(result, 'to_dict') else result.details,
+                        manager
+                    )
+                except Exception as crm_error:
+                    logger.warning(f"[BookingOrch] ⚠️  Could not start CRM push (non-critical): {crm_error}")
+                
                 # ===== BUILD COMPREHENSIVE DETAILS RESPONSE =====
                 booking_details = {
                     'booking_id': result.booking_id,

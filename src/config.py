@@ -872,3 +872,17 @@ GOOGLE_SHEETS_MAX_RETRIES = int(os.getenv('GOOGLE_SHEETS_MAX_RETRIES', 3))
 # - 'complete_only': Only export completed bookings
 # - 'all_on_hangup': Export all booking data on call hangup, even if incomplete
 GOOGLE_SHEETS_EXPORT_MODE = os.getenv('GOOGLE_SHEETS_EXPORT_MODE', 'all_on_hangup')
+
+# ============================================================
+# SPARK CRM - BOOKING PUSH
+# ============================================================
+# Completed bookings are POSTed to the CRM (background thread, non-blocking).
+# Partial/incomplete bookings are NOT pushed.
+CRM_ENABLED = os.getenv('CRM_ENABLED', 'true').lower() == 'true'
+CRM_API_URL = os.getenv('CRM_API_URL', '')
+CRM_STATUS_ID = os.getenv('CRM_STATUS_ID', '')
+CRM_SOURCE_ID = os.getenv('CRM_SOURCE_ID', '')
+CRM_DEFAULT_COMPANY = os.getenv('CRM_DEFAULT_COMPANY', 'Apollo Healthcare')
+CRM_DEFAULT_SCORE = os.getenv('CRM_DEFAULT_SCORE', '85')
+CRM_TIMEOUT_SECONDS = float(os.getenv('CRM_TIMEOUT_SECONDS', 10))
+CRM_MAX_RETRIES = int(os.getenv('CRM_MAX_RETRIES', 3))

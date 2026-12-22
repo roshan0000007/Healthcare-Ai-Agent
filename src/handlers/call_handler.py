@@ -203,6 +203,13 @@ def trigger_complete_export(booking_details: Dict[str, Any], booking_manager) ->
         
         log.info(f"[CallHandler] ✅ Complete booking export queued successfully")
         
+        # Push the same completed booking to Spark CRM (fire-and-forget)
+        try:
+            from ..services.crm_booking_exporter import CRMBookingExporter
+            CRMBookingExporter.push_booking_async(booking_details, booking_manager)
+        except Exception as crm_error:
+            log.warning(f"[CallHandler] ⚠️ Could not start CRM push (non-critical): {crm_error}")
+        
     except ImportError as e:
         log.error(f"[CallHandler] ❌ Failed to import BookingWorkflowOrchestrator: {e}")
     except Exception as e:
