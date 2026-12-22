@@ -66,7 +66,7 @@ class KrispVoiceIsolator:
         api_key: str,
         mode: str = 'websocket',
         ws_url: str = 'wss://api.krisp.ai/v1/voice-isolation',
-        timeout_ms: int = 250,
+        timeout_ms: int = 1000,
         noise_level: str = 'high',
         voice_removal_level: str = 'high',
         quality_mode: str = 'balanced',
@@ -204,12 +204,12 @@ class KrispVoiceIsolator:
                 with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
                     future = executor.submit(run_in_thread)
                     try:
-                        cleaned_audio, success = future.result(timeout=0.5)  # 500ms timeout
+                        cleaned_audio, success = future.result(timeout=1.0)  # 1000ms timeout
                         if success:
                             logger.debug(f"[Krisp] ✅ Isolation completed in thread pool: {len(audio_data)} → {len(cleaned_audio)} bytes")
                         return cleaned_audio, success
                     except concurrent.futures.TimeoutError:
-                        logger.warning("[Krisp] ⚠️ Thread pool isolation timed out (>500ms), using original audio")
+                        logger.warning("[Krisp] ⚠️ Thread pool isolation timed out (>1000ms), using original audio")
                         return audio_data, False
                         
             else:

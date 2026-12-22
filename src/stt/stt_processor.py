@@ -113,8 +113,9 @@ class STTProcessor:
             # 1. Check minimum duration (at least 300ms = 2400 bytes @ 8kHz PCM16)
             #    Was 400ms (3200 bytes) → rejected "Yes", "No", names like "Deepak"
             #    Now 300ms (2400 bytes) → allows single-word responses
-            MIN_AUDIO_BYTES = 2400  # 300ms @ 8kHz PCM16 (2 bytes/sample) - reduced from 3200
-            MIN_RMS_THRESHOLD = 0.002  # Allow quieter speakers - reduced from 0.005
+            #    Now 250ms (2000 bytes) → captures more natural caller speech
+            MIN_AUDIO_BYTES = 2000  # 250ms @ 8kHz PCM16 (2 bytes/sample) - reduced for natural responses
+            MIN_RMS_THRESHOLD = 0.001  # Allow quiet/distant speakers - reduced from 0.002
             
             if len(audio_data) < MIN_AUDIO_BYTES:
                 logger.warning(f"[STTProcessor] ⚠️  Audio too short for STT processing")

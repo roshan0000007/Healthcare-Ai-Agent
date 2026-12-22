@@ -2451,7 +2451,8 @@ Use real data provided above. Never make up information."""
                 # - Real-time responsiveness (responses should enable listening immediately)
                 
                 # Determine if this is initial greeting or regular response based on purpose parameter
-                is_initial_greeting = purpose in ("greeting", "opening_prompt", "booking_confirmation", "booking_error")
+                is_initial_greeting = purpose in ("greeting", "booking_confirmation", "booking_error")
+                is_opening_prompt = purpose == "opening_prompt"
                 
                 if is_initial_greeting:
                     # GREETING/BOOKING_CONFIRMATION: Wait for full playback (don't interrupt)
@@ -2461,6 +2462,14 @@ Use real data provided above. Never make up information."""
                     logger.info(f"[ReceptionistFlow]    ├─ Full audio duration must complete")
                     logger.info(f"[ReceptionistFlow]    ├─ Then system will be ready for caller input")
                     logger.info(f"[ReceptionistFlow]    └─ Total wait: {listening_buffer_ms/1000:.2f}s")
+                elif is_opening_prompt:
+                    # 🔥 OPENING PROMPT: Fast listening mode (async playback)
+                    # Play intro in background while ready for caller input
+                    listening_buffer_ms = 300  # 300ms RTP setup + early listening
+                    logger.info(f"[ReceptionistFlow] ⚡ OPENING PROMPT: Fast async mode ({audio_duration_ms/1000:.2f}s audio)")
+                    logger.info(f"[ReceptionistFlow]    ├─ Audio duration: {audio_duration_ms/1000:.2f}s (async playback)")
+                    logger.info(f"[ReceptionistFlow]    ├─ Ready for caller in: {listening_buffer_ms}ms")
+                    logger.info(f"[ReceptionistFlow]    └─ SYSTEM READY FOR CALLER SPEECH NOW (concurrent playback)")
                 else:
                     # REGULAR RESPONSES: Instant listening (100ms, concurrent)
                     # Caller can speak while audio still playing (natural conversation)

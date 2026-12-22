@@ -476,8 +476,12 @@ class NoiseCancellationPipeline:
             frame_size = 160
             output_audio = []
             
-            for i in range(0, len(audio) - frame_size, frame_size):
-                frame = audio[i:i+frame_size]
+            # 🔥 FIX: Process all frames including partial last frame
+            i = 0
+            while i < len(audio):
+                # Get frame (last frame may be smaller)
+                frame = audio[i:min(i+frame_size, len(audio))]
+                remaining = len(frame)
                 
                 # Detect speech
                 is_speech, vad_confidence = self._detect_speech(frame, sample_rate)
@@ -508,6 +512,8 @@ class NoiseCancellationPipeline:
                     # Keep only recent pre-roll frames
                     if len(self.pre_roll_buffer) > self.pre_roll_frames * frame_size:
                         self.pre_roll_buffer = self.pre_roll_buffer[-(self.pre_roll_frames * frame_size):]
+                
+                i += remaining
             
             # Convert back to numpy array (still @ 8kHz)
             if output_audio:
