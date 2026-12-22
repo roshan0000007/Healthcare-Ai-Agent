@@ -174,7 +174,7 @@ Respond with JSON: {{"query_type": "...", "confidence": 0.0-1.0}}
                 model=OPENAI_MODEL,
                 messages=[{"role": "user", "content": classification_prompt}],
                 temperature=0.3,
-                max_tokens=200,
+                max_completion_tokens=200,
             )
             
             result = json.loads(response.choices[0].message.content)

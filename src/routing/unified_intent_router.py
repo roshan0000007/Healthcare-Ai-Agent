@@ -232,7 +232,7 @@ Respond with ONLY a JSON object (no markdown, no quotes around JSON, no explanat
                             {"role": "user", "content": complete_prompt}
                         ],
                         temperature=0.3,
-                        max_tokens=200,
+                        max_completion_tokens=200,
                         timeout=5,
                     )
                     llm_response = completion.choices[0].message.content.strip()
