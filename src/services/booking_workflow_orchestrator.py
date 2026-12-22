@@ -34,6 +34,10 @@ class BookingWorkflowOrchestrator:
     6. Natural confirmation
     """
     
+    # After this many failed answers, these fields are filled with "N/A" and the flow moves on
+    MAX_FIELD_RETRIES = 3
+    AUTO_FILL_AFTER_RETRIES = ('collection_pin', 'collection_address')
+    
     @staticmethod
     def initialize_booking_session(
         call_id: str,
@@ -374,11 +378,24 @@ class BookingWorkflowOrchestrator:
                     return False, next_field, None
                 
                 if field_value is None:
-                    logger.warning(f"[BookingOrch] ❌ Could not extract {next_field}")
-                    return False, next_field, {
-                        'error': f'{next_field}_not_extracted',
-                        'tried_text': caller_response
-                    }
+                    # 🔥 FIX: don't loop forever on optional address details. After 3 failed
+                    # answers for PIN / address, store "N/A" and move on to the next question.
+                    retries = manager.state.field_retry_counts.get(next_field, 0) + 1
+                    manager.state.field_retry_counts[next_field] = retries
+                    if next_field in BookingWorkflowOrchestrator.AUTO_FILL_AFTER_RETRIES and \
+                            retries >= BookingWorkflowOrchestrator.MAX_FIELD_RETRIES:
+                        logger.warning(f"[BookingOrch] ⚠️ {next_field} not understood after {retries} attempts "
+                                       f"→ filling 'N/A' and moving to next question")
+                        field_value = 'N/A'
+                    else:
+                        logger.warning(f"[BookingOrch] ❌ Could not extract {next_field} "
+                                       f"(attempt {retries}/{BookingWorkflowOrchestrator.MAX_FIELD_RETRIES})")
+                        manager.persist_to_redis()
+                        return False, next_field, {
+                            'error': f'{next_field}_not_extracted',
+                            'tried_text': caller_response,
+                            'attempt': retries,
+                        }
                 
                 # 🔥 PHASE 17: For service selection with dict field_value, don't validate strict requirements
                 # (selected_service_id being None is acceptable for keyword-captured services)
@@ -1166,8 +1183,13 @@ Thank you for choosing Apollo Healthcare!
         service = s.selected_service_name or 'your test'
         price = f" for {int(float(s.selected_service_price))} rupees" if s.selected_service_price else ""
         if s.collection_mode == 'home':
-            where_en = f"home sample collection at {s.collection_address or 'your address'}, PIN {s.collection_pin or ''}".strip(', ')
-            where_hi = f"घर पर सैंपल कलेक्शन, पता {s.collection_address or ''}, पिन {s.collection_pin or ''}"
+            # "N/A" (auto-filled after 3 failed attempts) is not read out to the caller
+            addr = s.collection_address if s.collection_address and s.collection_address != 'N/A' else ''
+            pin = s.collection_pin if s.collection_pin and s.collection_pin != 'N/A' else ''
+            # PIN spoken digit by digit ("2 2 2 3 0 2") so TTS doesn't read it as a large number
+            pin_spoken = ' '.join(pin) if pin else ''
+            where_en = "home sample collection" + (f" at {addr}" if addr else "") + (f", PIN {pin_spoken}" if pin else "")
+            where_hi = "घर पर सैंपल कलेक्शन" + (f", पता {addr}" if addr else "") + (f", पिन {pin_spoken}" if pin else "")
         else:
             where_en = "a visit to our center"
             where_hi = "सेंटर पर विज़िट"

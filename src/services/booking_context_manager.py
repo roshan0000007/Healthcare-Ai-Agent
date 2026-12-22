@@ -1158,12 +1158,11 @@ TONE: Professional, warm. E.g., "Let me confirm your booking details..."
                         return address
                 
                 elif next_field == 'collection_pin':
-                    # Extract 6-digit PIN
-                    import re
-                    pin_match = re.search(r'\d{6}', caller_response)
-                    if pin_match:
-                        pin = pin_match.group()
-                        logger.info(f"[BookingExtract] Extracted PIN: {pin}")
+                    # Extract 6-digit PIN from digits OR spoken number words
+                    # ("टू टू टू थ्री ज़ीरो टू", "दो दो दो तीन शून्य दो", "२२२३०२", "double two ...")
+                    pin = BookingContextManager.parse_spoken_pin(caller_response)
+                    if pin:
+                        logger.info(f"[BookingExtract] Extracted PIN: {pin} (from '{caller_response}')")
                         return pin
                 
                 logger.warning(f"[BookingExtract] Could not extract {next_field} from: {caller_response}")
@@ -1172,6 +1171,80 @@ TONE: Professional, warm. E.g., "Let me confirm your booking details..."
             except Exception as e:
                 logger.error(f"[BookingExtract] Error extracting field: {e}")
                 return None
+    
+    # Spoken digit words → digit (English, English-in-Devanagari as STT writes it, Hindi, Bengali).
+    # Nukta (़) is stripped before lookup, so ज़ीरो/जीरो and फ़ाइव/फाइव both match.
+    _SPOKEN_DIGITS = {
+        # English
+        'zero': '0', 'oh': '0', 'one': '1', 'two': '2', 'three': '3', 'four': '4', 'five': '5',
+        'six': '6', 'seven': '7', 'eight': '8', 'nine': '9',
+        # English words in Devanagari (Sarvam/Google STT output)
+        'जीरो': '0', 'जिरो': '0', 'ज़ीरो': '0', 'झीरो': '0', 'वन': '1', 'वान': '1', 'टू': '2', 'टु': '2',
+        'थ्री': '3', 'थ्रि': '3', 'फोर': '4', 'फॉर': '4', 'फ़ोर': '4', 'फाइव': '5', 'फाईव': '5', 'फ़ाइव': '5',
+        'सिक्स': '6', 'सिक्श': '6', 'सेवन': '7', 'सेवेन': '7', 'एट': '8', 'एइट': '8', 'ऐट': '8', 'एईट': '8',
+        'नाइन': '9', 'नाईन': '9', 'नायन': '9',
+        # Hindi
+        'शून्य': '0', 'शुन्य': '0', 'सुन्न': '0', 'सून्य': '0', 'एक': '1', 'दो': '2', 'तीन': '3', 'चार': '4',
+        'पांच': '5', 'पाँच': '5', 'पंच': '5', 'छह': '6', 'छः': '6', 'छै': '6', 'छे': '6', 'छ': '6',
+        'सात': '7', 'आठ': '8', 'नौ': '9',
+        # Romanized Hindi
+        'shunya': '0', 'ek': '1', 'do': '2', 'teen': '3', 'char': '4', 'paanch': '5', 'panch': '5',
+        'chhe': '6', 'chhah': '6', 'saat': '7', 'aath': '8', 'nau': '9',
+        # Bengali
+        'শূন্য': '0', 'এক': '1', 'দুই': '2', 'তিন': '3', 'চার': '4', 'পাঁচ': '5', 'ছয়': '6', 'ছয়': '6',
+        'সাত': '7', 'আট': '8', 'নয়': '9', 'নয়': '9',
+        'জিরো': '0', 'ওয়ান': '1', 'টু': '2', 'থ্রি': '3', 'ফোর': '4', 'ফাইভ': '5', 'সিক্স': '6',
+        'সেভেন': '7', 'এইট': '8', 'নাইন': '9',
+    }
+    _REPEAT_WORDS = {
+        'double': 2, 'triple': 3, 'डबल': 2, 'ट्रिपल': 3, 'ডাবল': 2, 'ট্রিপল': 3,
+    }
+    
+    @staticmethod
+    def spoken_to_digits(text: str) -> str:
+        """Convert a spoken number sequence to a digit string (unknown words are ignored)."""
+        import re
+        if not text:
+            return ''
+        # Native digits → ASCII
+        trans = str.maketrans('०१२३४५६७८९০১২৩৪৫৬৭৮৯', '01234567890123456789')
+        norm = text.translate(trans).lower().replace('\u093c', '')  # strip Devanagari nukta
+        norm = re.sub(r"[^\w\s\u0900-\u097F\u0980-\u09FF]", ' ', norm)
+        lookup = {k.replace('\u093c', ''): v for k, v in BookingContextManager._SPOKEN_DIGITS.items()}
+        repeat = {k.replace('\u093c', ''): v for k, v in BookingContextManager._REPEAT_WORDS.items()}
+        
+        digits = ''
+        pending_repeat = 1
+        for token in norm.split():
+            if token.isdigit():
+                digits += token[0] * (pending_repeat - 1) + token
+                pending_repeat = 1
+            elif token in repeat:
+                pending_repeat = repeat[token]
+            elif token in lookup:
+                digits += lookup[token] * pending_repeat
+                pending_repeat = 1
+            else:
+                # Mixed token like "2टू" or a filler word ("पिन", "कोड", "है") → digits only
+                inner = re.sub(r'\D', '', token)
+                if inner:
+                    digits += inner
+                    pending_repeat = 1
+        return digits
+    
+    @staticmethod
+    def parse_spoken_pin(text: str) -> Optional[str]:
+        """Return a valid 6-digit Indian PIN (first digit 1-9) from digits or spoken words."""
+        import re
+        if not text:
+            return None
+        direct = re.search(r'(?<!\d)[1-9]\d{5}(?!\d)', text)
+        if direct:
+            return direct.group()
+        digits = BookingContextManager.spoken_to_digits(text)
+        if len(digits) == 6 and digits[0] != '0':
+            return digits
+        return None
     
     @staticmethod
     def validate_field_value(field_name: str, value: Any) -> Tuple[bool, Optional[str]]:
@@ -1271,11 +1344,15 @@ TONE: Professional, warm. E.g., "Let me confirm your booking details..."
                 return False, "Collection mode must be 'home' or 'center'"
             
             elif field_name == 'collection_address':
+                if value == 'N/A':  # auto-filled after 3 failed attempts
+                    return True, None
                 if isinstance(value, str) and len(value) > 5:
                     return True, None
                 return False, "Address must be at least 6 characters"
             
             elif field_name == 'collection_pin':
+                if value == 'N/A':  # auto-filled after 3 failed attempts
+                    return True, None
                 if isinstance(value, str) and len(value) == 6 and value.isdigit():
                     return True, None
                 return False, "PIN must be 6 digits"
