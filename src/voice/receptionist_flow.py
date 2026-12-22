@@ -2734,6 +2734,16 @@ Use real data provided above. Never make up information."""
             logger.info(f"[ReceptionistFlow]    Clean: {clean_text[:80]}...")
             text = clean_text
         
+        # Speak clock times naturally: "16:00" / "16:00 pm" / "sixteen hundred hours" → "4 PM"
+        try:
+            from ..services.booking_context_manager import BookingContextManager
+            spoken_text = BookingContextManager.format_times_for_speech(text, self.language)
+            if spoken_text != text:
+                logger.info(f"[ReceptionistFlow] 🕓 Times formatted for speech: '{text[:80]}' → '{spoken_text[:80]}'")
+                text = spoken_text
+        except Exception as time_fmt_error:
+            logger.warning(f"[ReceptionistFlow] ⚠️  Time formatting skipped: {time_fmt_error}")
+        
         # 🔥 NEW: Generate response metadata with lifecycle tracking
         response_id = str(uuid.uuid4())[:12]
         response_metadata = ResponseMetadata(

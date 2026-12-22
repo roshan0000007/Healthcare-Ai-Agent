@@ -1341,6 +1341,14 @@ End with one short question when a follow-up is natural.
         else:
             system_prompt = ConversationManager.build_system_prompt(tenant_id, language)
         
+        # 🕓 Spoken time format (applies to every prompt variant)
+        system_prompt += (
+            "\n\n🕓 TIME FORMAT (MANDATORY): Slot times in this prompt are 24-hour (e.g. 16:00 = 4 PM). "
+            "When speaking a time, always use the 12-hour form: '4 PM', '10:30 AM', '12 PM'. "
+            "Never say '16:00', '16:00 PM' or 'sixteen hundred hours'. "
+            "If the caller says a 24-hour time like 'sixteen', treat it as 4 PM.\n"
+        )
+        
         # 🔥 ENHANCE SYSTEM PROMPT WITH DETECTED TEST/INTENT INFORMATION
         if routing_context and keyword_analysis['matched_keywords']:
             detected_tests = []

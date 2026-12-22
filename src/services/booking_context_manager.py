@@ -1269,6 +1269,189 @@ TONE: Professional, warm. E.g., "Let me confirm your booking details..."
     _TIME_MARKERS = ('बजे', 'बज', 'बजकर', 'बजेके', 'baje', 'bje', 'baj', 'bajkar', "o'clock", 'oclock',
                      'clock', 'टाइम', 'বাজে')
     
+    # 24-hour spoken hours ("sixteen", "twenty one", "सोलह बजे", "solah baje")
+    _EN_HOURS_24 = {
+        'zero': 0, 'one': 1, 'two': 2, 'three': 3, 'four': 4, 'five': 5, 'six': 6, 'seven': 7,
+        'eight': 8, 'nine': 9, 'ten': 10, 'eleven': 11, 'twelve': 12, 'thirteen': 13,
+        'fourteen': 14, 'fifteen': 15, 'sixteen': 16, 'seventeen': 17, 'eighteen': 18,
+        'nineteen': 19, 'twenty': 20,
+    }
+    _EN_UNITS = {'one': 1, 'two': 2, 'three': 3, 'four': 4, 'five': 5, 'six': 6, 'seven': 7,
+                 'eight': 8, 'nine': 9}
+    _EN_MINUTE_TENS = {'ten': 10, 'eleven': 11, 'twelve': 12, 'thirteen': 13, 'fourteen': 14,
+                       'fifteen': 15, 'sixteen': 16, 'seventeen': 17, 'eighteen': 18, 'nineteen': 19,
+                       'twenty': 20, 'thirty': 30, 'forty': 40, 'fourty': 40, 'fifty': 50}
+    _HI_HOURS_24 = {
+        'तेरह': 13, 'चौदह': 14, 'पंद्रह': 15, 'पन्द्रह': 15, 'सोलह': 16, 'सत्रह': 17, 'अठारह': 18,
+        'उन्नीस': 19, 'बीस': 20, 'इक्कीस': 21, 'बाईस': 22, 'बाइस': 22, 'तेईस': 23, 'तेइस': 23,
+        'terah': 13, 'tera': 13, 'chaudah': 14, 'chauda': 14, 'pandrah': 15, 'pandra': 15,
+        'solah': 16, 'sola': 16, 'satrah': 17, 'satra': 17, 'atharah': 18, 'athara': 18,
+        'unnis': 19, 'bees': 20, 'ikkis': 21, 'bais': 22, 'teis': 23,
+    }
+    
+    @staticmethod
+    def _parse_24h_time(padded: str) -> Optional[str]:
+        """
+        24-hour forms the 12-hour parser misses. Returns HH:MM or None (caller falls back).
+        
+        "1600" / "16" / "at 16" / "16 30" → 16:00 / 16:30
+        "sixteen" / "sixteen hundred (hours)" / "sixteen thirty" → 16:00 / 16:30
+        "twenty one" → 21:00, "nine hundred hours" → 09:00
+        "सोलह बजे" / "solah baje" → 16:00
+        Only the FIRST number in the sentence is considered, so "four fifteen" (4:15) and
+        "चार बजकर बीस" (4:20) are left to the 12-hour parser.
+        """
+        import re
+        B = BookingContextManager
+        s = padded.replace('-', ' ')
+        
+        # Military "1600" / "0930" (4 digits, valid HH:MM)
+        m = re.search(r'(?<![\d:])([01]\d|2[0-3])([0-5]\d)(?![\d:])', s)
+        if m:
+            return f"{int(m.group(1)):02d}:{int(m.group(2)):02d}"
+        
+        tokens = s.split()
+        markers = tuple(mk.replace('\u093c', '') for mk in B._TIME_MARKERS)
+        hindi_12 = {k.replace('\u093c', '') for k in B._HOUR_WORDS}
+        
+        def en_minutes(rest):
+            if not rest:
+                return 0
+            w = rest[0]
+            if w.isdigit():
+                return int(w) if len(w) == 2 and int(w) < 60 else 0
+            if w in ('o', 'oh') and len(rest) > 1 and rest[1] in B._EN_UNITS:
+                return B._EN_UNITS[rest[1]]
+            if w in B._EN_MINUTE_TENS:
+                value = B._EN_MINUTE_TENS[w]
+                if value in (20, 30, 40, 50) and len(rest) > 1 and rest[1] in B._EN_UNITS:
+                    value += B._EN_UNITS[rest[1]]
+                return value
+            return 0  # "hundred", "hours", "pm", nothing
+        
+        for i, tok in enumerate(tokens):
+            rest = tokens[i + 1:]
+            if tok[:1].isdigit() and not tok.isdigit():
+                return None  # "16:00", "4pm" → handled by the regular parser
+            if tok.isdigit():
+                hour = int(tok)
+                if 13 <= hour <= 23:
+                    return f"{hour:02d}:{en_minutes(rest):02d}"
+                return None  # 0-12 → normal 12-hour parsing
+            if tok in B._EN_HOURS_24:
+                hour = B._EN_HOURS_24[tok]
+                if hour == 20 and rest and rest[0] in B._EN_UNITS and B._EN_UNITS[rest[0]] <= 3:
+                    hour += B._EN_UNITS[rest[0]]  # "twenty one" → 21
+                    rest = rest[1:]
+                if 13 <= hour <= 23:
+                    return f"{hour:02d}:{en_minutes(rest):02d}"
+                if rest and rest[0] == 'hundred':
+                    return f"{hour:02d}:00"  # "nine hundred hours" → 09:00
+                return None
+            if tok in B._HI_HOURS_24:
+                # Hindi 15/20 are also minute words → only an hour when followed by बजे/baje
+                if rest and rest[0].startswith(markers):
+                    minute = 0
+                    if len(rest) > 1:
+                        nxt = rest[1]
+                        minute = int(nxt) if nxt.isdigit() and int(nxt) < 60 else \
+                            {k.replace('\u093c', ''): v for k, v in B._MINUTE_WORDS.items()}.get(nxt, 0)
+                    return f"{B._HI_HOURS_24[tok]:02d}:{minute:02d}"
+                return None
+            if tok in hindi_12:
+                return None  # 12-hour Hindi/Bengali word ("चार") → normal parsing
+        return None
+    
+    @staticmethod
+    def format_times_for_speech(text: str, language: str = 'en') -> str:
+        """
+        Rewrite clock times in a reply so TTS speaks them naturally.
+        
+        en: "16:00" / "16:00 pm" / "16:00 hours" / "1600 hours" / "sixteen hundred hours" → "4 PM",
+            "09:30" → "9:30 AM", "12:00" → "12 PM"
+        hi: "16:00" → "शाम 4 बजे", "10:30" → "सुबह 10 बजकर 30 मिनट"
+        bn: "16:00" → "বিকেল 4টা"
+        """
+        import re
+        if not text:
+            return text
+        B = BookingContextManager
+        
+        def spoken(hour: int, minute: int) -> str:
+            h12 = hour % 12 or 12
+            if language == 'hi':
+                if 4 <= hour < 12:
+                    period = 'सुबह'
+                elif 12 <= hour < 16:
+                    period = 'दोपहर'
+                elif 16 <= hour < 20:
+                    period = 'शाम'
+                else:
+                    period = 'रात'
+                return f"{period} {h12} बजे" if not minute else f"{period} {h12} बजकर {minute} मिनट"
+            if language == 'bn':
+                if 4 <= hour < 12:
+                    period = 'সকাল'
+                elif 12 <= hour < 16:
+                    period = 'দুপুর'
+                elif 16 <= hour < 18:
+                    period = 'বিকেল'
+                elif 18 <= hour < 20:
+                    period = 'সন্ধ্যা'
+                else:
+                    period = 'রাত'
+                return f"{period} {h12}টা" if not minute else f"{period} {h12}টা {minute} মিনিট"
+            ampm = 'AM' if hour < 12 else 'PM'
+            return f"{h12} {ampm}" if not minute else f"{h12}:{minute:02d} {ampm}"
+        
+        def apply_suffix(hour: int, suffix: str) -> int:
+            suffix = re.sub(r'[\s.]', '', (suffix or '').lower())
+            if suffix == 'pm' and hour < 12:
+                return hour + 12
+            if suffix == 'am' and hour == 12:
+                return 0
+            return hour  # 24-hour value wins over a wrong "pm" ("16:00 pm")
+        
+        suffix_re = r'(?:\s*(a\.?\s?m\.?|p\.?\s?m\.?|hours|hrs|hr|o\'?clock|baje|बजे|বাজে|টা)(?![a-z]))?'
+        
+        # "16:00", "16:00 pm", "09:30:00", "16:00 hours", "16:00 बजे"
+        def repl_clock(m):
+            hour, minute = int(m.group(1)), int(m.group(2))
+            out = spoken(apply_suffix(hour, m.group(3)), minute)
+            # "...at 16:00 pm." → keep the sentence-ending full stop eaten by "p.m."
+            after = m.string[m.end():m.end() + 2]
+            if m.group(0).endswith('.') and (not after.strip() or after.strip()[:1].isupper()):
+                out += '.'
+            return out
+        text = re.sub(r'(?<![\d:])([01]?\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?(?!\d)' + suffix_re,
+                      repl_clock, text, flags=re.IGNORECASE)
+        
+        # "1600 hours" / "0930 hrs"
+        text = re.sub(r'(?<![\d:])([01]\d|2[0-3])([0-5]\d)\s*(?:hours|hrs)\b',
+                      lambda m: spoken(int(m.group(1)), int(m.group(2))), text, flags=re.IGNORECASE)
+        
+        # "sixteen hundred (hours)", "twenty one hundred hours", "sixteen thirty hours"
+        hour_words = sorted(B._EN_HOURS_24, key=len, reverse=True)
+        hour_alt = r'(twenty[\s-](?:one|two|three)|' + '|'.join(hour_words) + r')'
+        minute_alt = r'(fifteen|thirty|forty[\s-]five|fourty[\s-]five|forty|fifty)'
+        
+        def word_hour(w):
+            w = w.lower().replace('-', ' ')
+            if w.startswith('twenty '):
+                return 20 + B._EN_UNITS[w.split()[1]]
+            return B._EN_HOURS_24[w]
+        
+        def word_minute(w):
+            parts = w.lower().replace('-', ' ').split()
+            return B._EN_MINUTE_TENS[parts[0]] + (B._EN_UNITS[parts[1]] if len(parts) > 1 else 0)
+        
+        text = re.sub(r'\b' + hour_alt + r'\s+hundred(?:\s+hours)?\b',
+                      lambda m: spoken(word_hour(m.group(1)), 0), text, flags=re.IGNORECASE)
+        text = re.sub(r'\b' + hour_alt + r'\s+' + minute_alt + r'\s+hours\b',
+                      lambda m: spoken(word_hour(m.group(1)), word_minute(m.group(2))), text,
+                      flags=re.IGNORECASE)
+        return text
+    
     @staticmethod
     def parse_spoken_time(text: str) -> Optional[str]:
         """
@@ -1288,7 +1471,14 @@ TONE: Professional, warm. E.g., "Let me confirm your booking details..."
         t = text.translate(trans).lower().replace('\u093c', '')  # strip nukta (ढ़ → ढ)
         t = re.sub(r"[,!?।\"]", ' ', t)
         t = re.sub(r'(\d)\s*[.:]\s*(\d{2})', r'\1:\2', t)  # "4.30" / "4 : 30" → 4:30
+        t = re.sub(r'\b([ap])\s?\.\s?m\b\.?', r' \1m ', t)  # "a.m." / "p. m." → am / pm
+        t = re.sub(r'\.(?!\d)', ' ', t)  # STT full stops ("Sixteen.", "Four.")
         padded = ' ' + re.sub(r'\s+', ' ', t).strip() + ' '
+        
+        # 24-hour answers first: "sixteen" → 16:00, "twenty one" → 21:00, "1600" → 16:00
+        h24 = BookingContextManager._parse_24h_time(padded)
+        if h24:
+            return h24
         
         def has(words):
             return any(f" {w.replace(chr(0x93c), '')} " in padded or
