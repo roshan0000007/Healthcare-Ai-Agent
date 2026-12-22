@@ -580,11 +580,8 @@ class TestPackageMatchingService:
             packages = Package.query.filter_by(tenant_id=tenant_id).all()
             
             for package in packages:
-                package_names = [
-                    package.name_en.lower() if package.name_en else '',
-                    package.name_hi.lower() if package.name_hi else '',
-                    package.name_bn.lower() if package.name_bn else '',
-                ]
+                # Package model has a single `name` column (no name_en/name_hi/name_bn)
+                package_names = [package.name.lower() if package.name else '']
                 
                 for package_name in package_names:
                     if not package_name:
@@ -599,14 +596,12 @@ class TestPackageMatchingService:
             
             if best_match and len(best_match) == 3:
                 package, score, _ = best_match
-                logger.info(f"[ServiceMatch] ✅ Fuzzy match found (package): {package.name_en} (similarity: {score:.2f})")
+                logger.info(f"[ServiceMatch] ✅ Fuzzy match found (package): {package.name} (similarity: {score:.2f})")
                 
                 return ServiceMatch(
                     service_type='package',
                     service_id=package.id,
-                    name=package.name_en if language == 'en' else (
-                        package.name_hi if language == 'hi' else package.name_bn
-                    ),
+                    name=package.name,
                     price=float(package.price),
                     confidence=score,
                     language=language,

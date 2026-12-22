@@ -452,6 +452,180 @@ TONE: Professional, warm. E.g., "Let me confirm your booking details..."
             logger.error(f"[Normalize] ❌ Error normalizing text: {e}")
             return result
     
+    # ------------------------------------------------------------------
+    # Bookable service categories that are NOT a single test/package row
+    # (doctor/OPD consultation, ultrasound, radiology scans).
+    # Keys match HEALTHCARE_SERVICES service_id in vector_db.py so vector
+    # suggestions can be resolved back to a bookable service.
+    # Booked with type='service' and id=<category key>; the DB booking row
+    # stores the service name (no BookingItem), visit is always at center.
+    # ------------------------------------------------------------------
+    SERVICE_CATEGORIES = {
+        'doctor_appointment': {
+            'name': {'en': 'Doctor OPD Appointment', 'hi': 'डॉक्टर ओपीडी अपॉइंटमेंट',
+                     'bn': 'ডাক্তার ওপিডি অ্যাপয়েন্টমেন্ট'},
+            'keywords': [
+                'doctor', 'opd', 'o.p.d', 'o p d', 'consultation', 'consult', 'physician',
+                'specialist', 'outpatient', 'out patient', 'daktar', 'doctor se milna',
+                'cardiologist', 'pediatrician', 'gynecologist', 'orthopedic', 'dermatologist',
+                'डॉक्टर', 'डाक्टर', 'डॉक्टर', 'डॉ.', 'ओपीडी', 'ओ पी डी', 'ओपीडि', 'परामर्श',
+                'विशेषज्ञ', 'कंसल्टेशन', 'कंसल्ट', 'स्पेशलिस्ट', 'फिजिशियन', 'पर्ची',
+                'ডাক্তার', 'ডক্টর', 'ওপিডি', 'পরামর্শ', 'বিশেষজ্ঞ',
+            ],
+            'strong': True,   # checked before test/package matching
+        },
+        'ultrasound_usg': {
+            'name': {'en': 'Ultrasound (USG)', 'hi': 'अल्ट्रासाउंड (यूएसजी)',
+                     'bn': 'আল্ট্রাসাউন্ড (ইউএসজি)'},
+            'keywords': [
+                'ultrasound', 'ultra sound', 'usg', 'sonography', 'sonografi', 'doppler',
+                'अल्ट्रासाउंड', 'अल्ट्रा साउंड', 'यूएसजी', 'सोनोग्राफी', 'डॉप्लर',
+                'আল্ট্রাসাউন্ড', 'ইউএসজি', 'সোনোগ্রাফি',
+            ],
+            'strong': False,
+        },
+        'radiology_scan': {
+            'name': {'en': 'Radiology Scan (X-ray, CT, MRI)',
+                     'hi': 'रेडियोलॉजी स्कैन (एक्स-रे, सीटी, एमआरआई)',
+                     'bn': 'রেডিওলজি স্ক্যান (এক্স-রে, সিটি, এমআরআই)'},
+            'keywords': [
+                'radiology', 'x-ray', 'xray', 'x ray', 'ct scan', 'mri', 'scan', 'imaging',
+                'रेडियोलॉजी', 'एक्सरे', 'एक्स-रे', 'एक्स रे', 'सीटी', 'एमआरआई', 'स्कैन',
+                'রেডিওলজি', 'এক্স-রে', 'এক্সরে', 'সিটি', 'এমআরআই', 'স্ক্যান',
+            ],
+            'strong': False,
+        },
+    }
+    
+    # Words that mean the caller is asking for a lab test / package, so an
+    # OPD word ("doctor ne bola") must not override the test match.
+    _TEST_HINT_WORDS = (
+        'test', 'janch', 'checkup', 'package', 'blood', 'sugar', 'thyroid', 'cbc',
+        'टेस्ट', 'जांच', 'जाँच', 'चेकअप', 'पैकेज', 'ब्लड', 'रक्त', 'शुगर', 'थायराइड',
+        'টেস্ট', 'পরীক্ষা', 'প্যাকেজ', 'রক্ত',
+    )
+    
+    @staticmethod
+    def service_category_value(category_key: str, language: str = 'en') -> Optional[Dict[str, Any]]:
+        """Build a selected_service value for a non-test service category."""
+        cat = BookingContextManager.SERVICE_CATEGORIES.get(category_key)
+        if not cat:
+            return None
+        names = cat['name']
+        return {
+            'type': 'service',
+            'id': category_key,
+            'name': names.get(language) or names['en'],
+            'price': None,
+        }
+    
+    @staticmethod
+    def match_service_category(text: str, language: str = 'en',
+                               strong_only: bool = False) -> Optional[Dict[str, Any]]:
+        """
+        Match caller text to a bookable service category (doctor/OPD, USG, radiology).
+        
+        Args:
+            text: Caller utterance
+            language: en/hi/bn
+            strong_only: Only check categories that should win over test matching
+                         (doctor/OPD) and skip if the caller also mentions a test.
+        """
+        if not text:
+            return None
+        import re
+        lowered = text.lower()
+        # Pad with spaces and strip punctuation (keep Devanagari/Bengali) for word matching
+        padded = ' ' + re.sub(r"[^\w\s\.\-\u0900-\u097F\u0980-\u09FF]", ' ', lowered) + ' '
+        
+        mentions_test = any(w in lowered for w in BookingContextManager._TEST_HINT_WORDS)
+        
+        for key, cat in BookingContextManager.SERVICE_CATEGORIES.items():
+            if strong_only and not cat.get('strong'):
+                continue
+            # "डॉक्टर ने थायराइड टेस्ट बोला है" is a test request, not a doctor visit
+            if cat.get('strong') and mentions_test:
+                continue
+            for kw in cat['keywords']:
+                kw_l = kw.lower()
+                # Short Latin keywords (opd, usg, mri, ct) must match as whole words
+                if kw_l.isascii() and len(kw_l) <= 4:
+                    if re.search(rf"(?<![a-z]){re.escape(kw_l)}(?![a-z])", padded):
+                        return BookingContextManager.service_category_value(key, language)
+                elif kw_l in padded:
+                    return BookingContextManager.service_category_value(key, language)
+        return None
+    
+    @staticmethod
+    def build_service_options(suggestions: list, booking_manager: BookingStateManager,
+                              language: str = 'en', limit: int = 3) -> list:
+        """
+        Convert vector DB service suggestions into bookable options and remember
+        them on the booking state so the caller can answer "first" / "पहला" / "2".
+        
+        Non-bookable categories (general info, IPD admission) are dropped.
+        Each option: {'name': spoken name, 'value': selected_service value or None,
+                      'category': key}
+        """
+        options = []
+        seen = set()
+        for sug in suggestions or []:
+            key = sug.get('service_id')
+            if key in seen:
+                continue
+            if key in BookingContextManager.SERVICE_CATEGORIES:
+                value = BookingContextManager.service_category_value(key, language)
+                options.append({'name': value['name'], 'value': value, 'category': key})
+            elif key == 'pathology_lab':
+                name = {'en': 'Blood and Lab Tests', 'hi': 'ब्लड और लैब टेस्ट',
+                        'bn': 'রক্ত ও ল্যাব পরীক্ষা'}.get(language, 'Blood and Lab Tests')
+                options.append({'name': name, 'value': None, 'category': key})
+            else:
+                continue
+            seen.add(key)
+            if len(options) >= limit:
+                break
+        booking_manager.state.offered_service_options = options
+        return options
+    
+    @staticmethod
+    def _select_offered_option(caller_response: str, booking_manager: BookingStateManager) -> Optional[Dict[str, Any]]:
+        """Resolve an ordinal/number answer ("first", "पहला", "2") against the offered options."""
+        options = getattr(booking_manager.state, 'offered_service_options', None) or []
+        if not options:
+            return None
+        import re
+        text = caller_response.lower()
+        padded = ' ' + re.sub(r"[^\w\s\u0900-\u097F\u0980-\u09FF]", ' ', text) + ' '
+        ordinals = [
+            (0, ['first', '1st', 'pehla', 'pahla', 'pehli', 'पहला', 'पहली', 'पहले', 'प्रथम', 'প্রথম']),
+            (1, ['second', '2nd', 'dusra', 'doosra', 'dusri', 'दूसरा', 'दूसरी', 'दूसरे', 'दुसरा', 'দ্বিতীয়']),
+            (2, ['third', '3rd', 'teesra', 'tisra', 'तीसरा', 'तीसरी', 'तीसरे', 'তৃতীয়']),
+        ]
+        # Bare numbers ("2", "दो", "one") only count as a choice in a short reply that
+        # doesn't name a test ("एक ब्लड टेस्ट" must not pick option 1)
+        short_plain_reply = (len(padded.split()) <= 4
+                             and not any(w in text for w in BookingContextManager._TEST_HINT_WORDS))
+        if short_plain_reply:
+            ordinals[0][1].extend(['one', 'ek', 'एक', 'এক'])
+            ordinals[1][1].extend(['two', 'do', 'दो', 'দুই'])
+            ordinals[2][1].extend(['three', 'teen', 'तीन', 'তিন'])
+        index = None
+        digit = re.search(r'(?<!\d)([1-9])(?!\d)', text) if short_plain_reply else None
+        if digit:
+            index = int(digit.group(1)) - 1
+        else:
+            # Earliest ordinal word wins ("second one" → second, not "one")
+            best_pos = None
+            for idx, words in ordinals:
+                for w in words:
+                    pos = padded.find(f" {w} ")
+                    if pos != -1 and (best_pos is None or pos < best_pos):
+                        best_pos, index = pos, idx
+        if index is None or not (0 <= index < len(options)):
+            return None
+        return options[index]
+    
     @staticmethod
     def extract_field_from_response(
         booking_manager: BookingStateManager,
@@ -708,6 +882,41 @@ TONE: Professional, warm. E.g., "Let me confirm your booking details..."
                     from .test_package_matching_service import TestPackageMatchingService
                     logger.info(f"[BookingExtract] 🔍 Service extraction for: '{caller_response}'")
                     
+                    def _accept_category(value: Dict[str, Any], how: str) -> Dict[str, Any]:
+                        logger.info(f"[BookingExtract] ✅ Service category matched ({how}): {value['id']} = {value['name']}")
+                        booking_manager.state.selected_service_name = value['name']
+                        booking_manager.state.offered_service_options = []
+                        booking_manager.state.requested_items.append({
+                            'type': value['type'], 'id': value['id'], 'name': value['name'],
+                            'price': value['price'], 'confidence': 0.9, 'matched': True,
+                        })
+                        return value
+                    
+                    # Strategy 0a: Caller picked one of the options we just offered ("पहला", "2", "first")
+                    offered = BookingContextManager._select_offered_option(caller_response, booking_manager)
+                    if offered:
+                        logger.info(f"[BookingExtract] 🔢 Caller selected offered option: {offered['name']}")
+                        if offered.get('value'):
+                            return _accept_category(dict(offered['value']), 'offered option')
+                        # Generic "blood / lab tests" option → ask which specific test
+                        booking_manager.state.offered_service_options = []
+                        return {
+                            'type': 'KEYWORD_CAPTURED',
+                            'keyword_type': 'test',
+                            'service_name': 'generic_test',
+                            'original_input': caller_response,
+                            'language': language,
+                            'requires_vector_db_response': True,
+                        }
+                    
+                    # Strategy 0b: Doctor / OPD consultation (not a lab test) - checked before
+                    # test matching so "डॉक्टर ओपीडी अपॉइंटमेंट" is not lost to fuzzy test scores
+                    category_value = BookingContextManager.match_service_category(
+                        caller_response, language, strong_only=True
+                    )
+                    if category_value:
+                        return _accept_category(category_value, 'doctor/OPD keyword')
+                    
                     # Strategy 1: Try direct service matching (alias, keyword, vector)
                     service_match = TestPackageMatchingService.match_service(
                         caller_response, booking_manager.state.tenant_id, language
@@ -717,6 +926,7 @@ TONE: Professional, warm. E.g., "Let me confirm your booking details..."
                         logger.info(f"[BookingExtract] ✅ Service matched: {service_match.service_type}/{service_match.service_id} = {service_match.name}")
                         # Capture service details in state for reference
                         booking_manager.state.selected_service_name = service_match.name
+                        booking_manager.state.offered_service_options = []
                         
                         # 🔥 FIX #7: Append to requested_items instead of overwriting
                         booking_item = {
@@ -737,53 +947,14 @@ TONE: Professional, warm. E.g., "Let me confirm your booking details..."
                             'price': service_match.price,
                         }
                     
-                    # Strategy 2: Check if caller is selecting from suggestions (numeric like "1", "first", "2nd")
-                    import re
-                    
-                    # 🔥 FIX #1: Define numeric_match BEFORE using it
-                    numeric_match = re.search(r'(first|second|third|1st|2nd|3rd|1|2|3|one|two|three)', caller_response, re.IGNORECASE)
-                    
-                    if numeric_match:
-                        logger.info(f"[BookingExtract] 🔢 Numeric selection detected: '{numeric_match.group(1)}'")
-                        # Get the latest service suggestions from vector DB
-                        from ..vector_db import VectorDatabase
-                        
-                        suggestions = VectorDatabase.search_services(
-                            query=caller_response,  # Try matching with what caller said
-                            language=language,
-                            n_results=3
-                        )
-                        
-                        if suggestions:
-                            # Determine which suggestion was selected
-                            option_text = numeric_match.group(1).lower()
-                            
-                            if 'first' in option_text or '1st' in option_text:
-                                selected_index = 0
-                            elif 'second' in option_text or '2nd' in option_text:
-                                selected_index = 1
-                            elif 'third' in option_text or '3rd' in option_text:
-                                selected_index = 2
-                            else:
-                                # Try to extract number
-                                num_match = re.search(r'\d+', numeric_match.group(0))
-                                if num_match:
-                                    selected_index = int(num_match.group(0)) - 1  # Convert to 0-indexed
-                                else:
-                                    selected_index = 0
-                            
-                            # Bounds check
-                            if 0 <= selected_index < len(suggestions):
-                                selected_service = suggestions[selected_index]
-                                logger.info(f"[BookingExtract] ✅ Selected from suggestions: {selected_service.get('name')}")
-                                booking_manager.state.selected_service_name = selected_service.get('name')
-                                
-                                return {
-                                    'type': selected_service.get('type', 'test'),
-                                    'id': selected_service.get('id', 0),
-                                    'name': selected_service.get('name', ''),
-                                    'price': selected_service.get('price', 0),
-                                }
+                    # Strategy 2: Other bookable service categories (ultrasound, X-ray/CT/MRI, and
+                    # doctor/OPD when a test word was also present but no test matched).
+                    # Selection from offered options is handled by Strategy 0a above using the
+                    # options actually spoken to the caller (the old code re-searched the vector
+                    # DB with "1"/"first" and returned id=0, which never advanced the booking).
+                    category_value = BookingContextManager.match_service_category(caller_response, language)
+                    if category_value:
+                        return _accept_category(category_value, 'service category keyword')
                     
                     # Strategy 3: Check for keyword-based test/package/repeat capture even if service_id is None
                     # 🔥 NEW: Capture keywords and prepare Vector DB/LLM response

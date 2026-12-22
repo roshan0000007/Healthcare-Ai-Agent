@@ -64,8 +64,8 @@ class BookingState:
     is_new_patient: bool = False
     
     # Service selection (match to test_id or package_id)
-    selected_service_type: Optional[str] = None  # 'test' or 'package'
-    selected_service_id: Optional[int] = None  # test_id or package_id
+    selected_service_type: Optional[str] = None  # 'test', 'package' or 'service' (doctor/OPD, USG, radiology)
+    selected_service_id: Optional[Any] = None  # test_id / package_id, or category key for type 'service'
     selected_service_name: Optional[str] = None
     selected_service_price: Optional[float] = None
     
@@ -73,6 +73,9 @@ class BookingState:
     # Accumulates all requested tests/packages across conversation turns
     # Never overwrite, only append (preserves unmatched items too)
     requested_items: List[Dict[str, Any]] = field(default_factory=list)  # List of {type, id, name, price, matched}
+    # Service options last read out to the caller ("1. Doctor OPD, 2. Ultrasound ...")
+    # so an answer like "पहला" / "second" / "2" resolves to the option actually offered
+    offered_service_options: List[Dict[str, Any]] = field(default_factory=list)
     # Booking details
     preferred_date: Optional[str] = None  # YYYY-MM-DD format
     preferred_time: Optional[str] = None  # HH:MM format
@@ -197,8 +200,8 @@ class BookingStateManager:
             'bn': "রোগী পুরুষ, মহিলা বা অন্য?",
         },
         'selected_service': {
-            'en': "Which test or health package would you like to book?",
-            'hi': "आप कौन सा टेस्ट या स्वास्थ्य पैकेज बुक करना चाहते हैं?",
+            'en': "Which test, health package or doctor appointment would you like to book?",
+            'hi': "आप कौन सा टेस्ट, हेल्थ पैकेज या डॉक्टर अपॉइंटमेंट बुक करना चाहते हैं?",
             'bn': "আপনি কোন পরীক্ষা বা স্বাস্थ্য প্যাকেজ বুক করতে চান?",
         },
         'preferred_date': {

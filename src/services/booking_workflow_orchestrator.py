@@ -447,6 +447,12 @@ class BookingWorkflowOrchestrator:
                     manager.state.selected_service_name = field_value.get('name')
                     manager.state.selected_service_price = field_value.get('price')
                     
+                    # Doctor/OPD consultation, ultrasound and radiology are visits at the
+                    # center - skip the "home collection or center?" question for them.
+                    if field_value.get('type') == 'service':
+                        manager.state.collection_mode = 'center'
+                        logger.info(f"[BookingOrch]    ├─ Service visit at center (collection_mode=center, no home collection)")
+                    
                     # Advance phase regardless of whether service_id was resolved
                     # (selected_service_id being None doesn't block progression)
                     if manager.state.is_new_patient:
@@ -543,7 +549,11 @@ class BookingWorkflowOrchestrator:
                         manager.state.slot_id = matching_slot.get('slot_id')
                     
                     logger.info(f"[BookingOrch] ✅ Time selected: {field_value}")
-                    manager.advance_phase(BookingPhase.COLLECTION_MODE)
+                    if manager.state.collection_mode == 'center' and manager.get_next_field_to_collect() is None:
+                        # Mode already fixed (center visit service) → go straight to confirmation
+                        manager.advance_phase(BookingPhase.CONFIRMATION)
+                    else:
+                        manager.advance_phase(BookingPhase.COLLECTION_MODE)
                 
                 elif next_field == 'collection_mode':
                     # 🔥 FIX #3: STRICT COLLECTION_MODE VALIDATION
@@ -1208,7 +1218,7 @@ Thank you for choosing Apollo Healthcare!
                 price_en = f" It costs {int(float(service_price))} rupees." if service_price else ""
                 price_hi = f" इसकी कीमत {int(float(service_price))} रुपये है।" if service_price else ""
                 price_bn = f" এর মূল্য {int(float(service_price))} টাকা।" if service_price else ""
-                kind_en = 'package' if service_type == 'package' else 'test'
+                kind_en = {'package': ' package', 'service': ''}.get(service_type, ' test')
                 
                 # Ask the question for the field that is actually next
                 next_field = manager.get_next_field_to_collect()
@@ -1218,7 +1228,7 @@ Thank you for choosing Apollo Healthcare!
                 q_bn = next_q.get('bn', q_en)
                 
                 acknowledgments = {
-                    'en': f"Great! You selected the {service_name} {kind_en}.{price_en} {q_en}".strip(),
+                    'en': f"Great! You selected the {service_name}{kind_en}.{price_en} {q_en}".strip(),
                     'hi': f"बढ़िया! आपने {service_name} चुना है।{price_hi} {q_hi}".strip(),
                     'bn': f"দুর্দান্ত! আপনি {service_name} নির্বাচন করেছেন।{price_bn} {q_bn}".strip(),
                 }
@@ -1401,8 +1411,10 @@ Thank you for choosing Apollo Healthcare!
                 # Get webhook URL from config
                 webhook_url = getattr(config, 'GOOGLE_SHEETS_WEBHOOK_URL', None)
                 
-                if not webhook_url:
-                    logger.warning(f"[BookingOrch] ⚠️  No Google Sheets webhook configured - skipping export")
+                import os as _os
+                has_direct_creds = bool(_os.getenv('GOOGLE_APPLICATION_CREDENTIALS') and _os.getenv('GOOGLE_SHEET_ID'))
+                if not webhook_url and not has_direct_creds:
+                    logger.warning(f"[BookingOrch] ⚠️  No Google Sheets webhook or service-account credentials configured - skipping export")
                     return
                 
                 logger.info(f"[BookingOrch] 🔄 Starting background Google Sheets export...")

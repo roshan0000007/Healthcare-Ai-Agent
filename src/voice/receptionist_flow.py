@@ -858,14 +858,26 @@ class ReceptionistFlow:
                                     preamble = "We offer several tests including:"
                                     separator = "or"
                                 
-                                services_list = []
-                                for i, sug in enumerate(suggestions[:3], 1):  # Take top 3
-                                    service_name = sug.get('name') or sug.get('text', '')
-                                    if service_name:
-                                        services_list.append(f"{i}. {service_name}")
+                                # Keep only bookable options and remember them on the booking state,
+                                # so "पहला" / "second" / "2" on the next turn selects the option spoken now
+                                options = BookingContextManager.build_service_options(
+                                    suggestions, self.booking_manager, self.language, limit=3
+                                )
+                                services_list = [f"{i}. {opt['name']}" for i, opt in enumerate(options, 1)]
+                                
+                                closing = {
+                                    'hi': "आप कौन सा बुक करना चाहेंगे?",
+                                    'bn': "আপনি কোনটি বুক করতে চান?",
+                                }.get(self.language, "Which would you prefer?")
+                                if self.language not in ('hi', 'bn'):
+                                    preamble = "We can book:"
                                 
                                 if services_list:
-                                    suggestion_text = f"{preamble} {', '.join(services_list)}. Which would you prefer?"
+                                    try:
+                                        self.booking_manager.persist_to_redis()
+                                    except Exception as persist_err:
+                                        logger.debug(f"[ReceptionistFlow] Could not persist offered options: {persist_err}")
+                                    suggestion_text = f"{preamble} {', '.join(services_list)}. {closing}"
                                 else:
                                     # Fallback if service names are missing
                                     logger.warning(f"[ReceptionistFlow] ⚠️  Vector DB suggestions missing service names, using database fallback")
@@ -1747,9 +1759,9 @@ class ReceptionistFlow:
             
             # Layer 2: Check for EXPLICIT booking verbs (not just nouns)
             # Must have verb + noun, not just noun
-            explicit_booking_verbs_en = ['book', 'booking', 'schedule', 'want to', 'like to', 'need to', 'can i', 'can you', 'could you', 'would you']
-            explicit_booking_verbs_hi = ['बुक', 'करना', 'चाहता', 'चाहती', 'चाहते', 'दीजिए', 'करिए', 'क्रिया', 'करन्', 'crna']
-            explicit_booking_verbs_bn = ['বুক', 'করতে', 'চাই', 'দিন', 'পারবেন']
+            explicit_booking_verbs_en = ['book', 'booking', 'schedule', 'want to', 'like to', 'need to', 'can i', 'can you', 'could you', 'would you', 'appointment']
+            explicit_booking_verbs_hi = ['बुक', 'करना', 'चाहता', 'चाहती', 'चाहते', 'दीजिए', 'करिए', 'क्रिया', 'करन्', 'crna', 'अपॉइंटमेंट', 'अपोइंटमेंट', 'दिखाना', 'मिलना']
+            explicit_booking_verbs_bn = ['বুক', 'করতে', 'চাই', 'দিন', 'পারবেন', 'অ্যাপয়েন্টমেন্ট']
             
             text_lower = caller_text.lower()
             has_explicit_booking_verb = any(verb in text_lower for verb in explicit_booking_verbs_en)

@@ -449,11 +449,15 @@ class GoogleSheetsBookingExporter:
             'booking_ref': booking_details.get('booking_ref'),
             'patient_name': manager.state.patient_name,
             'service_name': manager.state.selected_service_name,
-            'total_amount': manager.state.selected_service_price,
+            # Doctor/OPD and some services have no fixed price → 0 instead of None
+            # (None made the required-field check reject the whole row)
+            'total_amount': manager.state.selected_service_price or 0,
             'appointment_date': manager.state.preferred_date,
             'appointment_time': manager.state.preferred_time,
             'collection_mode': manager.state.collection_mode,
-            'collection_address': manager.state.collection_address,
+            # Center visits have no address → write a label instead of rejecting the row
+            'collection_address': manager.state.collection_address or (
+                'Center visit' if manager.state.collection_mode == 'center' else ''),
         }
         
         return export_data

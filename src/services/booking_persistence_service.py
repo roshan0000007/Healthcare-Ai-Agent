@@ -438,7 +438,14 @@ class BookingPersistenceService:
                 # ========== STEP 4: Create Booking Items ==========
                 logger.info(f"[BookingPersist] 📦 STEP 4: Create booking items")
                 
-                if service_type == 'test' and service_id:
+                booking_item = None
+                if service_type == 'service' and service_id:
+                    # Doctor/OPD consultation, ultrasound, radiology: no test/package row exists.
+                    # The service is stored on bookings.service_name; no booking_items row.
+                    logger.info(f"[BookingPersist]    ✅ Service booking ({service_id}): {booking_service_name} "
+                                f"(stored on booking row, no test/package item)")
+                
+                elif service_type == 'test' and service_id:
                     # Verify test exists
                     test = Test.query.filter_by(id=service_id, tenant_id=tenant_id).first()
                     if not test:
@@ -476,7 +483,7 @@ class BookingPersistenceService:
                         price=service_price or 0,
                         created_at=datetime.utcnow(),
                     )
-                    logger.info(f"[BookingPersist]    ✅ Package item added: {package.name_en} (₹{service_price})")
+                    logger.info(f"[BookingPersist]    ✅ Package item added: {package.name} (₹{service_price})")
                     
                 else:
                     logger.error(f"[BookingPersist]    ❌ Invalid service type: {service_type}/{service_id}")
@@ -486,7 +493,8 @@ class BookingPersistenceService:
                         error=f"Invalid service specification"
                     )
                 
-                db.session.add(booking_item)
+                if booking_item is not None:
+                    db.session.add(booking_item)
                 
                 # ========== STEP 5: Reserve Slot ==========
                 logger.info(f"[BookingPersist] 🔐 STEP 5: Reserve slot")
@@ -916,7 +924,7 @@ class BookingPersistenceService:
                                 created_at=datetime.utcnow(),
                             )
                             db.session.add(booking_item)
-                            logger.info(f"[BookingPartial]    ✅ Package item added: {package.name_en} (₹{manager.state.selected_service_price})")
+                            logger.info(f"[BookingPartial]    ✅ Package item added: {package.name} (₹{manager.state.selected_service_price})")
                         else:
                             logger.warning(f"[BookingPartial]    ⚠️  Package not found: {manager.state.selected_service_id}")
                 else:
