@@ -181,6 +181,8 @@ class Booking(db.Model):
     booking_ref = db.Column(db.String(50), nullable=False, unique=True)
     tenant_id = db.Column(db.Integer, db.ForeignKey('tenants.id'), nullable=False)
     patient_id = db.Column(db.Integer, db.ForeignKey('patients.id'))
+    patient_name = db.Column(db.String(255), nullable=True)   # denormalised for reporting (same as Sheet)
+    service_name = db.Column(db.String(255), nullable=True)   # e.g. "Thyroid Stimulating Hormone"
     mode = db.Column(db.Enum('center', 'home'), nullable=False)
     address = db.Column(db.String(500))
     pin = db.Column(db.String(10))

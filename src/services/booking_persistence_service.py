@@ -407,10 +407,19 @@ class BookingPersistenceService:
                     for idx, item in enumerate(requested_items, 1):
                         logger.info(f"[BookingPersist]    {idx}. {item.get('name', 'Unknown')} (type: {item.get('type')}, price: ₹{item.get('price', 'TBD')})")
                 
+                # 🔥 Names stored on the booking row (same values exported to Google Sheets)
+                booking_patient_name = (patient_name if patient_name and patient_name != "Unknown" else None) \
+                    or (patient.name if patient is not None and getattr(patient, 'name', None) else None)
+                booking_service_name = service_name
+                if not booking_service_name and requested_items:
+                    booking_service_name = ", ".join(i.get('name') for i in requested_items if i.get('name')) or None
+                
                 booking = Booking(
                     booking_ref=booking_ref,
                     tenant_id=tenant_id,
                     patient_id=patient_id,
+                    patient_name=(booking_patient_name or '')[:255] or None,
+                    service_name=(booking_service_name or '')[:255] or None,
                     call_id=call_id,
                     mode=collection_mode,
                     address=collection_address or '',
@@ -838,9 +847,19 @@ class BookingPersistenceService:
                 logger.info(f"[BookingPartial]    🗓️ Slot linked: ID {slot_id} "
                             f"({slot.date} {slot.start.strftime('%H:%M')}, capacity={slot.capacity}, not reserved)")
                 
+                # 🔥 Names stored on the booking row (same values exported to Google Sheets)
+                partial_patient_name = manager.state.patient_name or (
+                    patient.name if patient is not None and getattr(patient, 'name', None) else None)
+                partial_service_name = manager.state.selected_service_name
+                if not partial_service_name and manager.state.requested_items:
+                    partial_service_name = ", ".join(
+                        i.get('name') for i in manager.state.requested_items if i.get('name')) or None
+                
                 booking = Booking(
                     booking_ref=booking_ref,
                     tenant_id=manager.state.tenant_id,
+                    patient_name=(partial_patient_name or '')[:255] or None,
+                    service_name=(partial_service_name or '')[:255] or None,
                     patient_id=patient_id,  # May be None if patient creation failed
                     call_id=call_id,
                     mode=booking_mode,
