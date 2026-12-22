@@ -781,38 +781,24 @@ async def _wait_for_complete_utterance(call_id: str, stt_manager, min_speech_ms:
                 logger.info(f"[ConvOrch]    ├─ Audio duration: {duration_ms:.0f}ms")
                 logger.info(f"[ConvOrch]    └─ Frame count: {last_frame_count}")
                 
-                # 🔥 PHASE 15 FIX: Noise floor gate - enforce VAD>=0.6 AND RMS>=floor*3
-                from ..core.noise_floor_meter import get_or_create_noise_floor_meter
+                # 🔥 FIX: VAD-ONLY GATE (Faster processing, no RMS check)
+                # RMS baseline is unreliable (calculated during TTS with low volume)
+                # Use VAD confidence only - more reliable for speech detection
+                # This speeds up name capture from ~25s to ~3s
                 
-                noise_floor_meter = get_or_create_noise_floor_meter(call_id)
+                logger.info(f"[NoiseFloor] 🎙️ Voice Activity Gate (VAD-only):")
+                logger.info(f"[NoiseFloor]    ├─ VAD confidence: {vad_confidence:.2f}")
+                logger.info(f"[NoiseFloor]    ├─ Threshold: 0.30 (minimum for utterance)")
                 
-                # Calculate RMS energy of utterance
-                try:
-                    import numpy as np
-                    pcm_data = np.frombuffer(audio, dtype=np.int16).astype(np.float32) / 32768.0
-                    rms_energy = np.sqrt(np.mean(pcm_data ** 2))
-                except:
-                    rms_energy = 0.0
+                # Use VAD threshold from config
+                from ..config import SilenceDetectionConfig
+                MIN_VAD_FOR_ACCEPTANCE = SilenceDetectionConfig.MIN_VAD_CONFIDENCE_FOR_UTTERANCE.get(stt_session.language, 0.30)
                 
-                # Check speaker gate
-                gate_decision = noise_floor_meter.should_accept_utterance(rms_energy, vad_confidence)
-                
-                logger.info(f"[NoiseFloor] 🔊 Speaker gate check:")
-                logger.info(f"[NoiseFloor]    ├─ RMS energy: {gate_decision['rms']:.4f}")
-                logger.info(f"[NoiseFloor]    ├─ VAD confidence: {gate_decision['vad']:.2f}")
-                logger.info(f"[NoiseFloor]    ├─ Baseline threshold: {gate_decision['threshold']:.4f}")
-                logger.info(f"[NoiseFloor]    ├─ Baseline (10th percentile): {gate_decision['baseline']:.4f}")
-                logger.info(f"[NoiseFloor]    ├─ Gates passed: {', '.join(gate_decision['gates_passed']) if gate_decision['gates_passed'] else 'none'}")
-                logger.info(f"[NoiseFloor]    ├─ Gates failed: {', '.join(gate_decision['gates_failed']) if gate_decision['gates_failed'] else 'none'}")
-                logger.info(f"[NoiseFloor]    └─ Decision: {gate_decision['decision'].upper()}")
-                
-                # 🔥 PHASE 15 FIX: Reject utterance if speaker gate fails
-                if gate_decision['decision'] == 'reject':
-                    logger.warning(f"[ConvOrch] 🔇 Utterance rejected by speaker gate!")
-                    logger.warning(f"[ConvOrch]    ├─ Reason: {gate_decision['reason']}")
+                if vad_confidence < MIN_VAD_FOR_ACCEPTANCE:
+                    logger.warning(f"[ConvOrch] 🔇 Insufficient voice activity!")
+                    logger.warning(f"[ConvOrch]    ├─ VAD: {vad_confidence:.2f} < {MIN_VAD_FOR_ACCEPTANCE} (threshold)")
                     logger.warning(f"[ConvOrch]    ├─ Audio size: {len(audio)} bytes")
-                    logger.warning(f"[ConvOrch]    ├─ Duration: {duration_ms:.0f}ms")
-                    logger.warning(f"[ConvOrch]    └─ Likely background noise/silence, discarding and resuming listening")
+                    logger.warning(f"[ConvOrch]    └─ Discarding and resuming listening")
                     
                     # Clear buffer and resume listening
                     stt_session.audio_buffer.clear()
@@ -825,29 +811,7 @@ async def _wait_for_complete_utterance(call_id: str, stt_manager, min_speech_ms:
                     logger.info(f"[ConvOrch] 🔄 Resuming listening for actual speaker audio...")
                     continue  # Resume listening loop
                 
-                # 🔥 PHASE 14 FIX: Reject audio with low VAD confidence
-                # Uses MIN_VAD_CONFIDENCE_FOR_UTTERANCE from config
-                # FIX: Reduced from 0.60 to 0.30 to avoid rejecting soft-spoken callers
-                # VAD 0.60 = too strict, rejects natural speech with pauses
-                # VAD 0.30 = permissive, catches speech with pauses but filters noise
-                from ..config import SilenceDetectionConfig
-                MIN_VAD_CONFIDENCE = SilenceDetectionConfig.MIN_VAD_CONFIDENCE_FOR_UTTERANCE.get(stt_session.language, 0.30)
-                if vad_confidence < MIN_VAD_CONFIDENCE:
-                    logger.warning(f"[ConvOrch] 🔇 Insufficient voice activity detected!")
-                    logger.warning(f"[ConvOrch]    ├─ VAD: {vad_confidence:.2f} < {MIN_VAD_CONFIDENCE} (noise/silence detected)")
-                    logger.warning(f"[ConvOrch]    ├─ Audio size: {len(audio)} bytes")
-                    logger.warning(f"[ConvOrch]    └─ Likely background noise after TTS, discarding and resuming listening")
-                    
-                    # Clear buffer and resume listening instead of sending noise to STT
-                    stt_session.audio_buffer.clear()
-                    
-                    # Reset state to restart listening for actual speech
-                    last_frame_time = None
-                    last_frame_count = 0
-                    utterance_start = time.time()
-                    
-                    logger.info(f"[ConvOrch] 🔄 Resuming listening for actual caller speech...")
-                    continue  # Resume listening loop
+                logger.info(f"[NoiseFloor]    └─ ✅ Decision: ACCEPT (VAD >= {MIN_VAD_FOR_ACCEPTANCE})")
                 
                 logger.info(f"[ConvOrch] ✅ Voice activity confirmed (VAD: {vad_confidence:.2f})")
                 

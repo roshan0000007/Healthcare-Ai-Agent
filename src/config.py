@@ -749,16 +749,19 @@ class SilenceDetectionConfig:
     # OPTIMIZED FOR BACKGROUND NOISE FILTERING (FIX 3: Increased for better speaker isolation):
     # - After greeting completes, system listens with longer pauses for natural speech
     # - Increased from 350ms to 700-900ms to avoid cutting off natural pauses
+    # 🔥 OPTIMIZATION FIX: Reduced to 400-600ms for FASTER name capture
+    # - 700ms = ~3-4 seconds to capture name (too slow for healthcare workflow)
+    # - 500ms = ~1-2 seconds to capture name (fast, still allows natural speech pauses)
     LANGUAGE_SILENCE_TIMEOUTS = {
-        'en': 700,      # English: 700ms (increased from 350ms for natural pauses)
-        'hi': 900,      # Hindi: 900ms (increased from 500ms for natural speech)
-        'bn': 900,      # Bengali: 900ms (increased from 550ms for natural speech)
-        'ta': 850,      # Tamil: 850ms
-        'te': 850,      # Telugu: 850ms
-        'kn': 900,      # Kannada: 900ms
-        'mr': 850,      # Marathi: 850ms
-        'gu': 850,      # Gujarati: 850ms
-        'pa': 850,      # Punjabi: 850ms
+        'en': 500,      # English: 500ms (reduced from 700ms for faster capture)
+        'hi': 600,      # Hindi: 600ms (reduced from 900ms, natural speech is slower)
+        'bn': 600,      # Bengali: 600ms (reduced from 900ms)
+        'ta': 550,      # Tamil: 550ms (reduced from 850ms)
+        'te': 550,      # Telugu: 550ms (reduced from 850ms)
+        'kn': 600,      # Kannada: 600ms (reduced from 900ms)
+        'mr': 550,      # Marathi: 550ms (reduced from 850ms)
+        'gu': 550,      # Gujarati: 550ms (reduced from 850ms)
+        'pa': 550,      # Punjabi: 550ms (reduced from 850ms)
     }
     
     # Minimum speech duration before considering end-of-utterance
