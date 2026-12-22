@@ -97,9 +97,9 @@ class TTSService:
                 
                 logger.info(f"[TTSService]    ├─ English character ratio: {english_ratio:.1%}")
                 
-                if english_ratio > 0.2:  # More than 20% English
-                    logger.error(f"[TTSService] ❌ LANGUAGE VIOLATION: Detected {english_ratio:.1%} English text in Hindi mode")
-                    logger.error(f"[TTSService]    Original text: '{text[:100]}...'")
+                if english_ratio > 0.1:  # More than 10% English (lowered from 20%)
+                    logger.warning(f"[TTSService] ❌ LANGUAGE VIOLATION: Detected {english_ratio:.1%} English text in Hindi mode")
+                    logger.warning(f"[TTSService]    Original text: '{text[:100]}...'")
                     
                     # 🔥 FALLBACK: Translate common English phrases to Hindi
                     fallback_text = _translate_to_language(text, "hi")
@@ -118,9 +118,9 @@ class TTSService:
                 
                 logger.info(f"[TTSService]    ├─ English character ratio: {english_ratio:.1%}")
                 
-                if english_ratio > 0.2:  # More than 20% English
-                    logger.error(f"[TTSService] ❌ LANGUAGE VIOLATION: Detected {english_ratio:.1%} English text in Bengali mode")
-                    logger.error(f"[TTSService]    Original text: '{text[:100]}...'")
+                if english_ratio > 0.1:  # More than 10% English (lowered from 20%)
+                    logger.warning(f"[TTSService] ❌ LANGUAGE VIOLATION: Detected {english_ratio:.1%} English text in Bengali mode")
+                    logger.warning(f"[TTSService]    Original text: '{text[:100]}...'")
                     
                     # 🔥 FALLBACK: Translate common English phrases to Bengali
                     fallback_text = _translate_to_language(text, "bn")

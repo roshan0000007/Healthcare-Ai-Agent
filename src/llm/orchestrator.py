@@ -972,23 +972,33 @@ If you cannot express something in Hindi, translate it or explain in Hindi.
 1. Use ONLY Devanagari script (हिंदी वर्णमाला)
 2. ZERO English words - not even names or technical terms
 3. If customer asks about "CBC test" → respond "CBC परीक्षण" or "रक्त गणना परीक्षण"
-4. If you don't know Hindi word, describe in Hindi instead
-5. NEVER mix languages - even if unsure, stay in Hindi
-6. Every greeting, acknowledgement, question must be in Hindi
-7. This is MANDATORY - your response WILL be checked
+4. If customer asks "How may I help" → respond "मैं आपकी कैसे मदद कर सकता हूँ?" (NOT "how may")
+5. If you don't know Hindi word, describe in Hindi instead
+6. NEVER mix languages - even if unsure, stay in Hindi
+7. Every greeting, acknowledgement, question must be in Hindi
+8. This is MANDATORY - your response WILL be checked for English words
+9. START EVERY RESPONSE IN HINDI - DO NOT START WITH ENGLISH
 
 🎯 EXAMPLES OF CORRECT HINDI RESPONSES:
 ✅ "नमस्ते! आपका स्वागत है। मैं आपकी कैसे मदद कर सकता हूँ?"
 ✅ "आप किस परीक्षण के बारे में पूछ रहे हैं?"
 ✅ "कृपया अपने सवाल को दोहराएं। मैं सुन रहा हूँ।"
+✅ "थ्रोइड परीक्षण के लिए, आपको 3 घंटे का उपवास करना होगा।"
 
 ❌ WRONG - DO NOT DO THIS:
-❌ "नमस्ते! I want to help you" (English + Hindi mix)
-❌ "Blood test के लिए कृपया पानी न पीएं" (English words mixed)
-❌ "आप test करना चाहते हैं?" (English word "test")
+❌ "नमस्ते! I want to help you" (English + Hindi mix - REJECTED)
+❌ "Blood test के लिए कृपया पानी न पीएं" (English words - REJECTED)
+❌ "आप test करना चाहते हैं?" (English word "test" - REJECTED)
+❌ "I see your profile is on file..." (English at start - REJECTED)
 
-LANGUAGE CHECK: If your response has even ONE English word (excluding proper names of tests),
-it will be rejected and replaced with a fallback. So please ensure EVERY word is in Hindi.
+LANGUAGE ENFORCEMENT: If your response has ANY English words, it will be automatically translated
+to Hindi by the system. So please ensure EVERY word is in Hindi from the start.
+
+STARTING THE RESPONSE:
+- ALWAYS start your response in Hindi
+- Use natural Hindi greetings like: नमस्ते, अरे, सुनिए, देखो
+- Never start with "I see", "Thank you", "Let me"
+- Always start with Hindi phrases
 
 """
         elif language == "bn":
@@ -1003,6 +1013,11 @@ Every single character, every word, every sentence must be in Bengali.
 3. NEVER mix languages
 4. Every greeting, response must be in Bengali
 5. This is MANDATORY - your response WILL be checked
+6. START EVERY RESPONSE IN BENGALI - DO NOT START WITH ENGLISH
+
+❌ WRONG - DO NOT DO THIS:
+❌ Responses starting with English words like "I see", "Thank you", "Blood test"
+❌ Mixing English and Bengali
 
 """
         else:
@@ -1677,9 +1692,25 @@ Please provide a natural, helpful response based on these results. Do NOT call a
             
             logger.info(f"[ConversationManager] 📚 Updated history: {len(conversation_history)} messages")
             
+            # 🔥 NEW: Validate language compliance for non-English responses
+            final_tts_text = original_response_text
+            if language in ["hi", "bn"]:
+                english_chars = sum(1 for c in original_response_text if ord(c) < 256 and c.isalpha())
+                total_chars = len(original_response_text)
+                english_ratio = english_chars / max(total_chars, 1)
+                
+                if english_ratio > 0.1:  # More than 10% English
+                    logger.warning(f"[ConversationManager] ⚠️ Language violation detected: {english_ratio:.1%} English in {language} response")
+                    logger.warning(f"[ConversationManager]    Original: '{original_response_text[:80]}...'")
+                    
+                    # Trigger translation in TTS (will be handled there)
+                    logger.info(f"[ConversationManager]    └─ Flagging for TTS translation")
+                else:
+                    logger.info(f"[ConversationManager] ✅ Language check passed: {language} response is {100-english_ratio*100:.0f}% native script")
+            
             # 🔥 PHASE 13 FIX: Return both original (for TTS) and processed (for display)
             return {
-                'tts_text': original_response_text,  # Play this via TTS
+                'tts_text': final_tts_text,  # Play this via TTS (may trigger translation if needed)
                 'display_text': response_text,       # Show this in logs/UI
                 'tts_params': tts_params,            # TTS parameters
                 'conversation_history': conversation_history

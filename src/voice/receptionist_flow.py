@@ -213,7 +213,13 @@ class ReceptionistFlow:
                 logger.info(f"[ReceptionistFlow]    └─ Proceeding directly to booking intent")
                 
                 # Play acknowledgment for existing patient (brief version, no patient questions)
-                opening_prompt = "I see your profile is on file. How may I help you today - would you like to book an appointment?"
+                # 🔥 FIX: Use language-specific prompt for existing patients
+                if self.language == 'hi':
+                    opening_prompt = "आपकी प्रोफाइल फाइल में है। आज मैं आपकी कैसे मदद कर सकता हूं - क्या आप अपॉइंटमेंट बुक करना चाहते हैं?"
+                elif self.language == 'bn':
+                    opening_prompt = "আপনার প্রোফাইল আমাদের কাছে আছে। আজ আমি আপনাকে কীভাবে সাহায্য করতে পারি - আপনি কি অ্যাপয়েন্টমেন্ট বুক করতে চান?"
+                else:
+                    opening_prompt = "I see your profile is on file. How may I help you today - would you like to book an appointment?"
                 
             elif self.pending_patient_registration:
                 # 🆕 NEW PATIENT: Enforce one-by-one patient intake
