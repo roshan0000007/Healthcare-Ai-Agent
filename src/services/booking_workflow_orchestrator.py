@@ -194,6 +194,22 @@ class BookingWorkflowOrchestrator:
                 language = manager.state.language or 'en'
                 response_lower = caller_response.lower().strip()
                 
+                # ========== STEP 0: Explicit confirmation (yes / no) ==========
+                # 🔥 FIX: Once every field is collected the caller is asked "Shall I confirm?".
+                # Previously nothing handled the answer, so the phase never reached
+                # BOOKING_COMPLETE and the booking was never saved or confirmed.
+                if (manager.get_next_field_to_collect() is None
+                        and manager.state.phase == BookingPhase.CONFIRMATION):
+                    decision = BookingWorkflowOrchestrator._classify_confirmation(response_lower)
+                    logger.info(f"[BookingOrch] ✅ Confirmation answer: '{caller_response}' → {decision}")
+                    if decision == 'yes':
+                        manager.advance_phase(BookingPhase.BOOKING_COMPLETE)
+                        manager.persist_to_redis()
+                        return True, 'CONFIRMED', {'confirmed': True}
+                    if decision == 'no':
+                        return False, 'CONFIRMATION_DECLINED', {'original_response': caller_response}
+                    return False, 'CONFIRMATION_UNCLEAR', {'original_response': caller_response}
+                
                 # ========== STEP 1: Detect Side-Questions (FAQ/Informational) ==========
                 # 🔥 FIX: Check for side-questions BEFORE attempting field extraction
                 # This prevents "What is clinic timing?" from being misclassified as a collection_mode answer
@@ -230,6 +246,21 @@ class BookingWorkflowOrchestrator:
                 
                 patterns = side_question_patterns.get(language, side_question_patterns['en'])
                 detected_intent = None
+                
+                # 🔥 FIX: Only treat input as a side-question when it is phrased as a question.
+                # Plain answers like "center", "morning time", "blood test", "10 am" contain
+                # keywords ('center', 'time', 'blood') and were wrongly diverted to FAQ,
+                # so collection mode / time / service were never captured.
+                question_starters = ('what', 'when', 'where', 'how', 'which', 'why', 'is ', 'are ',
+                                     'do ', 'does ', 'can ', 'could ', 'will ', 'should ',
+                                     'kya', 'kab', 'kahan', 'kaise', 'kitna', 'kitne', 'kaun',
+                                     'क्या', 'कब', 'कहां', 'कहाँ', 'कैसे', 'कितना', 'कौन',
+                                     'কি', 'কখন', 'কোথায়', 'কীভাবে', 'কত')
+                is_question = ('?' in caller_response
+                               or response_lower.startswith(question_starters)
+                               or any(f" {q}" in f" {response_lower}" for q in ('kya hai', 'kab hai', 'kitna hai', 'kitne ka')))
+                if not is_question:
+                    patterns = {}
                 
                 for intent, keywords in patterns.items():
                     for keyword in keywords:
@@ -440,6 +471,10 @@ class BookingWorkflowOrchestrator:
                     
                     if not slots_result.get('available'):
                         logger.warning(f"[BookingOrch] ⚠️  No slots available on {field_value}")
+                        # 🔥 FIX: clear the date so the date question is asked again
+                        # (otherwise flow moved on to time with a date that has no slots)
+                        manager.state.preferred_date = None
+                        manager.state.available_slots = []
                         # Return flag to ask for different date
                         return False, next_field, {
                             'needs_retry': True,
@@ -464,13 +499,39 @@ class BookingWorkflowOrchestrator:
                             matching_slot = slot
                             break
                     
-                    if not matching_slot and manager.state.available_slots:
+                    # 🔥 FIX: normalised time match against ALL bookable slots for the date
+                    # (offered list is only top-3; formats differ e.g. '10:00' vs '10:00:00' / '10 AM')
+                    if not matching_slot:
+                        from .booking_persistence_service import BookingPersistenceService
+                        db_slot = BookingPersistenceService.resolve_slot(
+                            manager.state.tenant_id, manager.state.preferred_date, field_value,
+                            mode=manager.state.collection_mode, require_capacity=True, allow_nearest=False)
+                        if db_slot:
+                            matching_slot = {'slot_id': db_slot.id, 'time': db_slot.start.strftime('%H:%M')}
+                            manager.state.preferred_time = db_slot.start.strftime('%H:%M')
+                            logger.info(f"[BookingOrch] ✅ Time '{field_value}' matched DB slot {db_slot.id} "
+                                        f"({db_slot.start.strftime('%H:%M')}-{db_slot.end.strftime('%H:%M')})")
+                    
+                    if not matching_slot:
                         logger.warning(f"[BookingOrch] ⚠️  Time {field_value} not in available slots")
+                        # Undo the stored time so the same field is asked again
+                        manager.state.preferred_time = None
+                        manager.state.slot_id = None
+                        if not manager.state.available_slots:
+                            # No slot list for this date (e.g. date restored from Redis) → re-ask date
+                            manager.state.preferred_date = None
+                            manager.advance_phase(BookingPhase.DATE_SELECTION)
+                            return False, 'preferred_date', {
+                                'needs_retry': True,
+                                'reason': 'no_slots_available',
+                                'message': 'Sorry, I could not find an open slot for that day. Which other date would suit you?'
+                            }
+                        offered = ", ".join(s.get('time', '') for s in manager.state.available_slots if s.get('time'))
                         # Return flag to ask for different time
                         return False, next_field, {
                             'needs_retry': True,
                             'reason': 'invalid_time',
-                            'message': f'That time is not available. Please choose from the available options.'
+                            'message': f'That time is not available. Available times are {offered}. Which one would you like?'
                         }
                     
                     # Store slot ID if matched
@@ -538,255 +599,6 @@ class BookingWorkflowOrchestrator:
                 logger.error(f"[BookingOrch] Error processing response: {e}")
                 import traceback
                 logger.error(f"[BookingOrch] Traceback: {traceback.format_exc()}")
-                return False, None, {'error': str(e)}
-                farewell_keywords = {
-                    'en': ['bye', 'goodbye', 'exit', 'quit', 'cancel', 'nevermind', 'forget it', 'later'],
-                    'hi': ['bye', 'अलविदा', 'बाय', 'निकलो', 'खत्म करो', 'भूल जाओ'],
-                    'bn': ['bye', 'বাই', 'বিদায়', 'বাদ দিন', 'থেকে আসব']
-                }
-                
-                language = manager.state.language or 'en'
-                farewell_words = farewell_keywords.get(language, farewell_keywords['en'])
-                
-                response_lower = caller_response.lower().strip()
-                
-                for farewell_word in farewell_words:
-                    if farewell_word.lower() in response_lower:
-                        logger.warning(f"[BookingOrch] 👋 FAREWELL DETECTED: '{caller_response}'")
-                        logger.warning(f"[BookingOrch]    Caller wants to exit booking flow")
-                        return False, "FAREWELL", {"reason": "caller_exit", "original_response": caller_response}
-                
-                next_field = manager.get_next_field_to_collect()
-                
-                if not next_field:
-                    logger.info(f"[BookingOrch] ✅ All fields collected")
-                    return True, None, None
-                
-                logger.info(f"[BookingOrch] 📝 Processing response for field: {next_field}")
-                logger.info(f"[BookingOrch]    Caller said: '{caller_response}'")
-                
-                # Extract field value
-                if llm_understanding and next_field in llm_understanding:
-                    # Use LLM extraction if provided
-                    field_value = llm_understanding.get(next_field)
-                    logger.info(f"[BookingOrch]    Using LLM extraction: {field_value}")
-                else:
-                    # 🔥 PHASE 16 FIX: Use context manager extraction
-                    field_value = BookingContextManager.extract_field_from_response(
-                        manager, caller_response, manager.state.language
-                    )
-                
-                # 🔥 FIX: Handle SUGGESTIONS_NEEDED marker from service extraction
-                # This occurs when caller says "blood test" but exact match fails
-                # Instead of looping, we provide service suggestions
-                if (isinstance(field_value, dict) and 
-                    field_value.get('type') == 'SUGGESTIONS_NEEDED' and
-                    next_field == 'selected_service'):
-                    
-                    logger.info(f"[BookingOrch] 💡 SUGGESTIONS_NEEDED marker detected")
-                    logger.info(f"[BookingOrch]    Original input: {field_value.get('original_input')}")
-                    
-                    # Return special flag that triggers service suggestions in receptionist flow
-                    return False, next_field, {
-                        'needs_suggestions': True,
-                        'reason': 'service_not_recognized',
-                        'intent_confirmed': True,
-                        'original_input': field_value.get('original_input'),
-                    }
-                
-                # 🔥 PHASE 16 FIX: If service extraction failed, don't just return failure
-                # Instead, ask for confirmation or move to next field
-                if field_value is None and next_field == 'selected_service':
-                    logger.warning(f"[BookingOrch] ⚠️  Service not extracted - checking for implied intent")
-                    
-                    # Check if caller is expressing BOOKING intent (even without specific service)
-                    booking_keywords = {
-                        'en': ['book', 'appointment', 'schedule', 'test', 'check', 'want', 'need'],
-                        'hi': ['बुक', 'अपॉइंटमेंट', 'टेस्ट', 'चाहते', 'चाहती', 'करना', 'है'],
-                        'bn': ['বুক', 'অ্যাপয়েন্টমেন্ট', 'পরীক्षा', 'চান', 'প্রয়োজন']
-                    }
-                    
-                    keywords = booking_keywords.get(language, booking_keywords['en'])
-                    caller_lower = caller_response.lower()
-                    
-                    # If booking intent detected, return a flag to ask for service suggestions again
-                    if any(kw.lower() in caller_lower for kw in keywords):
-                        logger.info(f"[BookingOrch] 🎯 Booking intent detected, need service specification")
-                        # Return special flag to ask for service with options
-                        return False, next_field, {'needs_suggestions': True, 'reason': 'incomplete_service'}
-                    
-                    logger.warning(f"[BookingOrch] ❌ Could not extract {next_field}")
-                    return False, next_field, None
-                
-                if field_value is None:
-                    logger.warning(f"[BookingOrch] ❌ Could not extract {next_field}")
-                    return False, next_field, {
-                        'error': f'{next_field}_not_extracted',
-                        'tried_text': caller_response
-                    }
-                
-                # 🔥 PHASE 17: For service selection with dict field_value, don't validate strict requirements
-                # (selected_service_id being None is acceptable for keyword-captured services)
-                if next_field == 'selected_service' and isinstance(field_value, dict):
-                    # Skip strict validation - keyword-captured services may not have ID yet
-                    logger.info(f"[BookingOrch] ⏭️  Skipping strict validation for service field (keyword capture OK)")
-                    is_valid = True
-                else:
-                    # Validate field for other fields
-                    is_valid, error = BookingContextManager.validate_field_value(next_field, field_value)
-                    
-                    if not is_valid:
-                        logger.warning(f"[BookingOrch] ❌ Validation failed: {error}")
-                        return False, next_field, {'error': error}
-                
-                # 🔥 PHASE 17: Handle KEYWORD_CAPTURED and SUGGESTIONS_NEEDED markers
-                # These don't block state persistence - they just provide context
-                if isinstance(field_value, dict):
-                    if field_value.get('type') == 'KEYWORD_CAPTURED':
-                        logger.info(f"[BookingOrch] 🔑 KEYWORD_CAPTURED detected - no service_id yet, but keyword captured")
-                        logger.info(f"[BookingOrch]    ├─ Keyword type: {field_value.get('keyword_type')}")
-                        logger.info(f"[BookingOrch]    ├─ Service name: {field_value.get('service_name')}")
-                        logger.info(f"[BookingOrch]    └─ Requires Vector DB response: {field_value.get('requires_vector_db_response')}")
-                        
-                        # Return marker to trigger Vector DB/LLM response in receptionist_flow
-                        # DON'T block state persistence
-                        return False, next_field, field_value
-                    
-                    if field_value.get('type') == 'SUGGESTIONS_NEEDED':
-                        logger.info(f"[BookingOrch] 💡 SUGGESTIONS_NEEDED marker - service not specific enough")
-                        logger.info(f"[BookingOrch]    ├─ Reason: {field_value.get('reason')}")
-                        logger.info(f"[BookingOrch]    └─ Original input: {field_value.get('original_input')}")
-                        
-                        # Return marker for suggestions (don't block on service_id being None)
-                        return False, next_field, {
-                            'needs_suggestions': True,
-                            'reason': field_value.get('reason', 'service_not_specific'),
-                            'original_input': field_value.get('original_input')
-                        }
-                
-                # Store collected value
-                turn_number = manager.state.turn_number + 1
-                manager.collect_response(next_field, field_value, turn_number, confidence=0.95)
-                
-                logger.info(f"[BookingOrch] ✅ Collected {next_field} = {str(field_value)[:50]}")
-                
-                # 🔥 FIX: Persist booking state to Redis after each response
-                # Safe to persist even if selected_service_id is None (PHASE 17 FIX)
-                manager.persist_to_redis()
-                logger.info(f"[BookingOrch]    Booking state persisted to Redis")
-                
-                # 🔥 PHASE 16 FIX: Properly advance phases based on field collected
-                if next_field == 'patient_name' and manager.state.is_new_patient:
-                    manager.state.patient_name = field_value
-                
-                elif next_field == 'selected_service' and isinstance(field_value, dict):
-                    # 🔥 PHASE 17: Service selected - handle both full match and keyword-only capture
-                    # Even if service_id is None, we can still persist the captured service_name and proceed
-                    logger.info(f"[BookingOrch] 📦 Service field handling:")
-                    logger.info(f"[BookingOrch]    ├─ Type: {field_value.get('type')}")
-                    logger.info(f"[BookingOrch]    ├─ ID: {field_value.get('id')}")
-                    logger.info(f"[BookingOrch]    ├─ Name: {field_value.get('name')}")
-                    
-                    manager.state.selected_service_type = field_value.get('type')
-                    manager.state.selected_service_id = field_value.get('id')  # May be None if only keyword captured
-                    manager.state.selected_service_name = field_value.get('name')
-                    manager.state.selected_service_price = field_value.get('price')
-                    
-                    # Advance phase regardless of whether service_id was resolved
-                    # (selected_service_id being None doesn't block progression)
-                    if manager.state.is_new_patient:
-                        manager.advance_phase(BookingPhase.PATIENT_DETAILS)
-                        logger.info(f"[BookingOrch] ✅ Service captured (ID={field_value.get('id')}) for NEW patient → advancing to PATIENT_DETAILS phase")
-                    else:
-                        manager.advance_phase(BookingPhase.DATE_SELECTION)
-                        logger.info(f"[BookingOrch] ✅ Service captured (ID={field_value.get('id')}) for EXISTING patient → advancing to DATE_SELECTION phase")
-                
-                elif next_field == 'patient_age':
-                    manager.state.patient_age = field_value
-                
-                elif next_field == 'patient_gender':
-                    manager.state.patient_gender = field_value
-                    # After all patient details collected, move to date selection
-                    manager.advance_phase(BookingPhase.DATE_SELECTION)
-                
-                elif next_field == 'preferred_date':
-                    # Date selected - validate slots are available
-                    manager.state.preferred_date = field_value
-                    
-                    # 🔥 PHASE 4 FIX: Validate available slots for this date
-                    slots_result = BookingWorkflowOrchestrator.get_available_slots_for_date(
-                        manager, field_value
-                    )
-                    
-                    if not slots_result.get('available'):
-                        logger.warning(f"[BookingOrch] ⚠️  No slots available on {field_value}")
-                        # Return flag to ask for different date
-                        return False, next_field, {
-                            'needs_retry': True,
-                            'reason': 'no_slots_available',
-                            'message': slots_result.get('message', 'No slots available for that date')
-                        }
-                    
-                    # Slots are available - store them and prepare for time selection
-                    manager.state.available_slots = slots_result.get('slots', [])
-                    logger.info(f"[BookingOrch] ✅ Slots available: {len(manager.state.available_slots)}")
-                    manager.advance_phase(BookingPhase.TIME_SELECTION)
-                
-                elif next_field == 'preferred_time':
-                    # Time selected - validate it's one of the available slots
-                    manager.state.preferred_time = field_value
-                    
-                    # 🔥 PHASE 4 FIX: Validate time matches available slots
-                    # Try to find a slot with this time
-                    matching_slot = None
-                    for slot in manager.state.available_slots:
-                        if slot.get('time') == field_value or field_value in str(slot.get('text', '')):
-                            matching_slot = slot
-                            break
-                    
-                    if not matching_slot and manager.state.available_slots:
-                        logger.warning(f"[BookingOrch] ⚠️  Time {field_value} not in available slots")
-                        # Return flag to ask for different time
-                        return False, next_field, {
-                            'needs_retry': True,
-                            'reason': 'invalid_time',
-                            'message': f'That time is not available. Please choose from the available options.'
-                        }
-                    
-                    # Store slot ID if matched
-                    if matching_slot:
-                        manager.state.slot_id = matching_slot.get('slot_id')
-                    
-                    logger.info(f"[BookingOrch] ✅ Time selected: {field_value}")
-                    manager.advance_phase(BookingPhase.COLLECTION_MODE)
-                
-                elif next_field == 'collection_mode':
-                    manager.state.collection_mode = field_value
-                    if field_value == 'home':
-                        manager.advance_phase(BookingPhase.ADDRESS_COLLECTION)
-                    else:
-                        # Center collection - ready for confirmation
-                        manager.advance_phase(BookingPhase.CONFIRMATION)
-                
-                elif next_field == 'collection_address':
-                    manager.state.collection_address = field_value
-                
-                elif next_field == 'collection_pin':
-                    # All address details collected
-                    manager.state.collection_pin = field_value
-                    manager.advance_phase(BookingPhase.CONFIRMATION)
-                
-                # 🔥 AUTO-TRANSITION: Check if all fields are collected after this processing
-                # If get_next_field_to_collect returns None, all required fields are done
-                next_field_to_collect = manager.get_next_field_to_collect()
-                if next_field_to_collect is None and manager.state.phase == BookingPhase.CONFIRMATION:
-                    logger.info(f"[BookingOrch] ✅ ALL FIELDS COLLECTED - AUTO-TRANSITIONING CONFIRMATION → BOOKING_COMPLETE")
-                    manager.advance_phase(BookingPhase.BOOKING_COMPLETE)
-                
-                return True, next_field, {'field': next_field, 'value': field_value}
-            
-            except Exception as e:
-                logger.error(f"[BookingOrch] Error processing response: {e}")
                 return False, None, {'error': str(e)}
     
     @staticmethod
@@ -969,6 +781,16 @@ class BookingWorkflowOrchestrator:
                 if not primary_item and manager.state.requested_items:
                     primary_item = manager.state.requested_items[0]
                 
+                # Fallback: service captured directly on state (requested_items not populated)
+                if (not primary_item or not primary_item.get('id')) and manager.state.selected_service_id:
+                    primary_item = {
+                        'type': manager.state.selected_service_type or 'test',
+                        'id': manager.state.selected_service_id,
+                        'name': manager.state.selected_service_name,
+                        'price': manager.state.selected_service_price,
+                        'matched': True,
+                    }
+                
                 if not primary_item:
                     logger.error(f"[BookingOrch] ❌ No items in requested_items")
                     return False, None, {'error': "No services requested"}
@@ -991,15 +813,23 @@ class BookingWorkflowOrchestrator:
                     collection_pin=manager.state.collection_pin,
                     # 🔥 FIX #8: Pass all requested items (new parameter)
                     requested_items=manager.state.requested_items,
+                    preferred_date=manager.state.preferred_date,
+                    preferred_time=manager.state.preferred_time,
                 )
                 
                 if not result.success:
                     logger.error(f"[BookingOrch] ❌ Booking persistence failed")
                     logger.error(f"[BookingOrch]    Error: {result.error}")
-                    return False, None, {'error': f"Booking failed: {result.error}"}
+                    return False, None, {
+                        'error': f"Booking failed: {result.error}",
+                        'slot_problem': result.error in ("Slot not selected", "Slot not found")
+                                        or 'full' in (result.error or '').lower(),
+                    }
                 
                 # Store booking reference and ID
                 manager.state.booking_ref = result.booking_ref
+                if result.details.get('slot_id'):
+                    manager.state.slot_id = result.details.get('slot_id')
                 
                 logger.info(f"[BookingOrch] ✅✅✅ BOOKING PERSISTED SUCCESSFULLY")
                 logger.info(f"[BookingOrch]    Booking ID: {result.booking_id}")
@@ -1018,14 +848,14 @@ class BookingWorkflowOrchestrator:
                         logger.info(f"[BookingOrch] ✅ Booking verified in DB: {booking.booking_ref}")
                         logger.info(f"[BookingOrch]    DB Patient ID: {booking.patient_id}")
                         logger.info(f"[BookingOrch]    DB Slot ID: {booking.slot_id}")
-                        logger.info(f"[BookingOrch]    DB Amount: ₹{booking.total_amount}")
+                        logger.info(f"[BookingOrch]    DB Amount: ₹{booking.total}")
                         logger.info(f"[BookingOrch]    DB Status: {booking.status}")
                         
                         # Verify slot was updated
                         slot = Slot.query.get(booking.slot_id)
                         if slot:
                             logger.info(f"[BookingOrch] ✅ Slot verified in DB:")
-                            logger.info(f"[BookingOrch]    Booked count: {slot.booked_count}/{slot.available_count}")
+                            logger.info(f"[BookingOrch]    Booked count: {slot.booked}/{slot.capacity}")
                     else:
                         logger.error(f"[BookingOrch] ❌ WARNING: Booking not found in DB after commit!")
                         logger.error(f"[BookingOrch]    Booking ID: {result.booking_id}")
@@ -1261,17 +1091,71 @@ Thank you for choosing Apollo Healthcare!
             logger.info(f"[BookingOrch] 📢 Generated detailed confirmation message")
             logger.info(f"[BookingOrch]    Booking Ref: {booking_ref}")
             logger.info(f"[BookingOrch]    Patient: {patient_name}")
-            logger.info(f"[BookingOrch]    Service: {service_name}")
+            logger.info(f"[BookingOrch]    Service: {manager.state.selected_service_name}")
             logger.info(f"[BookingOrch]    Date: {date_display}, Time: {appointment_time}")
             logger.info(f"[BookingOrch]    Collection: {collection_mode}")
             if collection_mode == 'home':
                 logger.info(f"[BookingOrch]    Address: {collection_address}")
             
-            return confirmation.strip()
+            # 🔥 FIX: This text is spoken by TTS - strip emojis/bullets and flatten lines
+            import re as _re
+            spoken = _re.sub(r'[\U0001F000-\U0001FFFF\u2300-\u23FF\u2600-\u27BF\u2022\uFE0F]', '', confirmation)
+            spoken = _re.sub(r'₹\s*(\d+)(?:\.0+)?', r'\1 rupees', spoken)
+            spoken = _re.sub(r'\s*\n\s*', '. ', spoken.strip())
+            spoken = _re.sub(r'(\.\s*){2,}', '. ', spoken)
+            spoken = _re.sub(r':\.\s*', ': ', spoken)
+            spoken = _re.sub(r'!\.', '!', spoken)
+            spoken = _re.sub(r'\s{2,}', ' ', spoken).strip()
+            return spoken
         
         except Exception as e:
             logger.error(f"[BookingOrch] ❌ Error generating confirmation: {e}", exc_info=True)
             return "Your booking has been confirmed. Thank you for choosing Apollo Healthcare!"
+    
+    @staticmethod
+    def _classify_confirmation(response_lower: str) -> str:
+        """Classify caller's answer to 'Shall I confirm?' as 'yes' / 'no' / 'unclear'."""
+        import re as _re
+        cleaned = _re.sub(r"[^\w\s'\u0900-\u097F\u0980-\u09FF]", ' ', response_lower)
+        text = ' ' + _re.sub(r'\s+', ' ', cleaned) + ' '
+        no_words = [' no ', ' nope ', ' not ', ' dont ', " don't ", ' change ', ' wrong ', ' cancel ',
+                    ' nahi ', ' nahin ', ' mat ', ' galat ', ' badlo ', ' नहीं ', ' नही ', ' मत ', ' না ', ' ना ']
+        yes_words = [' yes ', ' yeah ', ' yep ', ' sure ', ' ok ', ' okay ', ' confirm ', ' confirmed ',
+                     ' correct ', ' right ', ' fine ', ' go ahead ', ' book it ', ' please do ', ' done ',
+                     ' haan ', ' han ', ' ha ', ' ji ', ' theek ', ' thik ', ' bilkul ', ' sahi ', ' kar do ',
+                     ' हाँ ', ' हां ', ' जी ', ' ठीक ', ' बिल्कुल ', ' सही ', ' হ্যাঁ ', ' ঠিক ']
+        if any(w in text for w in no_words):
+            return 'no'
+        if any(w in text for w in yes_words):
+            return 'yes'
+        return 'unclear'
+    
+    @staticmethod
+    def generate_confirmation_prompt(manager: BookingStateManager) -> str:
+        """Spoken summary + explicit 'shall I confirm?' question before saving the booking."""
+        s = manager.state
+        language = s.language or 'en'
+        try:
+            date_display = datetime.strptime(s.preferred_date, '%Y-%m-%d').strftime('%d %B %Y')
+        except Exception:
+            date_display = s.preferred_date or ''
+        service = s.selected_service_name or 'your test'
+        price = f" for {int(float(s.selected_service_price))} rupees" if s.selected_service_price else ""
+        if s.collection_mode == 'home':
+            where_en = f"home sample collection at {s.collection_address or 'your address'}, PIN {s.collection_pin or ''}".strip(', ')
+            where_hi = f"घर पर सैंपल कलेक्शन, पता {s.collection_address or ''}, पिन {s.collection_pin or ''}"
+        else:
+            where_en = "a visit to our center"
+            where_hi = "सेंटर पर विज़िट"
+        prompts = {
+            'en': (f"Let me confirm your booking. {service}{price} for {s.patient_name or 'the patient'}, "
+                   f"on {date_display} at {s.preferred_time}, with {where_en}. "
+                   f"Shall I confirm this booking? Please say yes or no."),
+            'hi': (f"मैं आपकी बुकिंग की पुष्टि करती हूँ। {s.patient_name or 'मरीज़'} के लिए {service}, "
+                   f"{date_display} को {s.preferred_time} बजे, {where_hi}। "
+                   f"क्या मैं यह बुकिंग कन्फर्म कर दूँ? कृपया हाँ या ना कहें।"),
+        }
+        return prompts.get(language, prompts['en'])
     
     @staticmethod
     def generate_field_acknowledgment(
@@ -1298,16 +1182,31 @@ Thank you for choosing Apollo Healthcare!
             
             if field_name == 'selected_service':
                 # Confirm service selection with name and price
-                if not isinstance(field_data, dict):
-                    return None
+                # 🔥 FIX: field_data is the wrapper {'field', 'value': service_dict}; the old code
+                # read field_data['name'/'price'] → "your selected service package (₹0)".
+                service = field_data.get('value', field_data) if isinstance(field_data, dict) else {}
+                if not isinstance(service, dict):
+                    service = {}
+                service_name = service.get('name') or manager.state.selected_service_name or 'the selected test'
+                service_price = service.get('price') or manager.state.selected_service_price
+                service_type = service.get('type') or manager.state.selected_service_type or 'test'
                 
-                service_name = field_data.get('name', 'your selected service')
-                service_price = field_data.get('price', 0)
+                price_en = f" It costs {int(float(service_price))} rupees." if service_price else ""
+                price_hi = f" इसकी कीमत {int(float(service_price))} रुपये है।" if service_price else ""
+                price_bn = f" এর মূল্য {int(float(service_price))} টাকা।" if service_price else ""
+                kind_en = 'package' if service_type == 'package' else 'test'
+                
+                # Ask the question for the field that is actually next
+                next_field = manager.get_next_field_to_collect()
+                next_q = BookingStateManager.FIELD_PROMPTS.get(next_field, {}) if next_field else {}
+                q_en = next_q.get('en', '')
+                q_hi = next_q.get('hi', q_en)
+                q_bn = next_q.get('bn', q_en)
                 
                 acknowledgments = {
-                    'en': f"Great! You selected the {service_name} package (₹{service_price}). Now, what's your name?",
-                    'hi': f"बढ़िया! आपने {service_name} पैकेज (₹{service_price}) चुना है। अब, आपका नाम क्या है?",
-                    'bn': f"দুর্দান্ত! আপনি {service_name} প্যাকেজ (₹{service_price}) নির্বাচন করেছেন। এখন, আপনার নাম কী?",
+                    'en': f"Great! You selected the {service_name} {kind_en}.{price_en} {q_en}".strip(),
+                    'hi': f"बढ़िया! आपने {service_name} चुना है।{price_hi} {q_hi}".strip(),
+                    'bn': f"দুর্দান্ত! আপনি {service_name} নির্বাচন করেছেন।{price_bn} {q_bn}".strip(),
                 }
                 return acknowledgments.get(language, acknowledgments['en'])
             
@@ -1351,6 +1250,13 @@ Thank you for choosing Apollo Healthcare!
             elif field_name == 'preferred_date':
                 # Confirm date
                 date_str = field_data.get('value') if isinstance(field_data, dict) else field_data
+                times = ", ".join(s.get('time', '') for s in (manager.state.available_slots or []) if s.get('time'))
+                if times:
+                    return {
+                        'en': f"Great! Date set to {date_str}. Available times are {times}. Which time would you prefer?",
+                        'hi': f"बढ़िया! तारीख {date_str} तय की गई है। उपलब्ध समय हैं {times}। आप कौन सा समय चाहेंगे?",
+                        'bn': f"দুর্দান্ত! তারিখ {date_str} ঠিক করা হয়েছে। উপলব্ধ সময় {times}। আপনি কোন সময় চান?",
+                    }.get(language, f"Great! Date set to {date_str}. Available times are {times}. Which time would you prefer?")
                 
                 acknowledgments = {
                     'en': f"Great! Date set to {date_str}. What time would you prefer?",

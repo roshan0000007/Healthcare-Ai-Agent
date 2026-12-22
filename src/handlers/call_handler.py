@@ -1091,8 +1091,12 @@ class CallHandler:
                                 
                                 booking_state = receptionist.booking_manager.state
                                 
-                                # Check if booking has minimum viable info
-                                if booking_state.selected_service_id and booking_state.slot_id:
+                                # 🔥 FIX: save as CONFIRMED only if the caller actually said "yes"
+                                # (phase BOOKING_COMPLETE). Anything else is saved as a partial
+                                # (status=pending) booking with whatever was collected.
+                                from ..services.booking_state_manager import BookingPhase as _BP
+                                caller_confirmed = booking_state.phase == _BP.BOOKING_COMPLETE
+                                if booking_state.selected_service_id and caller_confirmed:
                                     log.info(f"[CallHandler] 🔍 Partial booking found:")
                                     log.info(f"[CallHandler]    ├─ Patient: {booking_state.patient_name}")
                                     log.info(f"[CallHandler]    ├─ Phone: {booking_state.patient_phone}")
@@ -1110,7 +1114,7 @@ class CallHandler:
                                         call_id=call_id,
                                         patient_id=booking_state.patient_id,
                                         patient_name=booking_state.patient_name or "Unknown",
-                                        patient_phone=booking_state.patient_phone,
+                                        patient_phone=booking_state.patient_phone or booking_state.caller_number,
                                         patient_age=booking_state.patient_age,
                                         patient_gender=booking_state.patient_gender,
                                         service_type=booking_state.selected_service_type or 'test',
@@ -1121,6 +1125,8 @@ class CallHandler:
                                         collection_mode=booking_state.collection_mode,
                                         collection_address=booking_state.collection_address,
                                         collection_pin=booking_state.collection_pin,
+                                        preferred_date=booking_state.preferred_date,
+                                        preferred_time=booking_state.preferred_time,
                                     )
                                     
                                     if result.success:
@@ -1139,6 +1145,12 @@ class CallHandler:
                                     else:
                                         log.warning(f"[CallHandler] ⚠️ Partial booking persistence failed: {result.error}")
                                         log.warning(f"[CallHandler]    Details: {result.details}")
+                                        # 🔥 FIX: fall back to partial save (DB status=pending + Sheets)
+                                        # so the collected data is not lost
+                                        try:
+                                            trigger_partial_export(call_id, receptionist.booking_manager)
+                                        except Exception as partial_export_error:
+                                            log.warning(f"[CallHandler] ⚠️ Error triggering partial export: {partial_export_error}")
                                 else:
                                     log.info(f"[CallHandler] ℹ️ Booking flow started but incomplete (missing required fields)")
                                     log.info(f"[CallHandler]    ├─ Package: {booking_state.selected_service_id}")

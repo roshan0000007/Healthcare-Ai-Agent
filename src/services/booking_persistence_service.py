@@ -52,6 +52,123 @@ class BookingPersistenceService:
     - Validation before persistence
     """
     
+    # ------------------------------------------------------------------
+    # 🔥 SLOT RESOLUTION HELPERS
+    # bookings.slot_id is NOT NULL, so every booking row (confirmed or partial)
+    # must point at a slots row. These helpers map the caller's spoken
+    # date/time/mode to a real slot, and (partial only) fall back to an
+    # unbookable placeholder slot (capacity=0) so availability is never affected.
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _parse_date(date_str: Optional[str]):
+        from datetime import date as _date, timedelta
+        if not date_str:
+            return None
+        s = str(date_str).strip().lower()
+        if s in ('today', 'aaj', 'आज'):
+            return _date.today()
+        if s in ('tomorrow', 'kal', 'कल'):
+            return _date.today() + timedelta(days=1)
+        for fmt in ('%Y-%m-%d', '%d-%m-%Y', '%d/%m/%Y', '%Y/%m/%d', '%d-%b-%Y'):
+            try:
+                return datetime.strptime(s, fmt).date()
+            except ValueError:
+                continue
+        return None
+    
+    @staticmethod
+    def _parse_time(time_str: Optional[str]):
+        """Parse 'HH:MM', 'HH:MM:SS', '9', '9 am', '9:30 pm', 'morning', ... into datetime.time"""
+        import re
+        from datetime import time as _time
+        if not time_str:
+            return None
+        s = str(time_str).strip().lower().replace('.', ':')
+        named = {'morning': _time(9, 0), 'subah': _time(9, 0), 'afternoon': _time(14, 0),
+                 'dopahar': _time(14, 0), 'evening': _time(17, 0), 'shaam': _time(17, 0)}
+        for k, v in named.items():
+            if k in s:
+                return v
+        m = re.search(r'(\d{1,2})(?::(\d{2}))?(?::\d{2})?\s*(am|pm|a m|p m)?', s)
+        if not m:
+            return None
+        hour = int(m.group(1))
+        minute = int(m.group(2) or 0)
+        ampm = (m.group(3) or '').replace(' ', '')
+        if ampm == 'pm' and hour < 12:
+            hour += 12
+        elif ampm == 'am' and hour == 12:
+            hour = 0
+        if not (0 <= hour <= 23 and 0 <= minute <= 59):
+            return None
+        return _time(hour, minute)
+    
+    @staticmethod
+    def resolve_slot(
+        tenant_id: int,
+        date_str: Optional[str],
+        time_str: Optional[str],
+        mode: Optional[str] = None,
+        require_capacity: bool = True,
+        allow_nearest: bool = True,
+    ):
+        """Find the best real Slot for a date/time/mode. Must run inside app context.
+        
+        Match order: exact start time → slot window containing time → nearest start
+        (if allow_nearest). Returns Slot or None.
+        """
+        slot_date = BookingPersistenceService._parse_date(date_str)
+        if not slot_date:
+            return None
+        wanted = BookingPersistenceService._parse_time(time_str)
+        
+        query = Slot.query.filter(Slot.tenant_id == tenant_id, Slot.date == slot_date)
+        if mode in ('center', 'home'):
+            query = query.filter(Slot.mode == mode)
+        if require_capacity:
+            query = query.filter(Slot.capacity > Slot.booked)
+        else:
+            query = query.filter(Slot.capacity > 0)  # never pick placeholder slots as "real"
+        candidates = query.order_by(Slot.start).all()
+        if not candidates:
+            return None
+        if wanted is None:
+            return candidates[0] if allow_nearest else None
+        
+        for s in candidates:
+            if s.start == wanted:
+                return s
+        for s in candidates:
+            if s.start <= wanted < s.end:
+                return s
+        if not allow_nearest:
+            return None
+        to_min = lambda t: t.hour * 60 + t.minute
+        return min(candidates, key=lambda s: abs(to_min(s.start) - to_min(wanted)))
+    
+    @staticmethod
+    def _get_or_create_placeholder_slot(tenant_id: int, date_str: Optional[str],
+                                        time_str: Optional[str], mode: Optional[str]):
+        """Placeholder slot for partial bookings with no bookable slot (capacity=0 → never offered)."""
+        from datetime import date as _date, time as _time, timedelta
+        slot_date = BookingPersistenceService._parse_date(date_str) or _date.today()
+        start = BookingPersistenceService._parse_time(time_str) or _time(0, 0)
+        end_dt = datetime.combine(slot_date, start) + timedelta(minutes=30)
+        end = end_dt.time() if end_dt.date() == slot_date else _time(23, 59)
+        slot_mode = mode if mode in ('center', 'home') else 'center'
+        
+        slot = Slot.query.filter_by(tenant_id=tenant_id, date=slot_date, start=start,
+                                    mode=slot_mode, capacity=0).first()
+        if slot:
+            return slot
+        slot = Slot(tenant_id=tenant_id, date=slot_date, start=start, end=end,
+                    mode=slot_mode, capacity=0, booked=0, created_at=datetime.utcnow())
+        db.session.add(slot)
+        db.session.flush()
+        logger.info(f"[BookingPartial]    🆕 Placeholder slot created: ID {slot.id} "
+                    f"({slot_date} {start.strftime('%H:%M')}, {slot_mode}, capacity=0)")
+        return slot
+    
     @staticmethod
     def persist_complete_booking(
         tenant_id: int,
@@ -70,6 +187,8 @@ class BookingPersistenceService:
         collection_address: Optional[str] = None,
         collection_pin: Optional[str] = None,
         requested_items: Optional[list] = None,  # 🔥 NEW: Accept all requested items
+        preferred_date: Optional[str] = None,  # 🔥 used to resolve slot when slot_id missing
+        preferred_time: Optional[str] = None,
     ) -> BookingPersistenceResult:
         """
         Persist complete booking with patient registration if needed
@@ -217,20 +336,40 @@ class BookingPersistenceService:
                 # ========== STEP 2: Validate Slot Availability ==========
                 logger.info(f"[BookingPersist] 🔒 STEP 2: Validate slot")
                 
-                if not slot_id:
-                    logger.error(f"[BookingPersist]    ❌ Slot ID not provided")
-                    return BookingPersistenceResult(
-                        success=False,
-                        error="Slot not selected"
-                    )
+                slot = None
+                if slot_id:
+                    slot = Slot.query.filter_by(id=slot_id, tenant_id=tenant_id).first()
+                    # Slot was picked before collection mode was known → prefer same time in chosen mode
+                    if slot and collection_mode in ('center', 'home') and slot.mode != collection_mode:
+                        alt = BookingPersistenceService.resolve_slot(
+                            tenant_id, slot.date.isoformat(), slot.start.strftime('%H:%M'),
+                            mode=collection_mode, require_capacity=True, allow_nearest=False)
+                        if alt:
+                            logger.info(f"[BookingPersist]    🔁 Switched slot {slot.id} → {alt.id} to match mode '{collection_mode}'")
+                            slot = alt
                 
-                slot = Slot.query.filter_by(id=slot_id, tenant_id=tenant_id).first()
                 if not slot:
-                    logger.error(f"[BookingPersist]    ❌ Slot not found: {slot_id}")
+                    # 🔥 FIX: resolve from caller's date/time instead of failing outright
+                    slot = BookingPersistenceService.resolve_slot(
+                        tenant_id, preferred_date, preferred_time,
+                        mode=collection_mode, require_capacity=True, allow_nearest=False)
+                    if not slot:
+                        slot = BookingPersistenceService.resolve_slot(
+                            tenant_id, preferred_date, preferred_time,
+                            mode=None, require_capacity=True, allow_nearest=False)
+                    if slot:
+                        logger.info(f"[BookingPersist]    ✅ Slot resolved from date/time: ID {slot.id} "
+                                    f"({slot.date} {slot.start.strftime('%H:%M')}, {slot.mode})")
+                
+                if not slot:
+                    logger.error(f"[BookingPersist]    ❌ No bookable slot (slot_id={slot_id}, "
+                                 f"date={preferred_date}, time={preferred_time}, mode={collection_mode})")
                     return BookingPersistenceResult(
                         success=False,
-                        error="Slot not found"
+                        error="Slot not selected",
+                        details={'retry_allowed': True},
                     )
+                slot_id = slot.id
                 
                 # Check capacity (race condition check)
                 available = slot.capacity - slot.booked
@@ -336,243 +475,19 @@ class BookingPersistenceService:
                 # ========== STEP 5: Reserve Slot ==========
                 logger.info(f"[BookingPersist] 🔐 STEP 5: Reserve slot")
                 
-                slot.booked += 1
-                
-                logger.info(f"[BookingPersist]    ✅ Slot reserved: booked={slot.booked}/{slot.capacity}")
-                
-                # ========== STEP 6: Update Call Log ==========
-                logger.info(f"[BookingPersist] 📞 STEP 6: Update call log")
-                
-                call_log = CallLog.query.filter_by(call_id=call_id).first()
-                if call_log:
-                    call_log.booking_id = booking.id
-                    call_log.patient_id = patient_id
-                    logger.info(f"[BookingPersist]    ✅ Call log linked to booking")
-                else:
-                    logger.warning(f"[BookingPersist]    ⚠️  Call log not found: {call_id}")
-                
-                # ========== STEP 7: Commit Transaction ==========
-                logger.info(f"[BookingPersist] 💾 STEP 7: Commit transaction (ATOMIC)")
-                
-                db.session.commit()
-                
-                logger.info(f"[BookingPersist] ✅✅✅ BOOKING PERSISTED SUCCESSFULLY")
-                logger.info(f"[BookingPersist]    ├─ Booking ID: {booking.id}")
-                logger.info(f"[BookingPersist]    ├─ Reference: {booking_ref}")
-                logger.info(f"[BookingPersist]    ├─ Patient: {patient_id}")
-                logger.info(f"[BookingPersist]    ├─ Slot: {slot_id}")
-                logger.info(f"[BookingPersist]    └─ Total: ₹{total_amount}")
-                
-                return BookingPersistenceResult(
-                    success=True,
-                    booking_id=booking.id,
-                    booking_ref=booking_ref,
-                    details={
-                        'booking_id': booking.id,
-                        'patient_id': patient_id,
-                        'slot_id': slot_id,
-                        'service': {
-                            'type': service_type,
-                            'id': service_id,
-                            'name': service_name,
-                            'price': service_price,
-                        },
-                        'collection': {
-                            'mode': collection_mode,
-                            'address': collection_address,
-                            'pin': collection_pin,
-                        },
-                        'total_amount': total_amount,
-                        'slot_date': slot.date.isoformat(),
-                        'slot_time': slot.start.strftime('%H:%M'),
-                    }
-                )
-            
-            except Exception as e:
-                # Rollback on any error
-                try:
+                # Row lock + re-check to avoid overbooking on concurrent calls
+                locked_slot = Slot.query.filter_by(id=slot.id).with_for_update().first()
+                if locked_slot is not None:
+                    slot = locked_slot
+                if slot.booked >= slot.capacity:
                     db.session.rollback()
-                except:
-                    pass
-                
-                error_msg = f"Booking persistence failed: {str(e)}"
-                logger.error(f"[BookingPersist] ❌ {error_msg}")
-                logger.error(f"[BookingPersist]    Transaction: {transaction_id}")
-                logger.error(f"[BookingPersist]    Exception type: {type(e).__name__}")
-                
-                import traceback
-                logger.error(f"[BookingPersist]    Traceback: {traceback.format_exc()}")
-                
-                return BookingPersistenceResult(
-                    success=False,
-                    error=error_msg,
-                )
-                
-                if patient_id:
-                    # Use existing patient
-                    patient = Patient.query.get(patient_id)
-                    if not patient:
-                        logger.error(f"[BookingPersist]    ❌ Patient not found: {patient_id}")
-                        return BookingPersistenceResult(
-                            success=False,
-                            error="Patient not found"
-                        )
-                    logger.info(f"[BookingPersist]    ✅ Using existing patient: {patient_id}")
-                else:
-                    # Create new patient
-                    # Check if already exists by phone
-                    from .patient_lookup_service import PatientLookupService
-                    
-                    logger.info(f"[BookingPersist]    🔍 Looking up patient by phone: {patient_phone}")
-                    existing = PatientLookupService.lookup_by_phone(patient_phone, tenant_id)
-                    
-                    if existing.found:
-                        patient_id = existing.patient_id
-                        patient = Patient.query.get(patient_id)
-                        logger.info(f"[BookingPersist]    ✅ Patient already exists: {patient_id}")
-                    else:
-                        # Create new
-                        logger.info(f"[BookingPersist]    🆕 Creating new patient")
-                        logger.info(f"[BookingPersist]       Name: {patient_name}")
-                        logger.info(f"[BookingPersist]       Age: {patient_age}")
-                        logger.info(f"[BookingPersist]       Gender: {patient_gender}")
-                        
-                        success, new_patient_id, error = PatientLookupService.create_new_patient(
-                            tenant_id=tenant_id,
-                            caller_number=patient_phone,
-                            name=patient_name,
-                            age=patient_age,
-                            gender=patient_gender,
-                        )
-                        
-                        if not success:
-                            logger.error(f"[BookingPersist]    ❌ Patient creation failed: {error}")
-                            return BookingPersistenceResult(
-                                success=False,
-                                error=f"Failed to create patient: {error}"
-                            )
-                        
-                        patient_id = new_patient_id
-                        patient = Patient.query.get(patient_id)
-                        logger.info(f"[BookingPersist]    ✅ Patient created: {patient_id}")
-                
-                # ========== STEP 2: Validate Slot Availability ==========
-                logger.info(f"[BookingPersist] 🔒 STEP 2: Validate slot")
-                
-                if not slot_id:
-                    logger.error(f"[BookingPersist]    ❌ Slot ID not provided")
-                    return BookingPersistenceResult(
-                        success=False,
-                        error="Slot not selected"
-                    )
-                
-                slot = Slot.query.filter_by(id=slot_id, tenant_id=tenant_id).first()
-                if not slot:
-                    logger.error(f"[BookingPersist]    ❌ Slot not found: {slot_id}")
-                    return BookingPersistenceResult(
-                        success=False,
-                        error="Slot not found"
-                    )
-                
-                # Check capacity (race condition check)
-                available = slot.capacity - slot.booked
-                if available <= 0:
-                    logger.warning(f"[BookingPersist]    ❌ Slot full (race condition): {slot_id}")
-                    logger.warning(f"[BookingPersist]       Capacity: {slot.capacity}, Booked: {slot.booked}")
+                    logger.warning(f"[BookingPersist]    ❌ Slot filled concurrently: {slot.id}")
                     return BookingPersistenceResult(
                         success=False,
                         error="Slot is now full. Please select another time.",
-                        details={'retry_allowed': True}
+                        details={'retry_allowed': True},
                     )
-                
-                logger.info(f"[BookingPersist]    ✅ Slot available: {available}/{slot.capacity}")
-                logger.info(f"[BookingPersist]       Date: {slot.date}, Time: {slot.start}-{slot.end}")
-                
-                # ========== STEP 3: Create Booking Record ==========
-                logger.info(f"[BookingPersist] 📝 STEP 3: Create booking record")
-                
-                # Generate booking reference
-                booking_ref = f"APL-{tenant_id}-{uuid.uuid4().hex[:8].upper()}"
-                
-                # Calculate total amount
-                total_amount = service_price or 0
-                
-                booking = Booking(
-                    booking_ref=booking_ref,
-                    tenant_id=tenant_id,
-                    patient_id=patient_id,
-                    call_id=call_id,
-                    mode=collection_mode,
-                    address=collection_address or '',
-                    pin=collection_pin or '',
-                    slot_id=slot_id,
-                    total=total_amount,
-                    status='confirmed',  # Marked confirmed immediately
-                    created_at=datetime.utcnow(),
-                )
-                
-                db.session.add(booking)
-                db.session.flush()  # Get booking.id without committing
-                
-                logger.info(f"[BookingPersist]    ✅ Booking created: {booking_ref} (ID: {booking.id})")
-                
-                # ========== STEP 4: Create Booking Items ==========
-                logger.info(f"[BookingPersist] 📦 STEP 4: Create booking items")
-                
-                if service_type == 'test' and service_id:
-                    # Verify test exists
-                    test = Test.query.filter_by(id=service_id, tenant_id=tenant_id).first()
-                    if not test:
-                        logger.error(f"[BookingPersist]    ❌ Test not found: {service_id}")
-                        db.session.rollback()
-                        return BookingPersistenceResult(
-                            success=False,
-                            error=f"Test not found: {service_id}"
-                        )
-                    
-                    booking_item = BookingItem(
-                        booking_id=booking.id,
-                        test_id=service_id,
-                        package_id=None,
-                        price=service_price or 0,
-                        created_at=datetime.utcnow(),
-                    )
-                    logger.info(f"[BookingPersist]    ✅ Test item added: {test.name_en} (₹{service_price})")
-                    
-                elif service_type == 'package' and service_id:
-                    # Verify package exists
-                    package = Package.query.filter_by(id=service_id, tenant_id=tenant_id).first()
-                    if not package:
-                        logger.error(f"[BookingPersist]    ❌ Package not found: {service_id}")
-                        db.session.rollback()
-                        return BookingPersistenceResult(
-                            success=False,
-                            error=f"Package not found: {service_id}"
-                        )
-                    
-                    booking_item = BookingItem(
-                        booking_id=booking.id,
-                        test_id=None,
-                        package_id=service_id,
-                        price=service_price or 0,
-                        created_at=datetime.utcnow(),
-                    )
-                    logger.info(f"[BookingPersist]    ✅ Package item added: {package.name_en} (₹{service_price})")
-                    
-                else:
-                    logger.error(f"[BookingPersist]    ❌ Invalid service type: {service_type}/{service_id}")
-                    db.session.rollback()
-                    return BookingPersistenceResult(
-                        success=False,
-                        error=f"Invalid service specification"
-                    )
-                
-                db.session.add(booking_item)
-                
-                # ========== STEP 5: Reserve Slot ==========
-                logger.info(f"[BookingPersist] 🔐 STEP 5: Reserve slot")
-                
-                slot.booked += 1
+                slot.booked = (slot.booked or 0) + 1
                 
                 logger.info(f"[BookingPersist]    ✅ Slot reserved: booked={slot.booked}/{slot.capacity}")
                 
@@ -806,7 +721,7 @@ class BookingPersistenceService:
         Returns:
             bool: True if persisted successfully, False otherwise
         """
-        from ..models import db, Patient, Booking, BookingItem, Test, Package, CallLog
+        from ..models import db, Patient, Booking, BookingItem, Slot, Test, Package, CallLog
         from ..app import app as flask_app
         from .patient_lookup_service import PatientLookupService
         
@@ -836,7 +751,9 @@ class BookingPersistenceService:
                 logger.info(f"[BookingPartial] ✅ No existing partial booking - proceeding")
                 
                 # ========== STEP 1: Patient Record ==========
-                # For partial booking, we need at least phone number
+                # For partial booking, we need at least phone number (fallback: caller's number)
+                if not manager.state.patient_phone and getattr(manager.state, 'caller_number', None):
+                    manager.state.patient_phone = manager.state.caller_number
                 if not manager.state.patient_phone:
                     logger.warning(f"[BookingPartial] ⚠️  No patient phone available - cannot save partial booking")
                     return False
@@ -893,19 +810,40 @@ class BookingPersistenceService:
                 
                 # Collect available data
                 total_amount = manager.state.selected_service_price or 0
-                slot_id = manager.state.slot_id  # Will be None for partial bookings
+                booking_mode = manager.state.collection_mode if manager.state.collection_mode in ('center', 'home') else 'center'
+                
+                # 🔥 FIX: bookings.slot_id is NOT NULL → always attach a slot.
+                # 1) slot chosen in-call, 2) real slot matching caller's date/time (NOT reserved:
+                # partial bookings don't consume capacity), 3) capacity=0 placeholder slot.
+                slot = None
+                if manager.state.slot_id:
+                    slot = Slot.query.filter_by(id=manager.state.slot_id,
+                                                tenant_id=manager.state.tenant_id).first()
+                if not slot:
+                    slot = BookingPersistenceService.resolve_slot(
+                        manager.state.tenant_id, manager.state.preferred_date, manager.state.preferred_time,
+                        mode=manager.state.collection_mode, require_capacity=False, allow_nearest=False)
+                if not slot:
+                    slot = BookingPersistenceService._get_or_create_placeholder_slot(
+                        manager.state.tenant_id, manager.state.preferred_date,
+                        manager.state.preferred_time, booking_mode)
+                slot_id = slot.id
+                logger.info(f"[BookingPartial]    🗓️ Slot linked: ID {slot_id} "
+                            f"({slot.date} {slot.start.strftime('%H:%M')}, capacity={slot.capacity}, not reserved)")
                 
                 booking = Booking(
                     booking_ref=booking_ref,
                     tenant_id=manager.state.tenant_id,
                     patient_id=patient_id,  # May be None if patient creation failed
                     call_id=call_id,
-                    mode=manager.state.collection_mode or 'center',
+                    mode=booking_mode,
                     address=manager.state.collection_address or '',
                     pin=manager.state.collection_pin or '',
-                    slot_id=slot_id,  # May be None for incomplete bookings
+                    slot_id=slot_id,
                     total=total_amount,
-                    status='partial',  # Mark as partial (incomplete)
+                    # 🔥 FIX: 'partial' is not in bookings.status ENUM('pending','confirmed','completed','cancelled').
+                    # Incomplete bookings are stored as 'pending'; the PARTIAL- ref prefix marks them.
+                    status='pending',
                     created_at=datetime.utcnow(),
                 )
                 
@@ -978,7 +916,8 @@ class BookingPersistenceService:
                 logger.info(f"[BookingPartial] ✅✅✅ PARTIAL BOOKING SAVED SUCCESSFULLY")
                 logger.info(f"[BookingPartial]    ├─ Booking ID: {booking.id}")
                 logger.info(f"[BookingPartial]    ├─ Reference: {booking_ref}")
-                logger.info(f"[BookingPartial]    ├─ Status: partial")
+                logger.info(f"[BookingPartial]    ├─ Status: pending (partial, ref {booking_ref})")
+                logger.info(f"[BookingPartial]    ├─ Slot: {slot_id}")
                 logger.info(f"[BookingPartial]    ├─ Patient: {patient_id or 'N/A'}")
                 logger.info(f"[BookingPartial]    ├─ Service: {manager.state.selected_service_name or 'N/A'}")
                 logger.info(f"[BookingPartial]    └─ Total: ₹{total_amount}")

@@ -446,7 +446,7 @@ class ReceptionistFlow:
                 logger.info(f"[ReceptionistFlow]    └─ Processing...")
                 
                 from ..services.booking_workflow_orchestrator import BookingWorkflowOrchestrator
-                from ..services.booking_state_manager import BookingPhase
+                from ..services.booking_state_manager import BookingPhase, BookingStateManager
                 
                 try:
                     # 🔥 PHASE 17 FIX: Removed selected_service_id early-override gate
@@ -562,12 +562,70 @@ class ReceptionistFlow:
                             
                             return confirmation
                         else:
-                            error_msg = "I'm sorry, there was an error completing your booking. Please try again."
                             logger.error(f"[ReceptionistFlow] ❌ BOOKING DATABASE PERSISTENCE FAILED")
                             logger.error(f"[ReceptionistFlow]    Details: {details}")
-                            self.booking_manager = None
+                            # 🔥 FIX: keep booking_manager (collected data) so the caller can retry and
+                            # hangup still saves a partial booking. Previously it was set to None → data lost.
+                            state = self.booking_manager.state
+                            if details and details.get('slot_problem'):
+                                # Chosen time no longer bookable → ask for another time
+                                state.preferred_time = None
+                                state.slot_id = None
+                                self.booking_manager.advance_phase(BookingPhase.TIME_SELECTION)
+                                slots = BookingWorkflowOrchestrator.get_available_slots_for_date(
+                                    self.booking_manager, state.preferred_date) if state.preferred_date else {}
+                                state.available_slots = slots.get('slots', []) if slots.get('available') else []
+                                if state.available_slots:
+                                    times = ", ".join(s.get('time', '') for s in state.available_slots if s.get('time'))
+                                    error_msg = (f"Sorry, that time slot is no longer available. "
+                                                 f"Available times are {times}. Which time would you like?")
+                                else:
+                                    state.preferred_date = None
+                                    self.booking_manager.advance_phase(BookingPhase.DATE_SELECTION)
+                                    error_msg = "Sorry, there are no open slots on that day. Which other date would suit you?"
+                            else:
+                                self.booking_manager.advance_phase(BookingPhase.CONFIRMATION)
+                                error_msg = ("I'm sorry, I could not complete the booking just now. "
+                                             "Shall I try again? Please say yes or no.")
+                            self.booking_manager.persist_to_redis()
                             await self._synthesize_and_send(error_msg, "booking_error")
                             return error_msg
+                    
+                    # 🔥 FIX: Explicit confirmation step (summary → yes/no)
+                    if field_name in ('READY_FOR_CONFIRMATION', 'CONFIRMATION_UNCLEAR'):
+                        prompt = BookingWorkflowOrchestrator.generate_confirmation_prompt(self.booking_manager)
+                        if field_name == 'CONFIRMATION_UNCLEAR':
+                            prompt = "Sorry, I didn't get that. " + prompt
+                        logger.info(f"[ReceptionistFlow] 📋 Asking caller to confirm booking: {prompt[:100]}...")
+                        self.last_asked_question = prompt
+                        self.context.conversation_history.append({
+                            "turn": self.context.turn_count, "speaker": "assistant", "text": prompt})
+                        self.context.full_conversation_text += f"Assistant: {prompt}\n"
+                        await self._synthesize_and_send(prompt, "booking_confirmation")
+                        return prompt
+                    
+                    if field_name == 'CONFIRMATION_DECLINED':
+                        # Caller wants to change something → re-collect appointment details
+                        state = self.booking_manager.state
+                        state.preferred_date = None
+                        state.preferred_time = None
+                        state.slot_id = None
+                        state.available_slots = []
+                        state.collection_mode = None
+                        state.collection_address = None
+                        state.collection_pin = None
+                        self.booking_manager.advance_phase(BookingPhase.DATE_SELECTION)
+                        self.booking_manager.persist_to_redis()
+                        prompt = ("No problem, let's update your appointment. "
+                                  + BookingStateManager.FIELD_PROMPTS['preferred_date'].get(
+                                      self.language, BookingStateManager.FIELD_PROMPTS['preferred_date']['en']))
+                        logger.info(f"[ReceptionistFlow] ↩️ Caller declined confirmation - re-collecting date/time/mode")
+                        self.last_asked_question = prompt
+                        self.context.conversation_history.append({
+                            "turn": self.context.turn_count, "speaker": "assistant", "text": prompt})
+                        self.context.full_conversation_text += f"Assistant: {prompt}\n"
+                        await self._synthesize_and_send(prompt, "booking_question")
+                        return prompt
                     
                     # Still collecting details - ask next question
                     logger.info(f"[ReceptionistFlow] 📝 Still collecting booking details...")
@@ -809,6 +867,18 @@ class ReceptionistFlow:
                                 self.context.suggestion_attempts = 0
                                 
                                 return alt_response
+                        
+                        # 🔥 FIX: speak the specific retry reason (e.g. "That time is not available.
+                        # Available times are 09:00, 10:00...") instead of a generic re-ask
+                        if field_data and field_data.get('needs_retry') and field_data.get('message'):
+                            retry_msg = field_data['message']
+                            logger.info(f"[ReceptionistFlow] 🔁 Retry for {field_name}: {retry_msg}")
+                            self.last_asked_question = retry_msg
+                            self.context.conversation_history.append({
+                                "turn": self.context.turn_count, "speaker": "assistant", "text": retry_msg})
+                            self.context.full_conversation_text += f"Assistant: {retry_msg}\n"
+                            await self._synthesize_and_send(retry_msg, "booking_question")
+                            return retry_msg
                         
                         # For other errors, ask same field again
                         logger.info(f"[ReceptionistFlow] ⚠️  Asking field again: {field_name}")
