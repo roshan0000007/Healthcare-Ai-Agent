@@ -994,8 +994,53 @@ class ReceptionistFlow:
                     
                     return prompt
                 
-                # ✅ Valid name: Store and move to age
-                self.patient_name = customer_input.strip()
+                # ✅ Valid name: Validate and clean before storing
+                cleaned_name = customer_input.strip()
+                
+                # 🔥 FIX: Remove common STT artifacts from names
+                # Problems: "That's", "okay", "yeah", extra spaces, punctuation
+                name_artifacts = [
+                    "that's", "thats", "okay", "ok", "yeah", "yes", "no", "nope",
+                    "hello", "hi", "hey", "sure", "right", "okay okay", "um", "uh"
+                ]
+                
+                # Check if transcription is likely a name or just an artifact
+                name_lower = cleaned_name.lower()
+                if name_lower in name_artifacts:
+                    logger.warning(f"[ReceptionistFlow] ⚠️  Input '{cleaned_name}' is likely an artifact, not a name")
+                    logger.warning(f"[ReceptionistFlow]    Asking for clarification...")
+                    
+                    self.registration_retry_count += 1
+                    if self.registration_retry_count > 2:
+                        # Auto-fill after retries
+                        logger.warning(f"[ReceptionistFlow] ⚠️  Max retries exceeded, using default")
+                        self.patient_name = "Guest Patient"
+                        self.patient_registration_step = 'collect_age'
+                        self.registration_retry_count = 0
+                        
+                        if self.language == 'hi':
+                            prompt = "धन्यवाद। अब कृपया अपनी उम्र बताएं।"
+                        elif self.language == 'bn':
+                            prompt = "ধন্যবাদ। এখন আপনার বয়স বলুন।"
+                        else:
+                            prompt = "Thank you. How old are you?"
+                    else:
+                        if self.language == 'hi':
+                            prompt = "कृपया अपना नाम स्पष्ट रूप से बताएं।"
+                        elif self.language == 'bn':
+                            prompt = "দয়া করে আপনার নাম স্পষ্টভাবে বলুন।"
+                        else:
+                            prompt = "Could you please clearly state your name?"
+                    
+                    await self._synthesize_and_send(prompt, "patient_registration")
+                    return prompt
+                
+                # Clean up: Remove trailing punctuation and extra spaces
+                cleaned_name = cleaned_name.rstrip('.,!?;:')
+                # Capitalize first letter of each word (name format)
+                cleaned_name = ' '.join(word.capitalize() for word in cleaned_name.split())
+                
+                self.patient_name = cleaned_name
                 self.patient_registration_step = 'collect_age'
                 self.registration_retry_count = 0  # Reset retry counter
                 
@@ -1269,8 +1314,35 @@ class ReceptionistFlow:
                     
                     return prompt
                 
-                # ✅ Valid name: Store and move to age
-                self.patient_name = customer_input.strip()
+                # ✅ Valid name: Validate and clean before storing
+                cleaned_name = customer_input.strip()
+                
+                # 🔥 FIX: Remove common STT artifacts from names
+                name_artifacts = [
+                    "that's", "thats", "okay", "ok", "yeah", "yes", "no", "nope",
+                    "hello", "hi", "hey", "sure", "right", "okay okay", "um", "uh"
+                ]
+                
+                # Check if transcription is likely a name or just an artifact
+                name_lower = cleaned_name.lower()
+                if name_lower in name_artifacts:
+                    logger.warning(f"[ReceptionistFlow] ⚠️  Input '{cleaned_name}' is likely an artifact, not a name")
+                    
+                    if self.language == 'hi':
+                        prompt = "कृपया अपना नाम स्पष्ट रूप से बताएं।"
+                    elif self.language == 'bn':
+                        prompt = "দয়া করে আপনার নাম স্পষ্টভাবে বলুন।"
+                    else:
+                        prompt = "Could you please clearly state your name?"
+                    
+                    return prompt
+                
+                # Clean up: Remove trailing punctuation and extra spaces
+                cleaned_name = cleaned_name.rstrip('.,!?;:')
+                # Capitalize first letter of each word (name format)
+                cleaned_name = ' '.join(word.capitalize() for word in cleaned_name.split())
+                
+                self.patient_name = cleaned_name
                 self.patient_registration_step = 'collect_age'
                 
                 logger.info(f"[ReceptionistFlow] ✅ Name accepted: {self.patient_name}")
