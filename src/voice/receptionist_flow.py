@@ -200,10 +200,10 @@ class ReceptionistFlow:
         try:
             logger.info(f"[ReceptionistFlow] 📞 Starting call {self.call_id}")
             
-            # Play greeting
-            greeting = self.flow_config['greeting']
-            logger.info(f"[ReceptionistFlow] 👋 Greeting: {greeting}")
-            await self._synthesize_and_send(greeting, "greeting")
+            # 🔥 SKIP DUPLICATE GREETING - Already sent by DTMF handler
+            # This prevents the duplicate greeting message that was playing twice
+            logger.info(f"[ReceptionistFlow]    ├─ Greeting already sent (by DTMF handler)")
+            logger.info(f"[ReceptionistFlow]    └─ Proceeding directly to opening prompt for speed")
             
             # 🔥 CHECK PATIENT STATUS and conditionally trigger intake
             if self.patient_verified:
@@ -240,19 +240,21 @@ class ReceptionistFlow:
             
             logger.info(f"[ReceptionistFlow] 🎤 Opening prompt: {opening_prompt}")
             
+            # 🔥 ONLY ADD OPENING PROMPT to history (not greeting, to avoid duplication in logs)
             self.context.conversation_history.append({
                 "turn": 0,
                 "speaker": "assistant",
-                "text": greeting + " " + opening_prompt
+                "text": opening_prompt  # Only opening, NOT greeting
             })
-            self.context.full_conversation_text += f"Assistant: {greeting} {opening_prompt}\n"
+            self.context.full_conversation_text += f"Assistant: {opening_prompt}\n"
             
+            # 🔥 IMMEDIATE SEND: Send opening prompt right away (no greeting delay)
             await self._synthesize_and_send(opening_prompt, "opening_prompt")
             
             return opening_prompt
         
         except Exception as e:
-            logger.error(f"[ReceptionistFlow] Error in greeting sequence: {e}", exc_info=True)
+            logger.error(f"[ReceptionistFlow] Error in opening sequence: {e}", exc_info=True)
     
     async def process_customer_response(self, response_text: str, 
                                       early_classification=None, 
