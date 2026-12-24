@@ -46,6 +46,19 @@ with app.app_context():
         logger.info("[AppInit] ✅ Google Sheets headers initialized")
     except Exception as e:
         logger.warning(f"[AppInit] ⚠️  Could not initialize Google Sheets headers: {e}")
+    
+    # 🔗 CRM push config check - a missing CRM_API_URL otherwise only shows up after a booking
+    try:
+        from src import config as _cfg
+        if not getattr(_cfg, 'CRM_ENABLED', False):
+            logger.warning("[AppInit] ⚠️  CRM push DISABLED (CRM_ENABLED=false) - bookings will not reach the CRM")
+        elif not getattr(_cfg, 'CRM_API_URL', ''):
+            logger.error("[AppInit] ❌ CRM_API_URL missing in .env - completed bookings will NOT be pushed to the CRM")
+        else:
+            logger.info(f"[AppInit] ✅ CRM push enabled → {_cfg.CRM_API_URL.split('/direct/')[0]}/direct/*** "
+                        f"(statusId={_cfg.CRM_STATUS_ID[:8]}…, sourceId={_cfg.CRM_SOURCE_ID[:8]}…)")
+    except Exception as e:
+        logger.warning(f"[AppInit] ⚠️  Could not check CRM config: {e}")
 
 
 # ============================================================================

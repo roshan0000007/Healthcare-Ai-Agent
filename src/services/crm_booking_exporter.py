@@ -168,10 +168,11 @@ class CRMBookingExporter:
     def push_booking(self, booking: Dict[str, Any]) -> bool:
         """POST one completed booking to the CRM. Returns True on 2xx."""
         if not self.api_url:
-            logger.warning("[CRMExport] ⚠️  CRM_API_URL not configured - skipping CRM push")
+            logger.error(f"[CRMExport] ❌ Booking {booking.get('booking_ref')} NOT pushed to CRM: CRM_API_URL is "
+                         f"missing from this server's .env (.env is not in git - add it on the server and restart)")
             return False
         if not self.status_id or not self.source_id:
-            logger.warning("[CRMExport] ⚠️  CRM_STATUS_ID / CRM_SOURCE_ID not configured - skipping CRM push")
+            logger.error("[CRMExport] ❌ CRM_STATUS_ID / CRM_SOURCE_ID missing - booking NOT pushed to CRM")
             return False
 
         booking_ref = booking.get('booking_ref')
@@ -239,7 +240,7 @@ class CRMBookingExporter:
         from .. import config
 
         if not getattr(config, 'CRM_ENABLED', False):
-            logger.info("[CRMExport] ℹ️  CRM push disabled (CRM_ENABLED=false)")
+            logger.warning("[CRMExport] ⚠️  CRM push disabled (CRM_ENABLED=false) - booking not sent to CRM")
             return
 
         try:
