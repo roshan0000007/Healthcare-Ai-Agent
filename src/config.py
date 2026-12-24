@@ -880,8 +880,9 @@ GOOGLE_SHEETS_EXPORT_MODE = os.getenv('GOOGLE_SHEETS_EXPORT_MODE', 'all_on_hangu
 # Partial/incomplete bookings are NOT pushed.
 CRM_ENABLED = os.getenv('CRM_ENABLED', 'true').lower() == 'true'
 CRM_API_URL = os.getenv('CRM_API_URL', '')
-CRM_STATUS_ID = os.getenv('CRM_STATUS_ID', '')
-CRM_SOURCE_ID = os.getenv('CRM_SOURCE_ID', '')
+# Fixed for every booking (override in .env only if the CRM side changes them)
+CRM_STATUS_ID = os.getenv('CRM_STATUS_ID') or '18747aa8-6b5f-489f-95d1-86c34e50f75f'
+CRM_SOURCE_ID = os.getenv('CRM_SOURCE_ID') or '1d6aff7b-658d-49c7-bc7d-ec1c5fd86ae1'
 CRM_DEFAULT_COMPANY = os.getenv('CRM_DEFAULT_COMPANY', 'Apollo Healthcare')
 CRM_DEFAULT_SCORE = os.getenv('CRM_DEFAULT_SCORE', '85')
 CRM_TIMEOUT_SECONDS = float(os.getenv('CRM_TIMEOUT_SECONDS', 10))

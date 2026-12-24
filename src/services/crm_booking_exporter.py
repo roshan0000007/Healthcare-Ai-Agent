@@ -5,20 +5,23 @@ Pushes COMPLETED bookings to Spark CRM (public direct-acquisition endpoint).
 Runs alongside the Google Sheets export, in a background thread, so a slow or
 failing CRM never blocks the call.
 
-Payload sent (statusId / sourceId are fixed, read from .env):
+Payload sent (flat JSON; statusId / sourceId are fixed):
 {
-  "patient": "<patient name>",
-  "email": "<patient email, if collected>",
-  "phone": "<10-digit phone>",
+  "patient": "Anshul Sharma",
+  "email": "...",                 (only when the caller gave an email)
+  "phone": "9876503217",          (last 10 digits)
   "company": CRM_DEFAULT_COMPANY,
-  "score": CRM_DEFAULT_SCORE,
-  "statusId": CRM_STATUS_ID,
-  "sourceId": CRM_SOURCE_ID,
-  "customData": {
-    "booking_reference", "patient_name", "service_name", "total_amount",
-    "date" (YYYY-MM-DD), "time" (HH:MM), "collection_mode" (HOME/CENTER),
-    "collection_address"
-  }
+  "score": 85,                    (number)
+  "statusId": "18747aa8-6b5f-489f-95d1-86c34e50f75f",
+  "sourceId": "1d6aff7b-658d-49c7-bc7d-ec1c5fd86ae1",
+  "booking_reference": "BK-2026-1222-001",
+  "patient_name": "Rahul Sharma",
+  "service_name": "Full Body Checkup",
+  "total_amount": 2500,           (number)
+  "date": "2026-12-24",           (YYYY-MM-DD)
+  "time": "10:30",                (HH:MM, 24-hour)
+  "collection_mode": "HOME",      (HOME / CENTER)
+  "collection_address": "Sector 15, Faridabad, Haryana"
 }
 """
 
@@ -47,7 +50,7 @@ class CRMBookingExporter:
         status_id: Optional[str] = None,
         source_id: Optional[str] = None,
         company: Optional[str] = None,
-        score: Optional[str] = None,
+        score: Optional[int] = None,
         timeout: Optional[float] = None,
         max_retries: Optional[int] = None,
     ):
@@ -57,7 +60,11 @@ class CRMBookingExporter:
         self.status_id = status_id if status_id is not None else config.CRM_STATUS_ID
         self.source_id = source_id if source_id is not None else config.CRM_SOURCE_ID
         self.company = company if company is not None else config.CRM_DEFAULT_COMPANY
-        self.score = str(score if score is not None else config.CRM_DEFAULT_SCORE)
+        raw_score = score if score is not None else config.CRM_DEFAULT_SCORE
+        try:
+            self.score = int(float(raw_score))  # CRM expects a number, e.g. 85
+        except (TypeError, ValueError):
+            self.score = 85
         self.timeout = timeout if timeout is not None else config.CRM_TIMEOUT_SECONDS
         self.max_retries = max(1, max_retries if max_retries is not None else config.CRM_MAX_RETRIES)
 
@@ -104,27 +111,31 @@ class CRMBookingExporter:
         address = booking.get('collection_address') or ('Center visit' if mode == 'CENTER' else '')
         patient_name = (booking.get('patient_name') or '').strip()
 
-        payload: Dict[str, Any] = {
-            'patient': patient_name,
+        time_value = str(booking.get('appointment_time') or '')
+        if re.fullmatch(r'\d{1,2}:\d{2}(:\d{2})?', time_value):
+            hh, mm = time_value.split(':')[:2]
+            time_value = f"{int(hh):02d}:{mm}"  # "9:30:00" → "09:30"
+
+        payload: Dict[str, Any] = {'patient': patient_name}
+        email = (booking.get('patient_email') or '').strip()
+        if email:
+            payload['email'] = email  # only sent when the caller gave one
+        payload.update({
             'phone': self.normalize_phone(booking.get('patient_phone')),
             'company': self.company,
             'score': self.score,
             'statusId': self.status_id,
             'sourceId': self.source_id,
-            'customData': {
-                'booking_reference': booking.get('booking_ref') or '',
-                'patient_name': patient_name,
-                'service_name': booking.get('service_name') or '',
-                'total_amount': self.normalize_amount(booking.get('total_amount')),
-                'date': booking.get('appointment_date') or '',
-                'time': booking.get('appointment_time') or '',
-                'collection_mode': mode,
-                'collection_address': address,
-            },
-        }
-        email = (booking.get('patient_email') or '').strip()
-        if email:
-            payload['email'] = email
+            # Booking details - top level (not nested)
+            'booking_reference': booking.get('booking_ref') or '',
+            'patient_name': patient_name,
+            'service_name': booking.get('service_name') or '',
+            'total_amount': self.normalize_amount(booking.get('total_amount')),
+            'date': booking.get('appointment_date') or '',
+            'time': time_value,
+            'collection_mode': mode,
+            'collection_address': address,
+        })
         return payload
 
     @staticmethod
@@ -178,8 +189,8 @@ class CRMBookingExporter:
         logger.info(f"[CRMExport] 📤 Pushing booking {booking_ref} to CRM")
         logger.info(f"[CRMExport]    ├─ Patient: {payload['patient']}")
         logger.info(f"[CRMExport]    ├─ Phone: {payload['phone']}")
-        logger.info(f"[CRMExport]    ├─ Service: {payload['customData']['service_name']}")
-        logger.info(f"[CRMExport]    └─ Date/Time: {payload['customData']['date']} {payload['customData']['time']}")
+        logger.info(f"[CRMExport]    ├─ Service: {payload['service_name']} (₹{payload['total_amount']})")
+        logger.info(f"[CRMExport]    └─ Date/Time: {payload['date']} {payload['time']} ({payload['collection_mode']})")
 
         for attempt in range(1, self.max_retries + 1):
             try:
