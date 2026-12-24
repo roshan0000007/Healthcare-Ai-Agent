@@ -887,3 +887,14 @@ CRM_DEFAULT_COMPANY = os.getenv('CRM_DEFAULT_COMPANY', 'Apollo Healthcare')
 CRM_DEFAULT_SCORE = os.getenv('CRM_DEFAULT_SCORE', '85')
 CRM_TIMEOUT_SECONDS = float(os.getenv('CRM_TIMEOUT_SECONDS', 10))
 CRM_MAX_RETRIES = int(os.getenv('CRM_MAX_RETRIES', 3))
+
+# ============================================================
+# LATENCY
+# ============================================================
+# Extra LLM intent-routing call before every reply (~2.5-3s). Its result is not used by
+# ReceptionistFlow, so it is OFF by default. Set UNIFIED_ROUTER_ENABLED=true to bring it back.
+UNIFIED_ROUTER_ENABLED = os.getenv('UNIFIED_ROUTER_ENABLED', 'false').lower() == 'true'
+# Krisp: after this many failures/timeouts in a row, skip Krisp for KRISP_COOLDOWN_SECONDS
+# (each timeout otherwise adds KRISP_TIMEOUT_MS to every turn)
+KRISP_MAX_CONSECUTIVE_FAILURES = int(os.getenv('KRISP_MAX_CONSECUTIVE_FAILURES', 2))
+KRISP_COOLDOWN_SECONDS = int(os.getenv('KRISP_COOLDOWN_SECONDS', 300))

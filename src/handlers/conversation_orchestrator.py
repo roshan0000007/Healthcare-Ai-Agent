@@ -500,6 +500,7 @@ async def start_conversation_orchestrator(call_id: str, language: str = "en") ->
                 try:
                     # 🔥 PHASE 4: Try to use UNIFIED INTENT ROUTER (if available)
                     # Fallback to existing routing if module not deployed yet
+                    from .. import config as _cfg
                     try:
                         from ..routing.unified_intent_router import UnifiedIntentRouter
                         use_unified_router = True
@@ -524,6 +525,13 @@ async def start_conversation_orchestrator(call_id: str, language: str = "en") ->
                         logger.info(f"[ConvOrch] ⚡ Patient registration in progress - skipping intent routing")
                         workflow_type = "patient_registration"
                         workflow_config = {"intent": "patient_registration", "confidence": 1.0}
+                        system_prompt = None
+                    elif not getattr(_cfg, 'UNIFIED_ROUTER_ENABLED', False):
+                        # ⚡ The routing decision is only stored in receptionist.routing_context,
+                        # which ReceptionistFlow never reads (it detects booking/intent itself).
+                        # Skipping this LLM call saves ~2.5-3s per turn.
+                        workflow_type = "general_llm_conversation"
+                        workflow_config = {"intent": "unknown", "confidence": 0.0}
                         system_prompt = None
                     elif use_unified_router:
                         logger.info(f"[ConvOrch] 🎯 ========== UNIFIED ROUTING DECISION ==========")

@@ -162,6 +162,8 @@ class KrispVoiceIsolator:
         if not self.available:
             logger.debug("[Krisp] ⚠️ Voice isolator not available, returning original audio")
             return audio_data, False
+        if self._in_cooldown():
+            return audio_data, False
         
         try:
             # 🔥 CRITICAL FIX: Never use aiohttp timeout context manager outside task context
@@ -215,6 +217,7 @@ class KrispVoiceIsolator:
                             logger.warning("[Krisp] ⚠️ Isolation failed but returned original audio")
                         return cleaned_audio, success
                     except concurrent.futures.TimeoutError:
+                        self._record_result(False)
                         logger.warning(f"[Krisp] ⏱️ Thread pool isolation timed out (>{wait_s * 1000:.0f}ms)")
                         logger.warning(f"[Krisp]    ├─ Input size: {len(audio_data)} bytes")
                         logger.warning(f"[Krisp]    ├─ Sample rate: {sample_rate}Hz")
@@ -249,12 +252,47 @@ class KrispVoiceIsolator:
         """
         if not self.available:
             return audio_data, False
+        if self._in_cooldown():
+            return audio_data, False
         
         if not audio_data or len(audio_data) == 0:
             logger.warning("[Krisp] ⚠️ Empty audio data")
             return audio_data, False
         
         start_time = time.time()
+        result = await self._isolate_async_inner(audio_data, sample_rate, start_time)
+        self._record_result(result[1])
+        return result
+    
+    # ------------------------------------------------------------------
+    # Cooldown: a failing/slow Krisp API otherwise adds KRISP_TIMEOUT_MS to EVERY turn
+    # ------------------------------------------------------------------
+    def _in_cooldown(self) -> bool:
+        until = getattr(self, '_cooldown_until', 0.0)
+        if until and time.time() < until:
+            return True
+        if until:
+            # Cooldown over → try Krisp again
+            self._cooldown_until = 0.0
+            self._consecutive_failures = 0
+            logger.info("[Krisp] 🔄 Cooldown over - trying Krisp again")
+        return False
+    
+    def _record_result(self, success: bool) -> None:
+        from .. import config
+        if success:
+            self._consecutive_failures = 0
+            return
+        self._consecutive_failures = getattr(self, '_consecutive_failures', 0) + 1
+        limit = getattr(config, 'KRISP_MAX_CONSECUTIVE_FAILURES', 2)
+        if self._consecutive_failures >= limit and not getattr(self, '_cooldown_until', 0.0):
+            cooldown = getattr(config, 'KRISP_COOLDOWN_SECONDS', 300)
+            self._cooldown_until = time.time() + cooldown
+            logger.warning(f"[Krisp] ⏸️ {self._consecutive_failures} failures in a row - skipping Krisp "
+                           f"for {cooldown}s (local noise cancellation is used, no per-turn timeout)")
+    
+    async def _isolate_async_inner(self, audio_data: bytes, sample_rate: int,
+                                   start_time: float) -> Tuple[bytes, bool]:
         
         try:
             # Create WAV from PCM audio

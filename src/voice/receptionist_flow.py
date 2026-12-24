@@ -2907,6 +2907,19 @@ Use real data provided above. Never make up information."""
                 chunks.append(buf)
         if len(chunks) > max_chunks:
             chunks = chunks[:max_chunks - 1] + [' '.join(chunks[max_chunks - 1:])]
+        # ⚡ Sarvam time grows with text length (~62 chars ≈ 0.9s, ~111 chars ≈ 1.7s) and the caller
+        # hears nothing until chunk 1 is ready. If chunk 1 is long, cut it at a clause boundary
+        # (25-70 chars) - the rest is synthesized in parallel while chunk 1 plays.
+        if chunks and len(chunks[0]) > 70:
+            first = chunks[0]
+            cut = None
+            for m in re.finditer(r'[,;:।]\s+|\.\s+|\s+(?:and|but|which|so|or|और|लेकिन)\s+', first):
+                if 25 <= m.start() <= 70:
+                    cut = m.end() if first[m.start()] in ',;:।.' else m.start() + 1
+                elif m.start() > 70:
+                    break
+            if cut and len(first) - cut >= 15:
+                chunks = [first[:cut].strip(), first[cut:].strip()] + chunks[1:]
         return chunks or [text]
     
     def _log_turn_stage_report(self, tts_first_chunk_ms: int, first_rtp_ms: Optional[int],
