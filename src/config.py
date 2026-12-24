@@ -879,7 +879,10 @@ GOOGLE_SHEETS_EXPORT_MODE = os.getenv('GOOGLE_SHEETS_EXPORT_MODE', 'all_on_hangu
 # Completed bookings are POSTed to the CRM (background thread, non-blocking).
 # Partial/incomplete bookings are NOT pushed.
 CRM_ENABLED = os.getenv('CRM_ENABLED', 'true').lower() == 'true'
-CRM_API_URL = os.getenv('CRM_API_URL', '')
+# Default = Spark CRM public lead-intake endpoint, so the push works even when the server's
+# .env (not in git) has no CRM_API_URL. Set CRM_API_URL in .env to override.
+CRM_API_URL = os.getenv('CRM_API_URL') or \
+    'https://sparkcrm.sellspark.in/api/v1/public/direct/acq_imfXQO6qBUC3GrC3rXFATyDh'
 # Fixed for every booking (override in .env only if the CRM side changes them)
 CRM_STATUS_ID = os.getenv('CRM_STATUS_ID') or '18747aa8-6b5f-489f-95d1-86c34e50f75f'
 CRM_SOURCE_ID = os.getenv('CRM_SOURCE_ID') or '1d6aff7b-658d-49c7-bc7d-ec1c5fd86ae1'

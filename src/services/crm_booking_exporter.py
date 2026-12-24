@@ -210,8 +210,14 @@ class CRMBookingExporter:
                         crm_status = (response.json().get('data') or {}).get('status', '')
                     except ValueError:
                         pass
-                    logger.info(f"[CRMExport] ✅ CRM accepted booking {booking_ref} "
-                                f"(HTTP {response.status_code}, status={crm_status or 'n/a'})")
+                    if str(crm_status).upper() == 'DUPLICATE':
+                        # Spark CRM de-duplicates on phone: a repeat caller does not create a new lead
+                        logger.warning(f"[CRMExport] ⚠️  CRM returned DUPLICATE for booking {booking_ref} - "
+                                       f"a lead with phone {payload['phone']} already exists, so the CRM did "
+                                       f"not create a new one (HTTP {response.status_code})")
+                    else:
+                        logger.info(f"[CRMExport] ✅ CRM accepted booking {booking_ref} "
+                                    f"(HTTP {response.status_code}, status={crm_status or 'n/a'})")
                     return True
 
                 logger.warning(f"[CRMExport] ⚠️  CRM returned HTTP {response.status_code} "
